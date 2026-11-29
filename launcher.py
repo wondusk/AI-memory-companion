@@ -97,6 +97,41 @@ def has_api_key() -> bool:
 # ---------------------------------------------------------------- 快捷方式
 
 def desktop_dir() -> Path:
+    """取真实桌面目录。
+
+    桌面可能被重定向到别的盘（例如直接指向 ``E:\\``），所以优先问系统，
+    找不到再退回 ``~/Desktop``。
+    """
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            class _GUID(ctypes.Structure):
+                _fields_ = [
+                    ("Data1", wintypes.DWORD),
+                    ("Data2", wintypes.WORD),
+                    ("Data3", wintypes.WORD),
+                    ("Data4", ctypes.c_ubyte * 8),
+                ]
+
+            folder_id = _GUID(
+                0xB4BFCC3A,
+                0xDB2C,
+                0x424C,
+                (ctypes.c_ubyte * 8)(0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41),
+            )
+            path_ptr = ctypes.c_wchar_p()
+            shell32 = ctypes.windll.shell32
+            result = shell32.SHGetKnownFolderPath(
+                ctypes.byref(folder_id), 0, None, ctypes.byref(path_ptr)
+            )
+            if result == 0 and path_ptr.value:
+                resolved = Path(path_ptr.value)
+                ctypes.windll.ole32.CoTaskMemFree(path_ptr)
+                return resolved
+        except Exception:
+            pass
     home = Path(os.path.expanduser("~"))
     for name in ("Desktop", "桌面"):
         candidate = home / name
