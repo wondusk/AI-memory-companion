@@ -14,7 +14,12 @@ except ImportError:  # 未安装时仍可用环境变量运行
         return False
 
 
-ROOT_DIR = Path(__file__).resolve().parents[1]
+if getattr(sys, "frozen", False):
+    # PyInstaller 打包后代码在 _internal/ 里，.env、data/、models/、vendor/
+    # 都放在 exe 旁边，用户只需要认一个目录。
+    ROOT_DIR = Path(sys.executable).resolve().parent
+else:
+    ROOT_DIR = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT_DIR / ".env")
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic"

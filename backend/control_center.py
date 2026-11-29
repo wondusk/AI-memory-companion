@@ -53,6 +53,17 @@ from .nightly import run_nightly
 from .node_edit import delete_node, node_detail
 
 
+def _module_argv(name: str, *extra: str) -> list[str]:
+    """启动本项目某个模块的参数。
+
+    源码运行时是 ``python -m backend.<name>``；打包成 exe 后没有 Python
+    解释器，改成让同一个 exe 以 ``--run <name>`` 重新进入。
+    """
+    if getattr(sys, "frozen", False):
+        return ["--run", name, *extra]
+    return ["-m", f"backend.{name}", *extra]
+
+
 class TextIngestWorker(QThread):
     done = pyqtSignal(object, str)
 
@@ -772,7 +783,7 @@ class ControlCenter(QMainWindow):
     def _open_pet(self) -> None:
         result = QProcess.startDetached(
             sys.executable,
-            ["-m", "backend.desktop_pet", "--db", self.db_path],
+            _module_argv("desktop_pet", "--db", self.db_path),
             str(ROOT_DIR),
         )
         started = result[0] if isinstance(result, tuple) else result
@@ -968,14 +979,13 @@ class ControlCenter(QMainWindow):
         )
         process.setWorkingDirectory(str(ROOT_DIR))
         backend = self.ocr_backend_combo.currentData()
-        args = [
-            "-m",
-            "backend.screen_capture",
+        args = _module_argv(
+            "screen_capture",
             "--interval",
             str(self.interval_spin.value()),
             "--ocr-backend",
             backend,
-        ]
+        )
         if backend in {"local", "umi"}:
             args.extend(
                 ["--ocr-engine", self.ocr_engine_combo.currentData()]
@@ -1023,12 +1033,9 @@ class ControlCenter(QMainWindow):
             lambda _error: self.log("录音进程启动失败。")
         )
         process.setWorkingDirectory(str(ROOT_DIR))
-        args = [
-            "-m",
-            "backend.audio_capture",
-            "--source",
-            self.audio_source_combo.currentData(),
-        ]
+        args = _module_argv(
+            "audio_capture", "--source", self.audio_source_combo.currentData()
+        )
         process.start(sys.executable, args)
         self.audio_start_button.setEnabled(False)
         self.audio_stop_button.setEnabled(True)
@@ -1095,13 +1102,9 @@ class ControlCenter(QMainWindow):
         )
         process.setWorkingDirectory(str(ROOT_DIR))
         backend = self.ocr_backend_combo.currentData()
-        args = [
-            "-m",
-            "backend.screen_capture",
-            "--once",
-            "--ocr-backend",
-            backend,
-        ]
+        args = _module_argv(
+            "screen_capture", "--once", "--ocr-backend", backend
+        )
         if backend in {"local", "umi"}:
             args.extend(
                 ["--ocr-engine", self.ocr_engine_combo.currentData()]
@@ -1120,7 +1123,7 @@ class ControlCenter(QMainWindow):
         process.setWorkingDirectory(str(ROOT_DIR))
         process.start(
             sys.executable,
-            ["-m", "backend.audio_capture", "--list-devices"],
+            _module_argv("audio_capture", "--list-devices"),
         )
 
     # ---------- 关闭与测试 ----------
