@@ -1,0 +1,26 @@
+# 本地配置与密钥
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# 本地数据
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# 本地 ASR 模型（体积大，下载步骤见 USAGE.md）
+models/
+
+# 项目私有 OCR 引擎（从 Umi-OCR 插件目录复制，MIT；体积大）
+vendor/
+
+# 编辑器 / AI 助手本地设置
+.vscode/
+.idea/
+.claude/
