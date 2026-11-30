@@ -1,8 +1,11 @@
-# Build the NSIS installer (single self-contained exe inside)
+﻿# Build the NSIS installer (single self-contained exe inside)
 # Usage: powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1 [-SkipBuild]
 param([switch]$SkipBuild)
 $ErrorActionPreference = "Stop"
 $pkg = $PSScriptRoot
+if (-not $pkg) { $pkg = Split-Path -Parent $MyInvocation.MyCommand.Path }
+if (-not $pkg) { $pkg = (Join-Path (Get-Location).Path "packaging") }
+Write-Host ("==> packaging dir: " + $pkg)
 Set-Location (Split-Path $pkg -Parent)
 
 if (-not $SkipBuild) {
@@ -12,9 +15,9 @@ if (-not $SkipBuild) {
 
 # 版本号统一从 installer.nsi 读取，避免脚本和安装脚本各写一份导致漂移
 $nsiFile = Join-Path $pkg "installer.nsi"
-$match = Select-String -Path $nsiFile -Pattern '!define\s+APP_VERSION\s+"([0-9.]+)"' | Select-Object -First 1
-if (-not $match) { throw "cannot read APP_VERSION from installer.nsi" }
-$version = $match.Matches[0].Groups[1].Value
+$nsiText = Get-Content -LiteralPath $nsiFile -Raw
+if ($nsiText -notmatch 'APP_VERSION\s+"([0-9.]+)"') { throw "cannot read APP_VERSION from installer.nsi" }
+$version = $Matches[1]
 
 $nsis = "C:/Program Files (x86)/NSIS/makensis.exe"
 if (-not (Test-Path $nsis)) {

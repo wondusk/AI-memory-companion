@@ -174,6 +174,10 @@ export function SubmitFeedback(arg1, arg2, arg3) {
   return window['go']['main']['App']['SubmitFeedback'](arg1, arg2, arg3);
 }
 
+export function TestLLM() {
+  return window['go']['main']['App']['TestLLM']();
+}
+
 export function TodayQueue() {
   return window['go']['main']['App']['TodayQueue']();
 }

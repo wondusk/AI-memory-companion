@@ -1,4 +1,4 @@
-# Build GUI + CLI + zip
+﻿# Build GUI + CLI + zip
 # Usage: powershell -ExecutionPolicy Bypass -File packaging/build.ps1
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)

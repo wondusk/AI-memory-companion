@@ -95,6 +95,8 @@ export function StopCapture():Promise<main.CaptureStatus>;
 
 export function SubmitFeedback(arg1:number,arg2:string,arg3:string):Promise<scheduler.ReviewResult>;
 
+export function TestLLM():Promise<Record<string, any>>;
+
 export function TodayQueue():Promise<Array<scheduler.Card>>;
 
 export function TodoReminders():Promise<Array<memory.NodeView>>;

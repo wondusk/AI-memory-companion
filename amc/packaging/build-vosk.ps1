@@ -1,4 +1,4 @@
-# Build with Vosk ASR (cgo + Zig toolchain)
+﻿# Build with Vosk ASR (cgo + Zig toolchain)
 # Usage: powershell -ExecutionPolicy Bypass -File packaging/build-vosk.ps1
 $ErrorActionPreference = "Stop"
 if (-not $env:GOPROXY) { $env:GOPROXY = "https://goproxy.cn,direct" }

@@ -10,7 +10,8 @@ const busy = ref('')
 const text = ref('')
 const date = ref(new Date().toISOString().slice(0, 10))
 const names = ref('')
-const keyForm = reactive({ key: '', model: 'deepseek-flash', base_url: 'https://api.deepseek.com/anthropic' })
+const keyForm = reactive({ key: '', model: '', base_url: '' })
+const keyTouched = reactive({ model: false, base_url: false })
 const docs = ref([])
 const reminders = ref([])
 const logs = ref([])
@@ -25,6 +26,11 @@ async function refresh() {
     reminders.value = (await api.todoReminders()) || []
     const current = await api.settings()
     if (current) Object.assign(settings, current)
+    // 表单预填当前配置，避免保存 key 时把模型/网关覆盖成默认值
+    if (config.value) {
+      if (!keyTouched.model && !keyForm.model) keyForm.model = config.value.model || ''
+      if (!keyTouched.base_url && !keyForm.base_url) keyForm.base_url = config.value.base_url || ''
+    }
     logs.value = (await api.logs(80)) || []
   } catch (err) {
     notify(formatError(err), 'error')
@@ -123,12 +129,25 @@ async function loadDemo() {
 }
 
 async function saveKey() {
-  if (!keyForm.key.trim()) { notify('请填写 API key', 'error'); return }
+  if (!keyForm.key.trim() && !config.value?.has_key) { notify('请填写 API key', 'error'); return }
   busy.value = 'key'
   try {
-    await api.saveKey({ ...keyForm })
-    notify('API key 已保存', 'ok')
+    await api.saveKey({ key: keyForm.key.trim(), model: keyForm.model.trim(), base_url: keyForm.base_url.trim() })
+    keyForm.key = ''
+    notify('配置已保存', 'ok')
     await refresh()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function testLLM() {
+  busy.value = 'test'
+  try {
+    const r = await api.testLLM()
+    notify(`连接正常：${r.model}（${r.elapsed_ms} ms）`, 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -228,12 +247,16 @@ onMounted(refresh)
       <div class="card">
         <h3>API Key</h3>
         <div class="row wrap">
-          <div class="field grow"><label>DeepSeek Key</label><input v-model="keyForm.key" type="password" placeholder="sk-…" /></div>
-          <div class="field grow"><label>模型</label><input v-model="keyForm.model" /></div>
-          <div class="field grow"><label>Base URL</label><input v-model="keyForm.base_url" /></div>
+          <div class="field grow"><label>DeepSeek Key</label><input v-model="keyForm.key" type="password" :placeholder="config?.has_key ? '已配置，留空则不修改' : 'sk-…'" /></div>
+          <div class="field grow"><label>模型</label><input v-model="keyForm.model" :placeholder="config?.model || 'deepseek-chat'" @input="keyTouched.model = true" /></div>
+          <div class="field grow"><label>Base URL</label><input v-model="keyForm.base_url" :placeholder="config?.base_url || 'https://api.deepseek.com/anthropic'" @input="keyTouched.base_url = true" /></div>
           <button class="primary" :disabled="busy === 'key'" @click="saveKey">保存</button>
+          <button :disabled="!!busy || !config?.has_key" @click="testLLM">{{ busy === 'test' ? '测试中…' : '测试连接' }}</button>
         </div>
-        <p class="small muted">Key 只写入本机 .env；不填也能用本地模板出题与手动整理。</p>
+        <p class="small muted">
+          当前：{{ config?.model || '未配置模型' }}<span v-if="config?.base_url"> @ {{ config.base_url }}</span>；
+          Key 只写入本机 .env，留空保存不会改动已保存的值。
+        </p>
       </div>
     </div>
 

@@ -1,4 +1,4 @@
-# Build a fully self-contained GUI: Vosk model + runtime DLLs embedded, no external files.
+﻿# Build a fully self-contained GUI: Vosk model + runtime DLLs embedded, no external files.
 # Usage: powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1 [-RebuildZip]
 param([switch]$RebuildZip)
 $ErrorActionPreference = "Stop"
