@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号（要与 amc/packaging/installer.nsi 的 APP_VERSION 一致，例如 0.2.0）"
+        description: "版本号（要与 amc/packaging/installer.nsi 的 APP_VERSION 一致，例如 0.2.1）"
         required: true
-        default: "0.2.0"
+        default: "0.2.1"
   push:
     tags:
       - "v*"
@@ -18,6 +18,9 @@ jobs:
   windows:
     name: Build exe + portable zip + NSIS installer
     runs-on: windows-latest
+    env:
+      # frontend/dist 已提交，跳过 npm 构建，减少 CI 波动
+      AMC_SKIP_FRONTEND: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -53,7 +56,7 @@ jobs:
           New-Item -ItemType Directory -Force amc/models | Out-Null
           Invoke-WebRequest -Uri "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip" -OutFile "vosk-model.zip"
           Expand-Archive "vosk-model.zip" -DestinationPath amc/models -Force
-          Test-Path "amc/models/vosk-model-small-cn-0.22/am/final.mdl"
+          if (-not (Test-Path "amc/models/vosk-model-small-cn-0.22/am/final.mdl")) { throw "model missing" }
 
       - name: Install Wails CLI
         run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
@@ -61,31 +64,54 @@ jobs:
       - name: Put Go bin on PATH
         shell: pwsh
         run: |
-          "`n$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           Get-Command wails
 
-      - name: Build embedded exe, portable zip and installer
+      - name: Ensure NSIS is available
         shell: pwsh
         run: |
-          cd amc
-          powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1
-          if ($LASTEXITCODE -ne 0) { throw "build-embedded failed" }
-          powershell -ExecutionPolicy Bypass -File packaging/package.ps1
-          if ($LASTEXITCODE -ne 0) { throw "package failed" }
-          powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1 -SkipBuild
-          if ($LASTEXITCODE -ne 0) { throw "installer failed" }
-          Get-ChildItem dist | Select-Object Name, Length
+          $nsis = "C:/Program Files (x86)/NSIS/makensis.exe"
+          if (-not (Test-Path $nsis)) {
+            Write-Host "NSIS not found, installing via choco ..."
+            choco install nsis -y --no-progress
+          }
+          if (Test-Path $nsis) { Write-Host "NSIS: $nsis" } else { Write-Host "NSIS: still missing" }
 
-      - name: Upload build outputs as artifacts
+      - name: Build embedded exe
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File amc/packaging/build-embedded.ps1 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) { throw "build-embedded failed" }
+
+      - name: Package portable zip
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File amc/packaging/package.ps1 2>&1 | Tee-Object -FilePath build.log -Append
+          if ($LASTEXITCODE -ne 0) { throw "package failed" }
+
+      - name: Build NSIS installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File amc/packaging/build-installer.ps1 -SkipBuild 2>&1 | Tee-Object -FilePath build.log -Append
+          if ($LASTEXITCODE -ne 0) { throw "installer failed" }
+
+      - name: Show outputs
+        shell: pwsh
+        run: Get-ChildItem amc/dist | Select-Object Name, Length
+
+      - name: Upload build outputs and log
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
           path: |
+            build.log
             amc/dist/*.zip
             amc/dist/*.exe
-          if-no-files-found: error
+          if-no-files-found: warn
 
       - name: Attach assets to the GitHub release
+        if: success()
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

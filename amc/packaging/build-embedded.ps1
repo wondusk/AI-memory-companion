@@ -1,4 +1,4 @@
-﻿# Build a fully self-contained GUI: Vosk model + runtime DLLs embedded, no external files.
+# Build a fully self-contained GUI: Vosk model + runtime DLLs embedded, no external files.
 # Usage: powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1 [-RebuildZip]
 param([switch]$RebuildZip)
 $ErrorActionPreference = "Stop"
@@ -48,7 +48,9 @@ $env:CGO_CFLAGS = ""
 $env:CGO_LDFLAGS = "-static"
 
 Write-Host "==> Building Wails GUI (static, -tags vosk,embedded)"
-wails build -clean -tags "vosk,embedded" -ldflags "-s -w -H windowsgui -extldflags=-Wl,--subsystem,windows"
+$wailsArgs = @("build", "-clean", "-tags", "vosk,embedded", "-ldflags", "-s -w -H windowsgui -extldflags=-Wl,--subsystem,windows")
+if ($env:AMC_SKIP_FRONTEND -eq "1") { $wailsArgs += "-s" }  # CI 使用已提交的 frontend/dist
+wails @wailsArgs
 if ($LASTEXITCODE -ne 0) { throw "wails build failed" }
 
 $exe = Join-Path $root "build\bin\amc.exe"

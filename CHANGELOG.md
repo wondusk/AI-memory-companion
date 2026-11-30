@@ -1,5 +1,17 @@
 # 更新日志
 
+## v0.2.1 — 2026-11-30
+
+### 修复
+
+- **保存 API Key 不再覆盖已配置的模型与网关**：界面表单以前预填默认值，点保存会把 DEEPSEEK_MODEL / ANTHROPIC_BASE_URL 改回默认；现在只覆盖明确填写的字段，留空即保留原值，写前备份 .env.bak
+- 概览页预填当前配置，并新增「测试连接」按钮（TestLLM），直接验证 key / 模型 / 网关
+
+### 发布
+
+- Release 同时提供 NSIS 安装包与便携 zip
+- 新增 Release build 工作流：windows-latest 上自动装 Zig / Vosk 运行时 / 模型并构建两种产物
+
 ## v0.2.0 — 2026-11-30
 
 Go + Wails v2 + Vue 3 重写版首次发布（`amc/`），与 Python 版共用 SQLite schema v2。

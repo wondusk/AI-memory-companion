@@ -7,7 +7,7 @@ Unicode true
 
 !define APP_NAME       "AI 记忆增强伙伴"
 !define APP_EXE        "amc.exe"
-!define APP_VERSION    "0.2.0"
+!define APP_VERSION    "0.2.1"
 !define APP_PUBLISHER  "AI Memory Companion"
 !define APP_ID         "AIMemoryCompanion"
 !define APP_REG_UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
