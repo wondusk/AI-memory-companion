@@ -1,0 +1,231 @@
+# AI 记忆增强伙伴 · Wails 重写版
+
+Go + Wails v2 + Vue 3 的完整重写：白天采集 → 本地脱敏 → 夜间多智能体整合 → 次日间隔复习。
+
+与原 Python 版共用同一份 SQLite schema（v2），可直接打开旧的 `data/memory.db`。
+
+## 体积
+
+| 构建 | exe | 外部依赖 | 说明 |
+|---|---|---|---|
+| 默认（纯 Go） | **16.6 MB** | 无 | 屏幕 OCR、复习、整合、文档导入；模型按需下载 |
+| `-tags vosk` | **19.2 MB** | 4 个 Vosk DLL | 额外包含麦克风/系统回环录音 + Vosk 转写 |
+| `-tags vosk,embedded`（发布版） | **110.5 MB** | **无** | 模型 + Vosk 运行时全部内嵌，单文件分发 |
+
+发布版 `dist/AI-Memory-Companion.zip`（**61.9 MB**）里只有一个 `amc.exe`：
+
+- 模型（65.1 MB，zip 41.9 MB）经 `go:embed` 内嵌，首启解压到 exe 同目录的 `models/`。
+- Vosk 运行时（`libvosk.dll` 等 4 个 DLL，共 51.5 MB）同样内嵌，首启释放到 `%LOCALAPPDATA%\AI-Memory-Companion\vosk-runtime\`。
+- `libvosk.dll` **不再出现在 exe 导入表**：改用 `LoadLibraryExW` + `GetProcAddress` 运行时加载，所以删掉全部 DLL 也能启动，只在真正录音时才用到运行时。
+
+OCR 引擎是可选外置资源：`third_party/ocr_engines/{rapid,paddle}`（或 `LOCAL_OCR_PADDLE_DIR` 等环境变量）。
+
+界面里可**一键下载并部署**：采集页「当前配置 → 下载并部署 Rapid（约 70 MB）」，后台自动下载官方发行包、解压 7z、校验可执行文件并切换为本地引擎，全程显示下载百分比。命令行等价：
+
+```
+amc ocr --deploy rapid        # 或 paddle
+amc ocr --deploy rapid --url <镜像地址>
+amc ocr --deploy rapid --from D:/Umi-OCR/...   # 从本地目录复制
+```
+
+未部署本地引擎时不用手工折腾：采集页会检测到并**自动回退到 Windows 系统 OCR**（`Windows.Media.Ocr`，系统自带），同时显示引擎目录的完整路径与「打开引擎目录」按钮。设置里的「云端 LLM：未配置」指的是 DeepSeek API Key，与已内嵌的语音模型无关。
+
+### 体积对照
+
+| 方案 | exe 体积 | 首次启动 | 外部依赖 |
+|---|---|---|---|
+| 外置模型 + 按需下载 | 16.6 MB | 联网下载 42 MB | 无（需另装 DLL 才能录音） |
+| 压缩内嵌 + 运行时 DLL | 61.1 MB | 本地解压 65 MB | 4 个 DLL |
+| 全内嵌（当前发布版） | 111.8 MB | 解压 65 MB + 释放 51 MB | **无** |
+| 全内嵌 + RapidOCR 引擎 | 111.8 MB | 上述 + 91 MB 引擎 | 无（引擎可界面一键部署） |
+| Windows 系统 OCR | 0 MB | 无 | 无 |
+
+实测数据：
+
+- Vosk 中文小模型原 65.1 MB，zip 后 **41.9 MB**（压缩率约 64%）。
+- **不能删除 `ivector/` 压缩模型**：实测会触发 `Ivector feature dimension mismatch` 崩溃，模型必须完整。
+- OCR 若改用系统 OCR（`Capture → OCR 引擎 → Windows 系统 OCR`），可完全省掉 RapidOCR 的 16 MB 引擎 + 31 MB 中文模型。
+- 内嵌实现：`internal/assets` 用 `go:embed` 打包 `vosk-model.zip` 与 `vosk-dlls/*.dll`；解压与释放都先写临时路径再改名，避免半成品目录被误判为可用。zip 由 `packaging/build-embedded.ps1` 生成。
+
+## 构建
+
+```powershell
+# 默认构建（纯 Go，无需 C 工具链）
+wails build -clean
+go build -o build/bin/amc-cli.exe ./cmd/amc
+
+# 全内嵌单文件构建（发布用；需要 Zig 与 third_party/vosk 的运行时 DLL）
+powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1
+powershell -ExecutionPolicy Bypass -File packaging/package.ps1   # 产出 dist/AI-Memory-Companion.zip
+
+# 仅带录音（DLL 外置）
+powershell -ExecutionPolicy Bypass -File packaging/build-vosk.ps1
+
+# 生成 Windows 安装包（NSIS）
+powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1
+
+# 测试
+go test ./...
+```
+
+依赖：Go 1.26+、Node 18+、Wails CLI v2；cgo 构建额外需要 Zig（`winget install -e --id zig.zig`）与 `third_party/vosk/` 下的运行时 DLL（`libvosk.lib` 已不再链接）。
+
+Go 代理不可用时：
+
+```powershell
+$env:GOPROXY="https://goproxy.cn,direct"
+```
+
+## 安装包
+
+`dist/AI-Memory-Companion-Setup-0.1.1.exe`（**55.3 MB**，NSIS + LZMA）：
+
+- 按用户安装（`RequestExecutionLevel user`，无需管理员）到 `%LOCALAPPDATA%\Programs\AIMemoryCompanion`
+- 桌面快捷方式 + 开始菜单（含「卸载 AI 记忆增强伙伴」）
+- 注册表写入 `HKCU\...\Uninstall\AIMemoryCompanion`，可在「应用和功能」里卸载
+- **重装不丢配置**：安装过程不覆盖 `.env`（会备份为 `.env.preinstall`）；卸载默认保留 `data/`、`models/`、`.env`，只有用户明确选择"删除"或传 `/PURGEDATA` 才会清空
+- 额外保险：保存 API Key 时会把配置同步备份到 `%APPDATA%\AI-Memory-Companion\.env`；若安装目录的 `.env` 丢失（换目录重装、误删），启动时自动恢复
+- 静默安装：`AI-Memory-Companion-Setup-0.1.1.exe /S /D=C:/path`；静默卸载：`uninstall.exe /S`（保留配置）；`uninstall.exe /S /PURGEDATA`（连数据一起删）
+
+## 运行
+
+```powershell
+.\build\bin\amc.exe
+```
+
+exe 为 **windowsgui 子系统**：双击只开界面，不会弹黑色控制台；带子命令（如 `amc.exe stats`）时才会附加/新建控制台输出。
+
+首次使用在「概览 → API Key」填入 DeepSeek key（写入同目录 `.env`）。不填也能用本地模板出题、手动入库与演示数据。
+
+Base URL 支持两种写法，客户端会自动补全：
+
+| 填写 | 实际请求 |
+|---|---|
+| `https://api.deepseek.com/anthropic` | `.../anthropic/v1/messages` |
+| `https://models.sjtu.edu.cn/api/v1` | `.../api/v1/messages`（已含 `/v1`，不再重复） |
+| `https://xxx/v1/messages` | 原样使用 |
+
+网关限流（如 10 次/分钟）会返回 429：客户端自动退避重试 2 次；文档导入失败会标记 `pending` 并记录 `last_error`，夜间任务会自动重试，不会丢数据。
+
+### 离线全功能验证
+
+```powershell
+go build -tags vosk -o .tools/amc-verify.exe ./cmd/amc
+python packaging/verify-offline.py --exe .tools/amc-verify.exe --gui-exe build/bin/amc.exe --models models
+```
+
+覆盖 25 项：脱敏入库与数据库层校验、演示数据、模拟到期、离线出题、次日卡片、复习列表、索引与回填、txt/md/docx/pdf 导入（PDF 逐页）、去重与 force、OCR 列表/错误路径、Windows 系统 OCR 采集、Vosk 转写、音频设备、日志、GUI 子系统与首启自解压、单 exe CLI 分流。除云端 LLM 调用外全部离线执行。
+
+### 云端全量验证
+
+```powershell
+go build -tags vosk -o .tools/amc-cloud.exe ./cmd/amc
+python packaging/verify-cloud.py --exe .tools/amc-cloud.exe `
+  --env-file "$env:LOCALAPPDATA/Programs/AIMemoryCompanion/.env" `
+  --models-dir "$env:LOCALAPPDATA/Programs/AIMemoryCompanion/models" --vosk-dir third_party/vosk
+```
+
+用安装目录的 `.env`（真实 LLM），在临时数据目录里跑 16 项：连通性、agentic 整合、库内无明文 PII、当日摘要、云端出题、反馈写回阶梯、PDF 整文档阅读、MemoryCopilot 检索、AI 改写、系统 OCR、Vosk 转写、最终统计。脚本内置节流与 429 重试，不会污染安装目录的记忆库。
+
+### CLI
+
+GUI 与 CLI 是**同一个 exe**：带子命令（如 `amc stats`）直接走命令行，无参数则启动界面。
+
+```powershell
+amc ingest --text "今天学了洛必达法则…" [--legacy]
+amc list / show --id 2
+amc edit --id 2 --instruction "改得更简洁"
+amc import notes.pdf [--defer] [--legacy] [--force] [--dry-run]
+amc index [--date 2026-11-30] [--backfill]
+amc nightly [--legacy] [--offline]
+amc review --offline
+amc chat --question "我最近学了什么"
+amc screen --once [--dry-run] [--full-screen] [--self-test] [--ocr-backend local|umi|windows]
+amc ocr [--engine auto|paddle|rapid|windows|umi]
+amc ocr --install [--paddle-from <dir>] [--rapid-from <dir>]
+amc ocr --deploy rapid|paddle [--url <镜像>] [--from <本地目录>]
+amc ocr --list-engines
+amc transcribe --wav data/asr_test.wav   # 需 -tags vosk
+amc record [--source microphone|system|both] [--seconds 10]   # 需 -tags vosk
+amc audio --list-devices               # 需 -tags vosk
+amc demo / stats
+```
+
+## 架构
+
+```
+amc/
+├── main.go / app.go          Wails 窗口与绑定 API
+├── demo.go                   Wails 演示入口
+├── cmd/amc/                  CLI
+├── internal/
+│   ├── config/               .env、DB 路径、LLM 配置
+│   ├── store/                SQLite schema v2、迁移与索引
+│   ├── privacy/              脱敏、敏感行丢弃、采集清洗
+│   ├── textutil/             规范化、截断、bigram、混合检索评分
+│   ├── llm/                  DeepSeek Anthropic 兼容客户端
+│   ├── graph/                唯一图写入层（单事务）
+│   ├── agent/                摘要 / 文档阅读 / 记忆管理（含索引缓存）
+│   ├── legacy/               旧的两步整合路径
+│   ├── pipeline/             整合编排、摘要回填
+│   ├── review/               间隔阶梯 1/3/7/14/30/60/120
+│   ├── scheduler/            到期选择、卡片缓存、反馈写回
+│   ├── nightly/              夜间任务
+│   ├── schedule/             每日定时器（默认 22:00）
+│   ├── document/             document 表与文档片段
+│   ├── importdoc/            PDF/DOCX/TXT/MD 导入
+│   ├── ocr/                  PaddleOCR/RapidOCR 子进程 + Windows 系统 OCR
+│   ├── capture/              前台窗口截屏 + aHash + 入库
+│   ├── asr/                  Vosk cgo 转写与录音（-tags vosk）
+│   ├── memory/               节点编辑、详情、记忆助手（含提议修改）
+│   ├── hotkey/               全局热键 Ctrl+Alt+E
+│   ├── tray/                 系统托盘菜单
+│   └── demo/                 演示数据
+└── frontend/                 Vue 3 + Vite
+```
+
+### 图不变量
+
+- 每个日期一个 `day` 节点；记忆节点 `part_of` 连到当天。
+- 文档 = 1 个 `concept` overview（`part_index=0`）+ N 个 part。
+- 只有 `active` 节点参与检索与复习。
+- 新可复习节点 `step=0`，次日到期；重要度 < 0.3 移出复习。
+
+## 功能对照
+
+| 原 Python | Go 版 | 状态 |
+|---|---|---|
+| 手动文本整合 | `pipeline` + `IngestText` | ✅ |
+| 每日摘要 / 文档阅读 / 记忆管理 | `agent` | ✅ |
+| 旧两步整合 `--legacy` | `legacy` + `RunNightlyLegacy` | ✅ |
+| 单事务图写入 | `graph.ApplyUpdates` | ✅ |
+| 间隔复习 / 卡片缓存 | `review` / `scheduler` | ✅ |
+| 夜间任务 | `nightly` | ✅ |
+| 自动 nightly（每日定时） | `schedule` + 设置页 | ✅ |
+| todo 截止提醒 | 编辑截止日期 + 概览提醒 | ✅ |
+| PDF/DOCX/TXT/MD 导入（PDF 逐页保留 `[[p.N]]`） | `importdoc` | ✅ |
+| 屏幕 OCR（前台窗口 + aHash） | `capture` + `ocr` | ✅ |
+| Windows 系统 OCR 后端 | `ocr.WindowsEngine` | ✅ |
+| Umi-OCR HTTP 后端 | `ocr.UmiEngine` | ✅ |
+| 录音 + Vosk 本地转写 | `asr`（`-tags vosk`） | ✅ |
+| 系统回环录音（WASAPI loopback） | `malgo.Loopback` | ✅ |
+| 模型按需下载 / 内嵌 | `assets`（`-tags embedded`） | ✅ |
+| 全局热键 Ctrl+Alt+E | `hotkey` | ✅ |
+| 系统托盘菜单 | `tray` | ✅ |
+| 节点编辑 / AI 改写 | `memory` | ✅ |
+| MemoryCopilot（提议修改/删除） | `memory.ChatAgent` + `ApplyProposal` | ✅ |
+| 桌宠 / 控制中心 | Vue 单页 + 窗口模式切换 | ✅ |
+| 演示数据 | `demo` | ✅ |
+
+## 已知限制
+
+- **录音需要 cgo 构建**：默认 exe 不含 ASR；`-tags vosk` 或 `vosk,embedded` 才带录音。发布版已自带运行时，无需外部 DLL。
+- 系统回环录音依赖 WASAPI，需要系统有可用的回环设备；失败时“两者”模式会自动降级为仅麦克风。
+- 相似检索使用混合 bigram + 词项评分，尚未接本地 embedding。
+- 未使用原生 tool/function calling，仍为显式 JSON 工具循环。
+- 依赖系统 WebView2（Win11 自带；Win10 多数已安装）。
+- 单窗口通过运行时切换「桌宠 / 控制中心」，没有多窗口。
+
+## 隐私
+
+原始截图、音频、OCR 原文、真实姓名不出本机；云端只接收脱敏文本。截图默认只在内存处理（系统 OCR 后端会短暂写临时文件并立即删除）。`placeholder_map` 仅存本机。

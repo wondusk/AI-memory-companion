@@ -1,0 +1,68 @@
+package main
+
+import (
+	"embed"
+	"os"
+
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	syswin "golang.org/x/sys/windows"
+
+	"amc/internal/cli"
+)
+
+//go:embed all:frontend/dist
+var assets embed.FS
+
+func main() {
+	// 同一 exe 兼顾 CLI：amc list / import / nightly …
+	if len(os.Args) > 1 && cli.IsCommand(os.Args[1]) {
+		attachConsole()
+		os.Exit(cli.Run(os.Args[1:]))
+	}
+
+	app := NewApp()
+
+	err := wails.Run(&options.App{
+		Title:     "AI 记忆增强伙伴",
+		Width:     1100,
+		Height:    760,
+		MinWidth:  420,
+		MinHeight: 480,
+		Frameless: true,
+		AssetServer: &assetserver.Options{
+			Assets: assets,
+		},
+		BackgroundColour: &options.RGBA{R: 16, G: 20, B: 28, A: 255},
+		OnStartup:        app.startup,
+		Bind: []interface{}{
+			app,
+		},
+		Windows: &windows.Options{
+			WebviewIsTransparent: false,
+			WindowIsTranslucent:  false,
+			DisableWindowIcon:    false,
+		},
+	})
+	if err != nil {
+		println("Error:", err.Error())
+	}
+}
+
+// attachConsole 让 GUI 子系统进程也能看到 CLI 输出。
+func attachConsole() {
+	kernel32 := syswin.NewLazySystemDLL("kernel32.dll")
+	if r, _, _ := kernel32.NewProc("AttachConsole").Call(uintptr(0xFFFFFFFF)); r != 0 {
+		// 已附加到父控制台：保留原有句柄，管道与重定向才能正常工作。
+		return
+	}
+	if r, _, _ := kernel32.NewProc("AllocConsole").Call(); r == 0 {
+		return
+	}
+	if out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0); err == nil {
+		os.Stdout = out
+		os.Stderr = out
+	}
+}

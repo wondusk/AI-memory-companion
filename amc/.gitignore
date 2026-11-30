@@ -1,0 +1,13 @@
+/build/bin/
+/dist/
+/data/
+/models/
+/third_party/
+/.tools/
+/internal/assets/*.zip
+/internal/assets/vosk-dlls/
+node_modules
+.env
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,273 @@
+// Package llm 封装 DeepSeek（Anthropic 兼容接口）调用与 JSON 解析。
+package llm
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"amc/internal/config"
+)
+
+// ErrEmpty 表示云端返回空内容。
+var ErrEmpty = errors.New("云端 LLM 返回了空内容")
+
+// LLMError 云端调用错误。
+type LLMError struct {
+	Message string
+	Cause   error
+}
+
+func (e *LLMError) Error() string { return e.Message }
+func (e *LLMError) Unwrap() error { return e.Cause }
+
+// Client 通过 HTTP 调用 Anthropic 兼容接口。
+type Client struct {
+	Config  config.LLMConfig
+	HTTP    *http.Client
+	Retries int
+	Backoff time.Duration
+}
+
+// New 创建客户端。
+func New(cfg config.LLMConfig) *Client {
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	return &Client{
+		Config:  cfg,
+		HTTP:    &http.Client{Timeout: timeout},
+		Retries: 2,
+		Backoff: 1500 * time.Millisecond,
+	}
+}
+
+type message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type requestBody struct {
+	Model       string         `json:"model"`
+	MaxTokens   int            `json:"max_tokens"`
+	Temperature float64        `json:"temperature,omitempty"`
+	System      string         `json:"system"`
+	Messages  []message      `json:"messages"`
+	Thinking  map[string]any `json:"thinking,omitempty"`
+}
+
+type responseBody struct {
+	Content []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"content"`
+}
+
+// Complete 发起一次文本补全。
+func (c *Client) Complete(system, user string, maxTokens int, thinking map[string]any) (string, error) {
+	if maxTokens <= 0 {
+		maxTokens = c.Config.MaxTokens
+	}
+	if maxTokens <= 0 {
+		maxTokens = 4096
+	}
+	body := requestBody{
+		Model:     c.Config.Model,
+		MaxTokens: maxTokens,
+		System:    system,
+		Messages:  []message{{Role: "user", Content: user}},
+		Temperature: 0.2,
+		Thinking:  thinking,
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return "", err
+	}
+	endpoint := messagesEndpoint(c.Config.BaseURL)
+
+	var lastErr error
+	for attempt := 0; attempt <= c.Retries; attempt++ {
+		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("content-type", "application/json")
+		req.Header.Set("x-api-key", c.Config.APIKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
+
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			if attempt < c.Retries {
+				time.Sleep(c.Backoff * time.Duration(1<<attempt))
+				continue
+			}
+			return "", &LLMError{Message: fmt.Sprintf("调用云端 LLM 失败（已重试 %d 次）", c.Retries), Cause: err}
+		}
+		raw, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			if attempt < c.Retries {
+				time.Sleep(c.Backoff * time.Duration(1<<attempt))
+				continue
+			}
+			return "", &LLMError{Message: "读取云端响应失败", Cause: readErr}
+		}
+		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			if attempt < c.Retries {
+				time.Sleep(c.Backoff * time.Duration(1<<attempt))
+				continue
+			}
+			return "", &LLMError{Message: fmt.Sprintf("云端 LLM 返回 HTTP %d: %s", resp.StatusCode, snippet(raw, 500))}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", &LLMError{Message: fmt.Sprintf("云端 LLM 返回 HTTP %d: %s", resp.StatusCode, snippet(raw, 500))}
+		}
+		var parsed responseBody
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return "", &LLMError{Message: "云端 LLM 返回内容不是 JSON", Cause: err}
+		}
+		var parts []string
+		for _, block := range parsed.Content {
+			if block.Type == "text" {
+				parts = append(parts, block.Text)
+			}
+		}
+		text := strings.TrimSpace(strings.Join(parts, ""))
+		if text == "" {
+			return "", &LLMError{Message: ErrEmpty.Error()}
+		}
+		return text, nil
+	}
+	return "", &LLMError{Message: "调用云端 LLM 失败", Cause: lastErr}
+}
+
+func snippet(b []byte, n int) string {
+	if len(b) > n {
+		b = b[:n]
+	}
+	return string(b)
+}
+
+// CompleteJSON 调用并解析 JSON；失败时追加重试提示再试一次。
+func (c *Client) CompleteJSON(system, user string, maxTokens int, thinking map[string]any) (any, error) {
+	text, err := c.Complete(system, user, maxTokens, thinking)
+	if err != nil {
+		return nil, err
+	}
+	v, err := ParseJSON(text)
+	if err == nil {
+		return v, nil
+	}
+	repair := user + "\n\n上一次输出不是合法 JSON。请只输出 JSON，不要解释，不要 Markdown 代码块。"
+	text, err = c.Complete(system, repair, maxTokens, thinking)
+	if err != nil {
+		return nil, err
+	}
+	return ParseJSON(text)
+}
+
+var fenceRe = regexp.MustCompile("^```[A-Za-z]*\\s*")
+
+// ParseJSON 从模型输出中取出 JSON，容忍代码块与前后文字。
+func ParseJSON(text string) (any, error) {
+	cleaned := strings.TrimSpace(text)
+	if strings.HasPrefix(cleaned, "```") {
+		cleaned = fenceRe.ReplaceAllString(cleaned, "")
+		cleaned = strings.TrimSuffix(strings.TrimSpace(cleaned), "```")
+		cleaned = strings.TrimSpace(cleaned)
+	}
+	var v any
+	if err := json.Unmarshal([]byte(cleaned), &v); err == nil {
+		return v, nil
+	}
+	snippet := extractBalanced(cleaned)
+	if snippet == "" {
+		return nil, fmt.Errorf("无法从 LLM 输出中解析 JSON: %s", snippetOf(text, 200))
+	}
+	if err := json.Unmarshal([]byte(snippet), &v); err != nil {
+		return nil, err
+	}
+	return v, nil
+}
+
+func snippetOf(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
+
+func extractBalanced(text string) string {
+	start := -1
+	for i, ch := range text {
+		if ch == '{' || ch == '[' {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return ""
+	}
+	opening := text[start]
+	closing := byte('}')
+	if opening == '[' {
+		closing = ']'
+	}
+	depth := 0
+	inString, escaped := false, false
+	for i := start; i < len(text); i++ {
+		ch := text[i]
+		if inString {
+			if escaped {
+				escaped = false
+			} else if ch == '\\' {
+				escaped = true
+			} else if ch == '"' {
+				inString = false
+			}
+			continue
+		}
+		if ch == '"' {
+			inString = true
+		} else if ch == opening {
+			depth++
+		} else if ch == closing {
+			depth--
+			if depth == 0 {
+				return text[start : i+1]
+			}
+		}
+	}
+	return ""
+}
+
+// messagesEndpoint 兼容两种 BaseURL 写法：
+//   - https://api.anthropic.com          -> /v1/messages
+//   - https://models.sjtu.edu.cn/api/v1  -> /messages（已含 /v1）
+//   - .../v1/messages                    -> 原样使用
+func messagesEndpoint(base string) string {
+	b := strings.TrimRight(strings.TrimSpace(base), "/")
+	if b == "" {
+		b = "https://api.anthropic.com"
+	}
+	lower := strings.ToLower(b)
+	switch {
+	case strings.HasSuffix(lower, "/messages"):
+		return b
+	case strings.HasSuffix(lower, "/v1"):
+		return b + "/messages"
+	default:
+		return b + "/v1/messages"
+	}
+}

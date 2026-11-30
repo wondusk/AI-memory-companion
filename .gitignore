@@ -25,6 +25,6 @@ vendor/
 .idea/
 .claude/
 
-# ´ò°ü²úÎï
-dist/
-build/
+# ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+/dist/
+/build/

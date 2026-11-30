@@ -1,0 +1,278 @@
+// Package store 提供 SQLite 存储层：schema v2、连接与幂等迁移。
+package store
+
+import (
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	_ "modernc.org/sqlite"
+)
+
+// SchemaVersion 与 Python 版保持一致。
+const SchemaVersion = 2
+
+var schemaStatements = []string{
+	`CREATE TABLE IF NOT EXISTS segment (
+	    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	    ts_start    TEXT NOT NULL,
+	    ts_end      TEXT NOT NULL,
+	    text_masked TEXT NOT NULL,
+	    source      TEXT NOT NULL DEFAULT 'manual',
+	    processed   INTEGER NOT NULL DEFAULT 0 CHECK (processed IN (0, 1)),
+	    document_id INTEGER
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_segment_processed ON segment(processed)`,
+	`CREATE INDEX IF NOT EXISTS idx_segment_pending ON segment(processed, document_id, ts_start)`,
+	`CREATE TABLE IF NOT EXISTS daily_summary (
+	    date     TEXT PRIMARY KEY,
+	    summary  TEXT NOT NULL DEFAULT '',
+	    topics   TEXT NOT NULL DEFAULT '[]',
+	    node_ids TEXT NOT NULL DEFAULT '[]'
+	)`,
+	`CREATE TABLE IF NOT EXISTS node (
+	    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	    type               TEXT NOT NULL CHECK (type IN ('fact','event','person','concept','todo','day')),
+	    title              TEXT NOT NULL,
+	    content            TEXT NOT NULL,
+	    summary            TEXT NOT NULL DEFAULT '',
+	    importance         REAL NOT NULL DEFAULT 0.5 CHECK (importance >= 0 AND importance <= 1),
+	    status             TEXT NOT NULL DEFAULT 'active'
+	                       CHECK (status IN ('active','archived','superseded')),
+	    source_segment_ids TEXT NOT NULL DEFAULT '[]',
+	    document_id        INTEGER,
+	    part_index         INTEGER,
+	    embedding          BLOB,
+	    created_at         TEXT NOT NULL,
+	    updated_at         TEXT NOT NULL,
+	    step               INTEGER NOT NULL DEFAULT 0 CHECK (step >= 0),
+	    interval_days      INTEGER NOT NULL DEFAULT 1 CHECK (interval_days >= 1),
+	    due_at             TEXT,
+	    last_reviewed_at   TEXT,
+	    reps               INTEGER NOT NULL DEFAULT 0,
+	    lapses             INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_node_due ON node(status, due_at)`,
+	`CREATE INDEX IF NOT EXISTS idx_node_active_type ON node(status, type)`,
+	`CREATE INDEX IF NOT EXISTS idx_node_type ON node(type)`,
+	`CREATE TABLE IF NOT EXISTS edge (
+	    src        INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+	    dst        INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+	    relation   TEXT NOT NULL CHECK (relation IN ('related','part_of','causes','same_as')),
+	    weight     REAL NOT NULL DEFAULT 1.0,
+	    created_at TEXT NOT NULL,
+	    PRIMARY KEY (src, dst, relation)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_edge_dst ON edge(dst)`,
+	`CREATE TABLE IF NOT EXISTS review_log (
+	    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	    node_id     INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+	    ts          TEXT NOT NULL,
+	    card_type   TEXT NOT NULL,
+	    feedback    TEXT NOT NULL CHECK (feedback IN ('remembered','fuzzy','forgot')),
+	    step_before INTEGER NOT NULL,
+	    step_after  INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_review_log_node ON review_log(node_id)`,
+	`CREATE TABLE IF NOT EXISTS daily_card (
+	    review_date  TEXT NOT NULL,
+	    node_id      INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+	    card_type    TEXT NOT NULL,
+	    question     TEXT NOT NULL,
+	    answer       TEXT NOT NULL,
+	    step         INTEGER NOT NULL,
+	    content_hash TEXT NOT NULL,
+	    source       TEXT NOT NULL DEFAULT 'llm'
+	                 CHECK (source IN ('llm', 'local')),
+	    created_at   TEXT NOT NULL,
+	    PRIMARY KEY (review_date, node_id)
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_daily_card_date ON daily_card(review_date)`,
+	`CREATE TABLE IF NOT EXISTS placeholder_map (
+	    placeholder TEXT PRIMARY KEY,
+	    real_value  TEXT NOT NULL UNIQUE,
+	    kind        TEXT NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS consolidation_report (
+	    date        TEXT PRIMARY KEY,
+	    report_json TEXT NOT NULL,
+	    created_at  TEXT NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS document (
+	    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	    sha256        TEXT NOT NULL UNIQUE,
+	    path          TEXT NOT NULL DEFAULT '',
+	    title         TEXT NOT NULL DEFAULT '',
+	    date          TEXT NOT NULL DEFAULT '',
+	    chars         INTEGER NOT NULL DEFAULT 0,
+	    overview      TEXT NOT NULL DEFAULT '',
+	    part_count    INTEGER NOT NULL DEFAULT 0,
+	    sections_json TEXT NOT NULL DEFAULT '[]',
+	    parts_json    TEXT NOT NULL DEFAULT '[]',
+	    status        TEXT NOT NULL DEFAULT 'pending'
+	                  CHECK (status IN ('pending','processed')),
+	    attempts      INTEGER NOT NULL DEFAULT 0,
+	    last_error    TEXT NOT NULL DEFAULT '',
+	    report_json   TEXT NOT NULL DEFAULT '',
+	    created_at    TEXT NOT NULL,
+	    processed_at  TEXT
+	)`,
+	`CREATE INDEX IF NOT EXISTS idx_document_status ON document(status)`,
+	`CREATE TABLE IF NOT EXISTS schema_meta (
+	    key   TEXT PRIMARY KEY,
+	    value TEXT NOT NULL
+	)`,
+}
+
+// Connect 打开数据库、设置 pragma 并执行幂等初始化。
+func Connect(path string) (*sql.DB, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	// SQLite 写入串行化，避免多进程/多协程写锁竞争。
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	for _, pragma := range []string{
+		"PRAGMA foreign_keys = ON",
+		"PRAGMA journal_mode = WAL",
+		"PRAGMA busy_timeout = 5000",
+	} {
+		if _, err := db.Exec(pragma); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("%s: %w", pragma, err)
+		}
+	}
+	if err := InitDB(db); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+// InitDB 创建表并执行 v1→v2 迁移。
+func InitDB(db *sql.DB) error {
+	hadNode, err := tableExists(db, "node")
+	if err != nil {
+		return err
+	}
+	for _, stmt := range schemaStatements {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("执行 schema 失败: %w", err)
+		}
+	}
+	version, err := readVersion(db)
+	if err != nil {
+		return err
+	}
+	if version == nil {
+		v := 0
+		if hadNode {
+			v = 1
+		}
+		if err := writeVersion(db, v); err != nil {
+			return err
+		}
+		version = &v
+	}
+	if *version < 2 {
+		if err := migrateV1ToV2(db); err != nil {
+			return err
+		}
+		if err := writeVersion(db, 2); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func tableExists(db *sql.DB, table string) (bool, error) {
+	var name string
+	err := db.QueryRow(
+		"SELECT name FROM sqlite_master WHERE type='table' AND name=?", table,
+	).Scan(&name)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func readVersion(db *sql.DB) (*int, error) {
+	var raw string
+	err := db.QueryRow("SELECT value FROM schema_meta WHERE key='version'").Scan(&raw)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var v int
+	if _, err := fmt.Sscanf(strings.TrimSpace(raw), "%d", &v); err != nil {
+		return nil, nil
+	}
+	return &v, nil
+}
+
+func writeVersion(db *sql.DB, version int) error {
+	_, err := db.Exec(
+		`INSERT INTO schema_meta(key, value) VALUES ('version', ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		fmt.Sprint(version))
+	return err
+}
+
+func migrateV1ToV2(db *sql.DB) error {
+	cols := []struct{ table, column, ddl string }{
+		{"node", "summary", "TEXT NOT NULL DEFAULT ''"},
+		{"node", "document_id", "INTEGER"},
+		{"node", "part_index", "INTEGER"},
+		{"segment", "document_id", "INTEGER"},
+	}
+	for _, c := range cols {
+		if err := addColumnIfMissing(db, c.table, c.column, c.ddl); err != nil {
+			return err
+		}
+	}
+	for _, stmt := range []string{
+		"CREATE INDEX IF NOT EXISTS idx_node_document ON node(document_id)",
+		"CREATE INDEX IF NOT EXISTS idx_segment_document ON segment(document_id)",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + ddl)
+	return err
+}

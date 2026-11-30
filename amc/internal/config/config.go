@@ -1,0 +1,179 @@
+// Package config 负责运行时配置：.env、数据库路径、LLM 参数。
+package config
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// LLMConfig 对应 Python 版的 LLMConfig。
+type LLMConfig struct {
+	APIKey    string
+	BaseURL   string
+	Model     string
+	MaxTokens int
+	Timeout   time.Duration
+}
+
+const (
+	DefaultBaseURL = "https://api.deepseek.com/anthropic"
+	DefaultModel   = "deepseek-flash"
+)
+
+// RootDir 返回应用根目录。打包后是 exe 所在目录；开发时若当前目录有
+// go.mod，则使用当前目录，便于 CLI 与测试。
+func RootDir() string {
+	if v := os.Getenv("AMC_HOME"); v != "" {
+		if abs, err := filepath.Abs(v); err == nil {
+			return abs
+		}
+		return v
+	}
+	if _, err := os.Stat("go.mod"); err == nil {
+		if wd, err := os.Getwd(); err == nil {
+			return wd
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Dir(exe)
+	}
+	wd, _ := os.Getwd()
+	return wd
+}
+
+// LoadDotEnv 读取简单的 key=value 文件；已存在的环境变量优先。
+func LoadDotEnv(path string) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimPrefix(line, "export ")
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		value = strings.TrimSpace(value)
+		value = strings.Trim(value, `"'`)
+		if key == "" {
+			continue
+		}
+		if _, exists := os.LookupEnv(key); !exists {
+			_ = os.Setenv(key, value)
+		}
+	}
+}
+
+// DBPath 返回数据库位置：MEMORY_DB 优先，否则 root/data/memory.db。
+func DBPath() string {
+	if v := os.Getenv("MEMORY_DB"); v != "" {
+		if abs, err := filepath.Abs(v); err == nil {
+			return abs
+		}
+		return v
+	}
+	return filepath.Join(RootDir(), "data", "memory.db")
+}
+
+// FromEnv 构造 LLM 配置。
+func FromEnv() (LLMConfig, error) {
+	key := os.Getenv("ANTHROPIC_AUTH_TOKEN")
+	if key == "" {
+		key = os.Getenv("ANTHROPIC_API_KEY")
+	}
+	if key == "" {
+		return LLMConfig{}, fmt.Errorf(
+			"未找到 API key：请在 %s 中设置 ANTHROPIC_AUTH_TOKEN",
+			filepath.Join(RootDir(), ".env"))
+	}
+	base := os.Getenv("ANTHROPIC_BASE_URL")
+	if base == "" {
+		base = DefaultBaseURL
+	}
+	model := os.Getenv("DEEPSEEK_MODEL")
+	if model == "" {
+		model = DefaultModel
+	}
+	maxTokens := 4096
+	if v := os.Getenv("DEEPSEEK_MAX_TOKENS"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			maxTokens = n
+		}
+	}
+	timeout := 30 * time.Second
+	if v := os.Getenv("DEEPSEEK_TIMEOUT"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			timeout = time.Duration(f * float64(time.Second))
+		}
+	}
+	return LLMConfig{
+		APIKey:    key,
+		BaseURL:   base,
+		Model:     model,
+		MaxTokens: maxTokens,
+		Timeout:   timeout,
+	}, nil
+}
+
+// Agent 相关常量：与 Python 版 agent_common 对齐。
+const (
+	AgentMaxTokens = 32768
+	AgentTimeout   = 120 * time.Second
+)
+
+// EnvFileName 是配置文件名称。
+const EnvFileName = ".env"
+
+// BackupEnvPath 返回用户级配置备份（%APPDATA%\AI-Memory-Companion\.env）。
+func BackupEnvPath() string {
+	base := os.Getenv("APPDATA")
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, "AI-Memory-Companion", EnvFileName)
+}
+
+// LoadEnvWithBackup 优先读取 root/.env；缺失时从用户级备份恢复，避免重装丢配置。
+func LoadEnvWithBackup(root string) {
+	primary := filepath.Join(root, EnvFileName)
+	if _, err := os.Stat(primary); err != nil {
+		if backup := BackupEnvPath(); backup != "" {
+			if data, err := os.ReadFile(backup); err == nil && len(data) > 0 {
+				if os.WriteFile(primary, data, 0o600) == nil {
+					LoadDotEnv(primary)
+					return
+				}
+			}
+		}
+	}
+	LoadDotEnv(primary)
+}
+
+// SaveEnvBackup 把 root/.env 复制到用户级备份位置。
+func SaveEnvBackup(root string) {
+	data, err := os.ReadFile(filepath.Join(root, EnvFileName))
+	if err != nil || len(data) == 0 {
+		return
+	}
+	backup := BackupEnvPath()
+	if backup == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
+		return
+	}
+	_ = os.WriteFile(backup, data, 0o600)
+}
