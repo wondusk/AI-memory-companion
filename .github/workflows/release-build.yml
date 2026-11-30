@@ -1,0 +1,103 @@
+name: Release build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号（要与 amc/packaging/installer.nsi 的 APP_VERSION 一致，例如 0.2.0）"
+        required: true
+        default: "0.2.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Build exe + portable zip + NSIS installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: amc/go.sum
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: "0.13.0"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch Vosk runtime DLLs
+        shell: pwsh
+        run: |
+          python -m pip install --quiet "vosk==0.3.45"
+          $dir = python -c "import vosk, os; print(os.path.dirname(vosk.__file__))"
+          New-Item -ItemType Directory -Force amc/third_party/vosk | Out-Null
+          Copy-Item "$dir\*.dll" amc/third_party/vosk -Force
+          Get-ChildItem amc/third_party/vosk | Select-Object Name, Length
+
+      - name: Fetch Vosk model
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force amc/models | Out-Null
+          Invoke-WebRequest -Uri "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip" -OutFile "vosk-model.zip"
+          Expand-Archive "vosk-model.zip" -DestinationPath amc/models -Force
+          Test-Path "amc/models/vosk-model-small-cn-0.22/am/final.mdl"
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+
+      - name: Put Go bin on PATH
+        shell: pwsh
+        run: |
+          "`n$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          Get-Command wails
+
+      - name: Build embedded exe, portable zip and installer
+        shell: pwsh
+        run: |
+          cd amc
+          powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1
+          if ($LASTEXITCODE -ne 0) { throw "build-embedded failed" }
+          powershell -ExecutionPolicy Bypass -File packaging/package.ps1
+          if ($LASTEXITCODE -ne 0) { throw "package failed" }
+          powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1 -SkipBuild
+          if ($LASTEXITCODE -ne 0) { throw "installer failed" }
+          Get-ChildItem dist | Select-Object Name, Length
+
+      - name: Upload build outputs as artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            amc/dist/*.zip
+            amc/dist/*.exe
+          if-no-files-found: error
+
+      - name: Attach assets to the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = "${{ github.event.inputs.version }}"
+          if (-not $version) { $version = "${{ github.ref_name }}".TrimStart("v") }
+          $tag = "v$version"
+          gh release view $tag
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "release $tag 不存在，跳过上传（只保留 workflow artifact）"
+            exit 0
+          }
+          $files = Get-ChildItem amc/dist/*.zip, amc/dist/*.exe
+          gh release upload $tag $files --clobber
+          gh release view $tag --json assets --jq '.assets[] | "\(.name)  \(.size)  \(.state)"'
