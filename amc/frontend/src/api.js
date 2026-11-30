@@ -56,6 +56,7 @@ export const api = {
   openDataDir: () => call('OpenDataDir'),
   openEngineDir: () => call('OpenEngineDir'),
   deployEngine: (engine, url, dir) => call('DeployOCREngine', engine, url || '', dir || ''),
+  pickEnginePackage: () => call('PickEnginePackage'),
   openLogFile: () => call('OpenLogFile'),
 }
 

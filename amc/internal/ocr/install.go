@@ -17,9 +17,9 @@ type InstallReport struct {
 	Bytes  int64  `json:"bytes"`
 }
 
-// enginesRoot 返回项目私有引擎根目录。
+// enginesRoot 返回项目私有引擎根目录（与 EnginesDir 保持一致）。
 func enginesRoot() string {
-	return filepath.Join(rootDir(), "vendor", "ocr_engines")
+	return EnginesDir()
 }
 
 // InstalledEngines 列出 vendor/ocr_engines 下可用的引擎名。

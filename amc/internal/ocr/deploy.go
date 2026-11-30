@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bodgit/sevenzip"
@@ -44,6 +47,41 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 		return DeployReport{}, &Error{"engine 只能是 rapid 或 paddle"}
 	}
 	if strings.TrimSpace(opt.Dir) != "" {
+		// ????? .7z/.zip ??????????/??????????????
+		if isArchiveFile(opt.Dir) {
+			tmpDir, err := os.MkdirTemp("", "amc-ocr-*")
+			if err != nil {
+				return DeployReport{}, err
+			}
+			defer os.RemoveAll(tmpDir)
+			unpacked := filepath.Join(tmpDir, "unpacked")
+			if err := extractArchive(opt.Dir, unpacked); err != nil {
+				return DeployReport{}, err
+			}
+			root, err := findEngineRoot(unpacked, opt.Engine)
+			if err != nil {
+				return DeployReport{}, err
+			}
+			dest := filepath.Join(EnginesDir(), opt.Engine)
+			if err := os.RemoveAll(dest); err != nil {
+				return DeployReport{}, err
+			}
+			if err := os.MkdirAll(dest, 0o755); err != nil {
+				return DeployReport{}, err
+			}
+			files, bytes, err := copyTree(root, dest)
+			if err != nil {
+				return DeployReport{}, err
+			}
+			exe := engineExePath(opt.Engine, dest)
+			if exe == "" {
+				return DeployReport{}, &Error{"???????? " + opt.Engine + " ?????"}
+			}
+			return DeployReport{
+				Engine: opt.Engine, Source: "archive:" + opt.Dir, Dest: dest,
+				Exe: exe, Files: files, Bytes: bytes,
+			}, nil
+		}
 		report, err := InstallEngine(opt.Engine, opt.Dir)
 		if err != nil {
 			return DeployReport{}, err
@@ -70,8 +108,18 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 	defer os.RemoveAll(tmpDir)
 
 	archive := filepath.Join(tmpDir, filepath.Base(source))
-	if err := download(source, archive, opt.Progress); err != nil {
-		return DeployReport{}, err
+	usedSource := ""
+	var lastErr error
+	for _, candidate := range downloadCandidates(source, opt.URL == "") {
+		if err := download(candidate, archive, opt.Progress); err == nil {
+			usedSource = candidate
+			break
+		} else {
+			lastErr = err
+		}
+	}
+	if usedSource == "" {
+		return DeployReport{}, fmt.Errorf("????????????????????%v", lastErr)
 	}
 	if opt.Progress != nil {
 		opt.Progress("extract", 0, 0)
@@ -101,30 +149,151 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 		return DeployReport{}, &Error{"解压后没有找到 " + opt.Engine + " 引擎可执行文件"}
 	}
 	return DeployReport{
-		Engine: opt.Engine, Source: source, Dest: dest, Exe: exe,
+		Engine: opt.Engine, Source: usedSource, Dest: dest, Exe: exe,
 		Files: files, Bytes: bytes,
 	}, nil
 }
 
+// ProxyPrefixes ? GitHub Release ??????????? github.com ??????
+var ProxyPrefixes = []string{
+	"https://ghfast.top/",
+	"https://ghproxy.net/",
+	"https://gh-proxy.com/",
+}
+
+// downloadCandidates ??????????????????????
+func downloadCandidates(source string, allowProxy bool) []string {
+	out := make([]string, 0, len(ProxyPrefixes)+1)
+	if allowProxy && strings.HasPrefix(source, "https://github.com/") {
+		for _, prefix := range ProxyPrefixes {
+			out = append(out, prefix+source)
+		}
+	}
+	return append(out, source)
+}
+
+// download ???????? Range ?? + 4 ????????????
 func download(url, target string, progress func(stage string, done, total int64)) error {
-	client := &http.Client{Timeout: 0}
-	resp, err := client.Get(url)
+	total, rangeOK := probeRange(url)
+	if !rangeOK || total <= 0 {
+		return downloadRange(url, target, 0, -1, nil, 0, progress)
+	}
+
+	const workers = 4
+	_ = os.Remove(target)
+	partFiles := make([]string, 0, workers)
+	size := (total + workers - 1) / workers
+	var wg sync.WaitGroup
+	var downloaded atomic.Int64
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		from := int64(i) * size
+		to := from + size - 1
+		if to >= total {
+			to = total - 1
+		}
+		if from > to {
+			continue
+		}
+		part := fmt.Sprintf("%s.part%d", target, i)
+		partFiles = append(partFiles, part)
+		wg.Add(1)
+		go func(part string, from, to int64) {
+			defer wg.Done()
+			if err := downloadRange(url, part, from, to, &downloaded, total, progress); err != nil {
+				errCh <- err
+			}
+		}(part, from, to)
+	}
+	wg.Wait()
+	close(errCh)
+	if err := <-errCh; err != nil {
+		for _, part := range partFiles {
+			_ = os.Remove(part)
+		}
+		return err
+	}
+
+	out, err := os.Create(target)
 	if err != nil {
-		return fmt.Errorf("下载引擎失败：%w", err)
+		return err
+	}
+	for _, part := range partFiles {
+		src, err := os.Open(part)
+		if err != nil {
+			out.Close()
+			return err
+		}
+		if _, err := io.Copy(out, src); err != nil {
+			src.Close()
+			out.Close()
+			return err
+		}
+		src.Close()
+		_ = os.Remove(part)
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	if progress != nil {
+		progress("download", total, total)
+	}
+	return nil
+}
+
+// probeRange ?????????? Range?
+func probeRange(url string) (int64, bool) {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return 0, false
+	}
+	req.Header.Set("User-Agent", "amc-engine-deploy/1.0")
+	req.Header.Set("Range", "bytes=0-0")
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		return 0, false
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载引擎失败：HTTP %d（可改用 --from 指定本地目录，或 --url 指定镜像）", resp.StatusCode)
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != http.StatusPartialContent {
+		return 0, false
 	}
-	total := resp.ContentLength
+	cr := resp.Header.Get("Content-Range")
+	if i := strings.LastIndex(cr, "/"); i > 0 {
+		if n, err := strconv.ParseInt(cr[i+1:], 10, 64); err == nil && n > 0 {
+			return n, true
+		}
+	}
+	return 0, false
+}
+
+// downloadRange ?? [from,to] ???to<0 ???????downloaded ???????
+func downloadRange(url, target string, from, to int64, downloaded *atomic.Int64, total int64, progress func(stage string, done, total int64)) error {
+	req, err := http.NewRequest("GET", url, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", "amc-engine-deploy/1.0")
+	if to >= 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", from, to))
+	} else if from > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
+	}
+	resp, err := (&http.Client{Timeout: 0}).Do(req)
+	if err != nil {
+		return fmt.Errorf("???????%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		return fmt.Errorf("???????HTTP %d???? --from ???????? --url ?????", resp.StatusCode)
+	}
 	out, err := os.Create(target)
 	if err != nil {
 		return err
 	}
 	defer out.Close()
 
-	buf := make([]byte, 512*1024)
-	var done int64
+	buf := make([]byte, 256*1024)
 	lastReport := time.Now()
 	for {
 		n, readErr := resp.Body.Read(buf)
@@ -132,8 +301,14 @@ func download(url, target string, progress func(stage string, done, total int64)
 			if _, err := out.Write(buf[:n]); err != nil {
 				return err
 			}
-			done += int64(n)
-			if progress != nil && time.Since(lastReport) > 200*time.Millisecond {
+			if downloaded != nil {
+				downloaded.Add(int64(n))
+			}
+			if progress != nil && time.Since(lastReport) > 250*time.Millisecond {
+				done := int64(0)
+				if downloaded != nil {
+					done = downloaded.Load()
+				}
 				progress("download", done, total)
 				lastReport = time.Now()
 			}
@@ -142,11 +317,8 @@ func download(url, target string, progress func(stage string, done, total int64)
 			break
 		}
 		if readErr != nil {
-			return fmt.Errorf("下载引擎失败：%w", readErr)
+			return fmt.Errorf("???????%w", readErr)
 		}
-	}
-	if progress != nil {
-		progress("download", done, total)
 	}
 	return nil
 }
@@ -293,4 +465,10 @@ func safeJoin(dest, name string) (string, bool) {
 		return "", false
 	}
 	return target, true
+}
+
+// isArchiveFile ??????????????
+func isArchiveFile(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".7z" || ext == ".zip"
 }

@@ -152,10 +152,25 @@ func (c *Client) Complete(system, user string, maxTokens int, thinking map[strin
 }
 
 func snippet(b []byte, n int) string {
-	if len(b) > n {
-		b = b[:n]
+	s := strings.TrimSpace(string(b))
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "<!doctype") || strings.HasPrefix(lower, "<html") {
+		title := ""
+		if i := strings.Index(lower, "<title>"); i >= 0 {
+			if j := strings.Index(lower[i:], "</title>"); j > 7 {
+				title = strings.TrimSpace(s[i+7 : i+j])
+			}
+		}
+		if title != "" {
+			return fmt.Sprintf("<HTML ???%s??????? API ?????? Base URL>", title)
+		}
+		return "<HTML ???????? API ?????? Base URL>"
 	}
-	return string(b)
+	runes := []rune(s)
+	if len(runes) > n {
+		return string(runes[:n]) + "?"
+	}
+	return s
 }
 
 // CompleteJSON 调用并解析 JSON；失败时追加重试提示再试一次。
