@@ -1,0 +1,1150 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+
+	"amc/internal/asr"
+	modelassets "amc/internal/assets"
+	"amc/internal/capture"
+	"amc/internal/config"
+	"amc/internal/document"
+	"amc/internal/graph"
+	"amc/internal/hotkey"
+	"amc/internal/importdoc"
+	"amc/internal/llm"
+	"amc/internal/logging"
+	"amc/internal/memory"
+	"amc/internal/nightly"
+	"amc/internal/ocr"
+	"amc/internal/pipeline"
+	"amc/internal/privacy"
+	"amc/internal/review"
+	"amc/internal/scheduler"
+	"amc/internal/schedule"
+	"amc/internal/store"
+	"amc/internal/tray"
+)
+
+// App 是 Wails 绑定对象。
+type App struct {
+	ctx context.Context
+
+	mu            sync.Mutex
+	db            *sql.DB
+	client        *llm.Client
+	chat          *memory.ChatAgent
+	ocrEngine     *ocr.Engine
+	captureCancel context.CancelFunc
+	captureStatus CaptureStatus
+	hotkey        *hotkey.Hotkey
+	nightlyRunner *schedule.Runner
+	recorder      asr.Recording
+	audioStatus   AudioStatus
+	initErr       string
+	modelState    string
+	modelErr      string
+}
+
+// Settings 持久化设置。
+type Settings struct {
+	NightlyEnabled bool   `json:"nightly_enabled"`
+	NightlyTime    string `json:"nightly_time"`
+}
+
+// NewApp 创建应用。
+func NewApp() *App {
+	return &App{
+		captureStatus: CaptureStatus{Backend: "local"},
+	}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	logging.Init(filepath.Join(config.RootDir(), "data", "app.log"))
+	if err := a.init(); err != nil {
+		a.initErr = err.Error()
+		logging.Error("数据库初始化失败：%v", err)
+	} else {
+		logging.Info("应用启动，数据库 %s", config.DBPath())
+	}
+	a.registerHotkey()
+	a.startTray()
+	a.startScheduler()
+	go a.ensureModels()
+}
+
+func (a *App) ensureModels() {
+	a.mu.Lock()
+	a.modelState = "extracting"
+	a.mu.Unlock()
+
+	err := modelassets.EnsureVoskModel()
+
+	a.mu.Lock()
+	if err != nil {
+		a.modelState = "error"
+		a.modelErr = err.Error()
+	} else {
+		a.modelState = "ready"
+	}
+	a.mu.Unlock()
+	if err == nil {
+		go func() {
+			if ferr := asr.PreloadRuntime(); ferr != nil {
+				logging.Warn("Vosk 运行时预热失败：%v", ferr)
+				return
+			}
+			logging.Info("Vosk 运行时已加载")
+		}()
+	}
+	if err != nil {
+		a.mu.Lock()
+		a.audioStatus.Error = err.Error()
+		a.mu.Unlock()
+		logging.Warn("语音模型不可用：%v", err)
+	} else {
+		logging.Info("语音模型就绪：%s", modelassets.VoskModelDir())
+	}
+}
+
+// ModelStatus 返回语音模型状态。
+func (a *App) ModelStatus() map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	state := a.modelState
+	if state == "" {
+		state = "unknown"
+	}
+	return map[string]any{
+		"available": modelassets.ModelAvailable(),
+		"embedded":  modelassets.Embedded(),
+		"state":     state,
+		"error":     a.modelErr,
+		"dir":       modelassets.VoskModelDir(),
+	}
+}
+
+// DownloadModel 下载并解压官方 Vosk 中文小模型。
+func (a *App) DownloadModel() (bool, error) {
+	if err := modelassets.DownloadVoskModel(nil); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (a *App) settingsPath() string {
+	return filepath.Join(config.RootDir(), "data", "settings.json")
+}
+
+func (a *App) loadSettings() Settings {
+	s := Settings{NightlyEnabled: true, NightlyTime: "22:00"}
+	if data, err := os.ReadFile(a.settingsPath()); err == nil {
+		_ = json.Unmarshal(data, &s)
+	}
+	if s.NightlyTime == "" {
+		s.NightlyTime = "22:00"
+	}
+	return s
+}
+
+// GetSettings 返回当前设置。
+func (a *App) GetSettings() Settings { return a.loadSettings() }
+
+// SaveSettings 保存设置并立即生效。
+func (a *App) SaveSettings(s Settings) (Settings, error) {
+	if s.NightlyTime == "" {
+		s.NightlyTime = "22:00"
+	}
+	if err := os.MkdirAll(filepath.Dir(a.settingsPath()), 0o755); err != nil {
+		return s, err
+	}
+	b, _ := json.MarshalIndent(s, "", "  ")
+	if err := os.WriteFile(a.settingsPath(), b, 0o644); err != nil {
+		return s, err
+	}
+	hour, minute, _ := schedule.ParseTime(s.NightlyTime)
+	if a.nightlyRunner != nil {
+		a.nightlyRunner.Update(hour, minute, s.NightlyEnabled)
+	}
+	return a.loadSettings(), nil
+}
+
+func (a *App) startScheduler() {
+	s := a.loadSettings()
+	hour, minute, _ := schedule.ParseTime(s.NightlyTime)
+	a.nightlyRunner = schedule.New(hour, minute, s.NightlyEnabled)
+	a.nightlyRunner.Start(func() {
+		_, _ = a.RunNightly("", false)
+	})
+}
+
+//go:embed build/windows/icon.ico
+var trayIcon []byte
+
+func (a *App) startTray() {
+	tray.Start(trayIcon, tray.Handlers{
+		Show: func() {
+			if a.ctx == nil {
+				return
+			}
+			runtime.WindowShow(a.ctx)
+			runtime.WindowSetAlwaysOnTop(a.ctx, false)
+			runtime.WindowSetSize(a.ctx, 1100, 760)
+		},
+		Pet: func() {
+			if a.ctx == nil {
+				return
+			}
+			_ = a.SetWindowMode("pet")
+			runtime.WindowShow(a.ctx)
+		},
+		Screenshot: func() {
+			_, _ = a.ManualScreenshot()
+		},
+		Nightly: func() {
+			_, _ = a.RunNightly("", false)
+		},
+		Quit: func() {
+			a.Quit()
+		},
+	})
+}
+
+func (a *App) registerHotkey() {
+	modifiers, vk := hotkey.CtrlAltE()
+	h, err := hotkey.Start(1, modifiers, vk, func() {
+		if _, err := a.ManualScreenshot(); err != nil {
+			a.mu.Lock()
+			a.captureStatus.Error = "热键截图失败：" + err.Error()
+			a.mu.Unlock()
+		}
+	})
+	if err != nil {
+		a.mu.Lock()
+		a.captureStatus.Error = err.Error()
+		a.mu.Unlock()
+		return
+	}
+	a.hotkey = h
+}
+
+func (a *App) init() error {
+	config.LoadEnvWithBackup(config.RootDir())
+	db, err := store.Connect(config.DBPath())
+	if err != nil {
+		return err
+	}
+	a.db = db
+	a.rebuildLLM()
+	return nil
+}
+
+func (a *App) rebuildLLM() {
+	cfg, err := config.FromEnv()
+	if err != nil {
+		a.client = nil
+		a.chat = nil
+		return
+	}
+	cfg.Timeout = config.AgentTimeout
+	a.client = llm.New(cfg)
+	a.chat = memory.NewChatAgent(a.db, a.client)
+}
+
+// ===== 数据结构 =====
+
+// Stats 概览统计。
+type Stats struct {
+	Nodes            int    `json:"nodes"`
+	Active           int    `json:"active"`
+	Due              int    `json:"due"`
+	PendingSegments  int    `json:"pending_segments"`
+	PendingDocuments int    `json:"pending_documents"`
+	CardsToday       int    `json:"cards_today"`
+	CardsTomorrow    int    `json:"cards_tomorrow"`
+	HasLLM           bool   `json:"has_llm"`
+	InitError        string `json:"init_error"`
+	DBPath           string `json:"db_path"`
+	Model            string `json:"model"`
+}
+
+// ConfigView 当前配置。
+type ConfigView struct {
+	DBPath       string   `json:"db_path"`
+	Model        string   `json:"model"`
+	BaseURL      string   `json:"base_url"`
+	HasKey       bool     `json:"has_key"`
+	OCR          ocr.Info `json:"ocr"`
+	OCRReady     bool     `json:"ocr_ready"`
+	OCRError     string   `json:"ocr_error"`
+	EnginesDir   string   `json:"engines_dir"`
+	WindowsReady bool     `json:"windows_ready"`
+	OCRRecommend string   `json:"ocr_recommend"`
+}
+
+// IngestResponse 手动文本入库结果。
+type IngestResponse struct {
+	Masked   string                    `json:"masked"`
+	Report   *graph.ConsolidationReport `json:"report"`
+	Warning  string                    `json:"warning"`
+}
+
+// CaptureStatus 采集状态。
+type CaptureStatus struct {
+	Running      bool   `json:"running"`
+	Backend      string `json:"backend"`
+	Engine       string `json:"engine"`
+	Interval     int    `json:"interval"`
+	LastStatus   string `json:"last_status"`
+	LastText     string `json:"last_text"`
+	LastSegment  int64  `json:"last_segment"`
+	LastCaptured string `json:"last_captured"`
+	Error        string `json:"error"`
+}
+
+// CaptureOptions 启动采集参数。
+type CaptureOptions struct {
+	Engine     string `json:"engine"`
+	EngineDir  string `json:"engine_dir"`
+	Interval   int    `json:"interval"`
+	DryRun     bool   `json:"dry_run"`
+	NoMkldnn   bool   `json:"no_mkldnn"`
+}
+
+// AudioStatus 录音状态。
+type AudioStatus struct {
+	Running     bool   `json:"running"`
+	Available   bool   `json:"available"`
+	LastText    string `json:"last_text"`
+	LastSegment int64  `json:"last_segment"`
+	Error       string `json:"error"`
+}
+
+// StartAudio 启动麦克风录音与 Vosk 实时转写。
+func (a *App) StartAudio(modelPath, source string) (AudioStatus, error) {
+	if err := a.ensureDB(); err != nil {
+		return a.audioStatus, err
+	}
+	if !asr.Available() {
+		return AudioStatus{Available: false, Error: asr.ErrUnavailable.Error()}, asr.ErrUnavailable
+	}
+	a.mu.Lock()
+	if a.recorder != nil {
+		status := a.audioStatus
+		a.mu.Unlock()
+		return status, nil
+	}
+	a.mu.Unlock()
+
+	if modelPath == "" {
+		modelPath = filepath.Join(config.RootDir(), "models", "vosk-model-small-cn-0.22")
+	}
+	if source == "" {
+		source = "microphone"
+	}
+	rec, err := asr.StartRecordingSource(source, modelPath, func(kind, text string) {
+		result, err := capture.IngestCapturedText(a.db, text, kind,
+			capture.IngestOptions{Dedup: true})
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if err != nil {
+			a.audioStatus.Error = err.Error()
+			return
+		}
+		a.audioStatus.LastText = result.MaskedText
+		a.audioStatus.LastSegment = result.SegmentID
+	})
+	if err != nil {
+		return AudioStatus{Available: true, Error: err.Error()}, err
+	}
+	a.mu.Lock()
+	a.recorder = rec
+	a.audioStatus = AudioStatus{Running: true, Available: true}
+	a.mu.Unlock()
+	return a.audioStatus, nil
+}
+
+// StopAudio 停止录音。
+func (a *App) StopAudio() AudioStatus {
+	a.mu.Lock()
+	rec := a.recorder
+	a.recorder = nil
+	a.audioStatus.Running = false
+	a.mu.Unlock()
+	if rec != nil {
+		rec.Stop()
+	}
+	return a.audioStatus
+}
+
+// AudioState 返回录音状态。
+func (a *App) AudioState() AudioStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	status := a.audioStatus
+	status.Available = asr.Available()
+	return status
+}
+
+// NodeEditRequest 节点编辑请求；nil 字段不修改。
+type NodeEditRequest struct {
+	ID         int64    `json:"id"`
+	Title      *string  `json:"title"`
+	Content    *string  `json:"content"`
+	Type       *string  `json:"type"`
+	Importance *float64 `json:"importance"`
+	Status     *string  `json:"status"`
+	Summary    *string  `json:"summary"`
+	DueAt      *string  `json:"due_at"`
+}
+
+// SaveKeyRequest API Key 保存请求。
+type SaveKeyRequest struct {
+	Key   string `json:"key"`
+	Model string `json:"model"`
+	BaseURL string `json:"base_url"`
+}
+
+func (a *App) ensureDB() error {
+	if a.db != nil {
+		return nil
+	}
+	return a.init()
+}
+
+func today() time.Time {
+	now := time.Now()
+	return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+}
+
+func parseDate(v string) (time.Time, error) {
+	if strings.TrimSpace(v) == "" {
+		return today(), nil
+	}
+	return time.Parse("2006-01-02", v)
+}
+
+// ===== 概览 =====
+
+// GetStats 返回概览统计。
+func (a *App) GetStats() (Stats, error) {
+	if err := a.ensureDB(); err != nil {
+		return Stats{}, err
+	}
+	stats := Stats{DBPath: config.DBPath(), HasLLM: a.client != nil, InitError: a.initErr}
+	if a.client != nil {
+		stats.Model = a.client.Config.Model
+	}
+	count := func(query string, args ...any) int {
+		var n int
+		_ = a.db.QueryRow(query, args...).Scan(&n)
+		return n
+	}
+	stats.Nodes = count("SELECT COUNT(*) FROM node")
+	stats.Active = count("SELECT COUNT(*) FROM node WHERE status='active' AND type!='day'")
+	stats.Due = count("SELECT COUNT(*) FROM node WHERE status='active' AND due_at IS NOT NULL AND due_at<=? AND type NOT IN ('day','todo')", today().Format("2006-01-02"))
+	stats.PendingSegments = count("SELECT COUNT(*) FROM segment WHERE processed=0")
+	stats.PendingDocuments = count("SELECT COUNT(*) FROM document WHERE status='pending'")
+	stats.CardsToday = count("SELECT COUNT(*) FROM daily_card WHERE review_date=?", today().Format("2006-01-02"))
+	stats.CardsTomorrow = count("SELECT COUNT(*) FROM daily_card WHERE review_date=?", today().AddDate(0, 0, 1).Format("2006-01-02"))
+	return stats, nil
+}
+
+// GetConfig 返回配置。
+func (a *App) GetConfig() (ConfigView, error) {
+	view := ConfigView{DBPath: config.DBPath()}
+	cfg, err := config.FromEnv()
+	if err == nil {
+		view.HasKey = true
+		view.Model = cfg.Model
+		view.BaseURL = cfg.BaseURL
+	}
+	view.EnginesDir = ocr.EnginesDir()
+	view.WindowsReady = ocr.WindowsAvailable()
+	if info, err := ocr.Check("auto", ""); err == nil {
+		view.OCR = info
+		view.OCRReady = true
+		view.OCRRecommend = info.Engine
+	} else {
+		view.OCRError = err.Error()
+		if view.WindowsReady {
+			view.OCRRecommend = "windows"
+		}
+	}
+	return view, nil
+}
+
+// SaveAPIKey 写入 .env 并重建客户端。
+func (a *App) SaveAPIKey(req SaveKeyRequest) (bool, error) {
+	if strings.TrimSpace(req.Key) == "" {
+		return false, fmt.Errorf("API key 不能为空")
+	}
+	path := filepath.Join(config.RootDir(), ".env")
+	lines := []string{}
+	if data, err := os.ReadFile(path); err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "ANTHROPIC_AUTH_TOKEN=") ||
+				strings.HasPrefix(trimmed, "ANTHROPIC_API_KEY=") ||
+				strings.HasPrefix(trimmed, "DEEPSEEK_MODEL=") ||
+				strings.HasPrefix(trimmed, "ANTHROPIC_BASE_URL=") {
+				continue
+			}
+			lines = append(lines, line)
+		}
+	}
+	lines = append(lines, "ANTHROPIC_AUTH_TOKEN="+strings.TrimSpace(req.Key))
+	if strings.TrimSpace(req.Model) != "" {
+		lines = append(lines, "DEEPSEEK_MODEL="+strings.TrimSpace(req.Model))
+	}
+	if strings.TrimSpace(req.BaseURL) != "" {
+		lines = append(lines, "ANTHROPIC_BASE_URL="+strings.TrimSpace(req.BaseURL))
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		return false, err
+	}
+	// 用户级备份：即使卸载时删除了安装目录，重装后也能自动恢复配置。
+	config.SaveEnvBackup(config.RootDir())
+	_ = os.Setenv("ANTHROPIC_AUTH_TOKEN", strings.TrimSpace(req.Key))
+	if strings.TrimSpace(req.Model) != "" {
+		_ = os.Setenv("DEEPSEEK_MODEL", strings.TrimSpace(req.Model))
+	}
+	if strings.TrimSpace(req.BaseURL) != "" {
+		_ = os.Setenv("ANTHROPIC_BASE_URL", strings.TrimSpace(req.BaseURL))
+	}
+	a.rebuildLLM()
+	return true, nil
+}
+
+// ===== 记忆库 =====
+
+// ListNodes 列出节点。
+func (a *App) ListNodes() ([]memory.NodeView, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	return memory.ListNodes(a.db)
+}
+
+// GetNode 节点详情。
+func (a *App) GetNode(id int64) (*memory.NodeDetailView, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	return memory.Detail(a.db, id)
+}
+
+// UpdateNode 直接编辑节点。
+func (a *App) UpdateNode(req NodeEditRequest) (memory.NodeEditResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return memory.NodeEditResult{}, err
+	}
+	return memory.UpdateNode(a.db, req.ID, memory.UpdateOptions{
+		Title: req.Title, Content: req.Content, NodeType: req.Type,
+		Importance: req.Importance, Status: req.Status, Summary: req.Summary,
+		DueAt: req.DueAt, Today: today(),
+	})
+}
+
+// EditNodeWithLLM 让 LLM 改写节点。
+func (a *App) EditNodeWithLLM(id int64, instruction string) (memory.NodeEditResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return memory.NodeEditResult{}, err
+	}
+	if a.client == nil {
+		return memory.NodeEditResult{}, fmt.Errorf("未配置 API key，无法使用 AI 改写")
+	}
+	return memory.EditWithLLM(a.db, a.client, id, instruction, nil, today())
+}
+
+// DeleteNode 删除节点。
+func (a *App) DeleteNode(id int64) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	return scheduler.DeleteNode(a.db, id)
+}
+
+// SetImportance 设置重要度（very_high/high/normal/low）。
+func (a *App) SetImportance(id int64, level string) (scheduler.ImportanceResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return scheduler.ImportanceResult{}, err
+	}
+	values := map[string]float64{"very_high": 1.0, "high": 0.8, "normal": 0.5, "low": 0.2}
+	value, ok := values[level]
+	if !ok {
+		return scheduler.ImportanceResult{}, fmt.Errorf("未知重要度：%s", level)
+	}
+	return scheduler.SetNodeImportance(a.db, id, value, today())
+}
+
+// ===== 复习 =====
+
+// TodayQueue 今日卡片。
+func (a *App) TodayQueue() ([]scheduler.Card, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	return scheduler.GetTodayQueue(a.db, a.client, today(), scheduler.DefaultDailyLimit, true)
+}
+
+// SubmitFeedback 提交反馈。
+func (a *App) SubmitFeedback(nodeID int64, cardType, feedback string) (scheduler.ReviewResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return scheduler.ReviewResult{}, err
+	}
+	return scheduler.SubmitFeedback(a.db, nodeID, cardType, feedback, today())
+}
+
+// ===== 采集与导入 =====
+
+// IngestText 手动文本入库并立即整合。
+func (a *App) IngestText(text, dateStr string, names []string) (IngestResponse, error) {
+	if err := a.ensureDB(); err != nil {
+		return IngestResponse{}, err
+	}
+	date, err := parseDate(dateStr)
+	if err != nil {
+		return IngestResponse{}, err
+	}
+	existing, persons, err := loadPlaceholders(a.db)
+	if err != nil {
+		return IngestResponse{}, err
+	}
+	known := append([]string{}, names...)
+	known = append(known, persons...)
+	masked, newMap := maskAndSave(a.db, text, known, existing)
+
+	ts := time.Now().Format("2006-01-02T15:04:05")
+	if !strings.HasPrefix(ts, date.Format("2006-01-02")) {
+		ts = date.Format("2006-01-02") + "T" + time.Now().Format("15:04:05")
+	}
+	if _, err := a.db.Exec(
+		"INSERT INTO segment(ts_start, ts_end, text_masked, source) VALUES (?, ?, ?, 'manual')",
+		ts, ts, masked); err != nil {
+		return IngestResponse{}, err
+	}
+	_ = newMap
+
+	resp := IngestResponse{Masked: masked}
+	if a.client == nil {
+		resp.Warning = "未配置 API key：文本已入库，夜间任务可稍后整合"
+		return resp, nil
+	}
+	report, err := pipeline.ConsolidateDay(a.db, a.client, date.Format("2006-01-02"), 1)
+	if err != nil {
+		resp.Warning = "整合失败：" + err.Error()
+		return resp, nil
+	}
+	resp.Report = &report
+	return resp, nil
+}
+
+func loadPlaceholders(db *sql.DB) (map[string]string, []string, error) {
+	rows, err := db.Query("SELECT placeholder, real_value, kind FROM placeholder_map")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	existing := map[string]string{}
+	var persons []string
+	for rows.Next() {
+		var ph, real, kind string
+		if err := rows.Scan(&ph, &real, &kind); err != nil {
+			return nil, nil, err
+		}
+		existing[ph] = real
+		if kind == "person" {
+			persons = append(persons, real)
+		}
+	}
+	return existing, persons, rows.Err()
+}
+
+func maskAndSave(db *sql.DB, text string, known []string, existing map[string]string) (string, map[string]string) {
+	masked, newMap := maskText(text, known, existing)
+	if len(newMap) > 0 {
+		tx, err := db.Begin()
+		if err == nil {
+			for ph, real := range newMap {
+				_, _ = tx.Exec(
+					"INSERT OR IGNORE INTO placeholder_map(placeholder, real_value, kind) VALUES (?, ?, ?)",
+					ph, real, kindOf(ph))
+			}
+			_ = tx.Commit()
+		}
+	}
+	return masked, newMap
+}
+
+// PickDocument 打开文件选择器。
+func (a *App) PickDocument() (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用尚未启动")
+	}
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "选择要导入的文档",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "文档", Pattern: "*.pdf;*.docx;*.txt;*.md"},
+		},
+	})
+}
+
+// ImportDocument 导入文档。
+func (a *App) ImportDocument(path, dateStr string, deferIt, force bool) (importdoc.Report, error) {
+	if err := a.ensureDB(); err != nil {
+		return importdoc.Report{}, err
+	}
+	if a.client == nil {
+		return importdoc.Report{}, fmt.Errorf("未配置 API key，无法导入并整合文档")
+	}
+	date, err := parseDate(dateStr)
+	if err != nil {
+		return importdoc.Report{}, err
+	}
+	return importdoc.Import(a.db, a.client, importdoc.Options{
+		Path: path, DateStr: date.Format("2006-01-02"), Defer: deferIt, Force: force,
+	})
+}
+
+// RunNightly 执行夜间任务。
+func (a *App) RunNightly(dateStr string, offline bool) (nightly.Report, error) {
+	return a.runNightlyMode(dateStr, offline, "agentic")
+}
+
+// RunNightlyLegacy 使用旧的两步整合。
+func (a *App) RunNightlyLegacy(dateStr string, offline bool) (nightly.Report, error) {
+	return a.runNightlyMode(dateStr, offline, "legacy")
+}
+
+func (a *App) runNightlyMode(dateStr string, offline bool, mode string) (nightly.Report, error) {
+	if err := a.ensureDB(); err != nil {
+		return nightly.Report{}, err
+	}
+	date, err := parseDate(dateStr)
+	if err != nil {
+		return nightly.Report{}, err
+	}
+	var client *llm.Client
+	if !offline {
+		client = a.client
+	}
+	return nightly.Run(a.db, client, date, scheduler.DefaultDailyLimit, mode)
+}
+
+// ===== 对话 =====
+
+// Chat 记忆助手提问。
+func (a *App) Chat(question string) (memory.ChatResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return memory.ChatResult{}, err
+	}
+	if a.client == nil {
+		return memory.ChatResult{}, fmt.Errorf("未配置 API key，记忆助手不可用")
+	}
+	if a.chat == nil {
+		a.chat = memory.NewChatAgent(a.db, a.client)
+	}
+	return a.chat.Ask(question)
+}
+
+// ResetChat 清空对话历史。
+func (a *App) ResetChat() {
+	if a.chat != nil {
+		a.chat.History = []memory.Message{}
+	}
+}
+
+// ApplyProposal 应用记忆助手提出的修改/删除。
+func (a *App) ApplyProposal(p memory.Proposal) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	switch p.Action {
+	case "delete":
+		return scheduler.DeleteNode(a.db, p.NodeID)
+	case "update":
+		opt := memory.UpdateOptions{Today: today()}
+		if p.Title != "" {
+			opt.Title = &p.Title
+		}
+		if p.Content != "" {
+			opt.Content = &p.Content
+		}
+		if p.Summary != "" {
+			opt.Summary = &p.Summary
+		}
+		if p.Importance != nil {
+			opt.Importance = p.Importance
+		}
+		_, err := memory.UpdateNode(a.db, p.NodeID, opt)
+		return err == nil, err
+	default:
+		return false, fmt.Errorf("未知提议动作：%s", p.Action)
+	}
+}
+
+// ===== 屏幕采集 =====
+
+// StartCapture 启动屏幕采集。
+func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
+	if err := a.ensureDB(); err != nil {
+		return a.captureStatus, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.captureCancel != nil {
+		return a.captureStatus, nil
+	}
+	engineName := opt.Engine
+	var dir string
+	if opt.Engine != "windows" {
+		var err error
+		engineName, dir, err = ocr.ResolveEngineDir(opt.Engine, opt.EngineDir)
+		if err != nil {
+			return a.captureStatus, err
+		}
+	}
+	var engine interface {
+		RecognizePNG([]byte) (string, error)
+	}
+	var localEngine *ocr.Engine
+	switch opt.Engine {
+	case "windows":
+		engine = ocr.NewWindows()
+	case "umi":
+		engine = ocr.NewUmi("")
+	default:
+		localEngine = ocr.New(engineName, dir, !opt.NoMkldnn, 0)
+		if engineName == "paddle" {
+			localEngine.Mkldnn = !opt.NoMkldnn
+		}
+		if err := localEngine.Start(); err != nil {
+			return a.captureStatus, err
+		}
+		engine = localEngine
+	}
+	interval := opt.Interval
+	if interval <= 0 {
+		interval = 2
+	}
+	reader := &capture.Reader{
+		DB: a.db, OCREngine: engine,
+		Exclusions: capture.LoadExclusions("", nil, nil),
+		DryRun:     opt.DryRun, Interval: time.Duration(interval) * time.Second,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.captureCancel = cancel
+	a.ocrEngine = localEngine
+	a.captureStatus = CaptureStatus{
+		Running: true, Backend: "local", Engine: engineName, Interval: interval,
+	}
+	if opt.Engine == "windows" || opt.Engine == "umi" {
+		a.captureStatus.Backend = opt.Engine
+	}
+	go func() {
+		_ = reader.Run(ctx, func(status string, result *capture.IngestResult) {
+			a.mu.Lock()
+			a.captureStatus.LastStatus = status
+			a.captureStatus.LastCaptured = time.Now().Format("15:04:05")
+			if result != nil {
+				a.captureStatus.LastText = result.MaskedText
+				a.captureStatus.LastSegment = result.SegmentID
+				if result.Action != "written" && result.Action != "dry_run" {
+					a.captureStatus.Error = result.Reason
+				} else {
+					a.captureStatus.Error = ""
+				}
+			}
+			a.mu.Unlock()
+		})
+		a.mu.Lock()
+		a.captureStatus.Running = false
+		a.mu.Unlock()
+	}()
+	return a.captureStatus, nil
+}
+
+// StopCapture 停止屏幕采集。
+func (a *App) StopCapture() CaptureStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.captureCancel != nil {
+		a.captureCancel()
+		a.captureCancel = nil
+	}
+	if a.ocrEngine != nil {
+		a.ocrEngine.Close()
+		a.ocrEngine = nil
+	}
+	a.captureStatus.Running = false
+	return a.captureStatus
+}
+
+// CaptureState 返回采集状态。
+func (a *App) CaptureState() CaptureStatus {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.captureStatus
+}
+
+// ManualScreenshot 手动截取一次前台窗口。
+func (a *App) ManualScreenshot() (capture.IngestResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return capture.IngestResult{}, err
+	}
+	a.mu.Lock()
+	engine := a.ocrEngine
+	a.mu.Unlock()
+	if engine == nil {
+		engineName, dir, err := ocr.ResolveEngineDir("auto", "")
+		if err != nil {
+			return capture.IngestResult{}, err
+		}
+		engine = ocr.New(engineName, dir, true, 0)
+		defer engine.Close()
+	}
+	reader := &capture.Reader{
+		DB: a.db, OCREngine: engine,
+		Exclusions: capture.LoadExclusions("", nil, nil),
+		DryRun:     false,
+	}
+	status, result := reader.CaptureOnce()
+	if result == nil {
+		return capture.IngestResult{Action: status, Reason: status}, nil
+	}
+	return *result, nil
+}
+
+// CheckOCR 检查本地 OCR 引擎。
+func (a *App) CheckOCR(engineName, dir string) (ocr.Info, error) {
+	if engineName == "umi" {
+		return ocr.NewUmi("").Info(), nil
+	}
+	if engineName == "windows" {
+		if !ocr.WindowsAvailable() {
+			return ocr.Info{Engine: "windows", EngineDir: "Windows.Media.Ocr"}, nil
+		}
+		return ocr.Info{Engine: "windows", EngineDir: "Windows.Media.Ocr"}, nil
+	}
+	return ocr.Check(engineName, dir)
+}
+
+// ===== 窗口与文档 =====
+
+// SetWindowMode 切换桌宠/控制中心布局。
+func (a *App) SetWindowMode(mode string) error {
+	if a.ctx == nil {
+		return fmt.Errorf("应用尚未启动")
+	}
+	switch mode {
+	case "pet":
+		runtime.WindowSetSize(a.ctx, 540, 620)
+		runtime.WindowSetAlwaysOnTop(a.ctx, true)
+		runtime.WindowCenter(a.ctx)
+	case "center":
+		runtime.WindowSetSize(a.ctx, 1100, 760)
+		runtime.WindowSetAlwaysOnTop(a.ctx, false)
+		runtime.WindowCenter(a.ctx)
+	default:
+		return fmt.Errorf("未知窗口模式：%s", mode)
+	}
+	return nil
+}
+
+// Minimise 最小化窗口。
+func (a *App) Minimise() { if a.ctx != nil { runtime.WindowMinimise(a.ctx) } }
+
+// Quit 退出应用。
+func (a *App) Quit() {
+	if a.hotkey != nil {
+		a.hotkey.Stop()
+		a.hotkey = nil
+	}
+	if a.nightlyRunner != nil {
+		a.nightlyRunner.Stop()
+	}
+	if a.recorder != nil {
+		a.recorder.Stop()
+		a.recorder = nil
+	}
+	tray.Quit()
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
+
+// ListDocuments 列出文档。
+func (a *App) ListDocuments() ([]DocumentView, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	rows, err := a.db.Query(`
+		SELECT id, title, path, date, chars, part_count, status, attempts, last_error
+		FROM document ORDER BY id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out = make([]DocumentView, 0)
+	for rows.Next() {
+		var d DocumentView
+		if err := rows.Scan(&d.ID, &d.Title, &d.Path, &d.Date, &d.Chars,
+			&d.PartCount, &d.Status, &d.Attempts, &d.LastError); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// DocumentView 文档列表项。
+type DocumentView struct {
+	ID        int64  `json:"id"`
+	Title     string `json:"title"`
+	Path      string `json:"path"`
+	Date      string `json:"date"`
+	Chars     int    `json:"chars"`
+	PartCount int    `json:"part_count"`
+	Status    string `json:"status"`
+	Attempts  int    `json:"attempts"`
+	LastError string `json:"last_error"`
+}
+
+// DeleteDocument 删除文档及其 part 节点。
+func (a *App) DeleteDocument(id int64) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	tx, err := a.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM node WHERE document_id=?", id); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec("DELETE FROM segment WHERE document_id=?", id); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec("DELETE FROM document WHERE id=?", id); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// LoadDemo 载入演示数据到当前库。
+func (a *App) LoadDemo() (int, error) {
+	if err := a.ensureDB(); err != nil {
+		return 0, err
+	}
+	return seedDemo(a.db)
+}
+
+// BackfillSummaries 回填节点摘要。
+func (a *App) BackfillSummaries(limit int, force bool) (pipeline.BackfillResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return pipeline.BackfillResult{}, err
+	}
+	if a.client == nil {
+		return pipeline.BackfillResult{}, fmt.Errorf("未配置 API key")
+	}
+	return pipeline.BackfillSummaries(a.db, a.client, limit, force, 6)
+}
+
+// ReviewLevels 返回重要度选项。
+func (a *App) ReviewLevels() map[string]float64 {
+	return map[string]float64{"very_high": 1.0, "high": 0.8, "normal": 0.5, "low": 0.2}
+}
+
+// TodoReminders 返回已到期或明天到期的待办。
+func (a *App) TodoReminders() ([]memory.NodeView, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	return memory.TodoReminders(a.db, time.Now().AddDate(0, 0, 1).Format("2006-01-02"))
+}
+
+var _ = document.PendingDocumentIDs
+var _ = json.Marshal
+var _ = strconv.Itoa
+var _ = review.IntervalForStep
+
+func maskText(text string, known []string, existing map[string]string) (string, map[string]string) {
+	return privacy.Mask(text, known, existing)
+}
+
+func kindOf(placeholder string) string { return privacy.KindOf(placeholder) }
+
+// GetLogs 返回运行日志的最后若干行。
+func (a *App) GetLogs(lines int) []string {
+	return logging.Tail(lines)
+}
+
+// ListAudioDevices 列出可用的录音设备。
+func (a *App) ListAudioDevices() ([]string, error) {
+	devices, err := asr.ListDevices()
+	if devices == nil {
+		devices = []string{}
+	}
+	return devices, err
+}
+
+// OpenDataDir 在资源管理器中打开数据目录。
+func (a *App) OpenDataDir() error {
+	dir := filepath.Dir(config.DBPath())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return exec.Command("explorer", dir).Start()
+}
+
+// OpenLogFile 用系统默认程序打开日志文件。
+func (a *App) OpenLogFile() error {
+	target := filepath.Join(filepath.Dir(config.DBPath()), "app.log")
+	if _, err := os.Stat(target); err != nil {
+		return fmt.Errorf("日志文件尚未生成")
+	}
+	return exec.Command("explorer", target).Start()
+}
+
+// OpenEngineDir 创建并打开 OCR 引擎目录，方便用户放入 PaddleOCR-json / RapidOCR-json。
+func (a *App) OpenEngineDir() error {
+	dir := ocr.EnginesDir()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return exec.Command("explorer", dir).Start()
+}
+
+// DeployOCREngine 下载（或从本地目录复制）并部署 OCR 引擎，通过事件推送进度。
+func (a *App) DeployOCREngine(engine, url, dir string) (ocr.DeployReport, error) {
+	report, err := ocr.Deploy(ocr.DeployOptions{
+		Engine: engine, URL: url, Dir: dir,
+		Progress: func(stage string, done, total int64) {
+			if a.ctx == nil {
+				return
+			}
+			runtime.EventsEmit(a.ctx, "ocr-progress", map[string]any{
+				"stage": stage, "done": done, "total": total,
+			})
+		},
+	})
+	return report, err
+}

@@ -1,0 +1,65 @@
+// 通过 Wails 注入的 window.go 调用 Go 绑定。
+const bridge = () => (window.go && window.go.main && window.go.main.App) || null
+
+async function call(name, ...args) {
+  const target = bridge()
+  if (!target || typeof target[name] !== 'function') {
+    throw new Error('Wails 绑定尚未就绪，请通过桌面程序运行')
+  }
+  return await target[name](...args)
+}
+
+export const api = {
+  stats: () => call('GetStats'),
+  config: () => call('GetConfig'),
+  saveKey: (req) => call('SaveAPIKey', req),
+  listNodes: () => call('ListNodes'),
+  searchNodes: (query, limit) => call('SearchNodes', query, limit || 200),
+  node: (id) => call('GetNode', id),
+  updateNode: (req) => call('UpdateNode', req),
+  editWithLLM: (id, instruction) => call('EditNodeWithLLM', id, instruction),
+  deleteNode: (id) => call('DeleteNode', id),
+  setImportance: (id, level) => call('SetImportance', id, level),
+  todayQueue: () => call('TodayQueue'),
+  feedback: (id, cardType, feedback) => call('SubmitFeedback', id, cardType, feedback),
+  ingest: (text, date, names) => call('IngestText', text, date, names),
+  pickDocument: () => call('PickDocument'),
+  importDocument: (path, date, deferIt, force) => call('ImportDocument', path, date, deferIt, force),
+  nightly: (date, offline) => call('RunNightly', date, offline),
+  nightlyLegacy: (date, offline) => call('RunNightlyLegacy', date, offline),
+  settings: () => call('GetSettings'),
+  saveSettings: (s) => call('SaveSettings', s),
+  todoReminders: () => call('TodoReminders'),
+  chat: (question) => call('Chat', question),
+  resetChat: () => call('ResetChat'),
+  applyProposal: (p) => call('ApplyProposal', p),
+  startCapture: (opts) => call('StartCapture', opts),
+  stopCapture: () => call('StopCapture'),
+  captureState: () => call('CaptureState'),
+  audioState: () => call('AudioState'),
+  modelStatus: () => call('ModelStatus'),
+  downloadModel: () => call('DownloadModel'),
+  startAudio: (model, source) => call('StartAudio', model || '', source || 'microphone'),
+  stopAudio: () => call('StopAudio'),
+  manualScreenshot: () => call('ManualScreenshot'),
+  checkOCR: () => call('CheckOCR', 'auto', ''),
+  documents: () => call('ListDocuments'),
+  deleteDocument: (id) => call('DeleteDocument', id),
+  setMode: (mode) => call('SetWindowMode', mode),
+  minimise: () => call('Minimise'),
+  quit: () => call('Quit'),
+  demo: () => call('LoadDemo'),
+  backfill: (limit, force) => call('BackfillSummaries', limit, force),
+  logs: (lines) => call('GetLogs', lines || 80),
+  audioDevices: () => call('ListAudioDevices'),
+  openDataDir: () => call('OpenDataDir'),
+  openEngineDir: () => call('OpenEngineDir'),
+  deployEngine: (engine, url, dir) => call('DeployOCREngine', engine, url || '', dir || ''),
+  openLogFile: () => call('OpenLogFile'),
+}
+
+export function formatError(err) {
+  if (!err) return '未知错误'
+  if (typeof err === 'string') return err
+  return err.message || String(err)
+}
