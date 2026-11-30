@@ -487,48 +487,78 @@ func (a *App) GetConfig() (ConfigView, error) {
 	return view, nil
 }
 
-// SaveAPIKey 写入 .env 并重建客户端。
+// SaveAPIKey 更新 .env 并重建客户端。
+// 只覆盖调用方明确提供的字段：Model/BaseURL 为空时保留原值，Key 为空时保留原 key。
 func (a *App) SaveAPIKey(req SaveKeyRequest) (bool, error) {
-	if strings.TrimSpace(req.Key) == "" {
-		return false, fmt.Errorf("API key 不能为空")
-	}
 	path := filepath.Join(config.RootDir(), ".env")
-	lines := []string{}
+	key := strings.TrimSpace(req.Key)
+	model := strings.TrimSpace(req.Model)
+	baseURL := strings.TrimSpace(req.BaseURL)
+
+	existing := map[string]string{}
+	var others []string
 	if data, err := os.ReadFile(path); err == nil {
 		for _, line := range strings.Split(string(data), "\n") {
 			trimmed := strings.TrimSpace(line)
-			if strings.HasPrefix(trimmed, "ANTHROPIC_AUTH_TOKEN=") ||
-				strings.HasPrefix(trimmed, "ANTHROPIC_API_KEY=") ||
-				strings.HasPrefix(trimmed, "DEEPSEEK_MODEL=") ||
-				strings.HasPrefix(trimmed, "ANTHROPIC_BASE_URL=") {
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 				continue
 			}
-			lines = append(lines, line)
+			parts := strings.SplitN(trimmed, "=", 2)
+			switch parts[0] {
+			case "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "DEEPSEEK_MODEL", "ANTHROPIC_BASE_URL":
+				if len(parts) == 2 {
+					existing[parts[0]] = parts[1]
+				}
+			default:
+				others = append(others, line)
+			}
 		}
 	}
-	lines = append(lines, "ANTHROPIC_AUTH_TOKEN="+strings.TrimSpace(req.Key))
-	if strings.TrimSpace(req.Model) != "" {
-		lines = append(lines, "DEEPSEEK_MODEL="+strings.TrimSpace(req.Model))
+	if key == "" {
+		key = existing["ANTHROPIC_AUTH_TOKEN"]
+		if key == "" {
+			key = existing["ANTHROPIC_API_KEY"]
+		}
 	}
-	if strings.TrimSpace(req.BaseURL) != "" {
-		lines = append(lines, "ANTHROPIC_BASE_URL="+strings.TrimSpace(req.BaseURL))
+	if key == "" {
+		return false, fmt.Errorf("API key 不能为空")
+	}
+	if model == "" {
+		model = existing["DEEPSEEK_MODEL"]
+	}
+	if baseURL == "" {
+		baseURL = existing["ANTHROPIC_BASE_URL"]
+	}
+
+	lines := append([]string{}, others...)
+	lines = append(lines, "ANTHROPIC_AUTH_TOKEN="+key)
+	if model != "" {
+		lines = append(lines, "DEEPSEEK_MODEL="+model)
+	}
+	if baseURL != "" {
+		lines = append(lines, "ANTHROPIC_BASE_URL="+baseURL)
+	}
+
+	// 覆盖前留一份备份，误改可恢复
+	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
+		_ = os.WriteFile(path+".bak", data, 0o600)
 	}
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return false, err
 	}
-	// 用户级备份：即使卸载时删除了安装目录，重装后也能自动恢复配置。
+	// 用户级备份：即使安装目录被清空，重装后也能自动恢复配置。
 	config.SaveEnvBackup(config.RootDir())
-	_ = os.Setenv("ANTHROPIC_AUTH_TOKEN", strings.TrimSpace(req.Key))
-	if strings.TrimSpace(req.Model) != "" {
-		_ = os.Setenv("DEEPSEEK_MODEL", strings.TrimSpace(req.Model))
+
+	_ = os.Setenv("ANTHROPIC_AUTH_TOKEN", key)
+	if model != "" {
+		_ = os.Setenv("DEEPSEEK_MODEL", model)
 	}
-	if strings.TrimSpace(req.BaseURL) != "" {
-		_ = os.Setenv("ANTHROPIC_BASE_URL", strings.TrimSpace(req.BaseURL))
+	if baseURL != "" {
+		_ = os.Setenv("ANTHROPIC_BASE_URL", baseURL)
 	}
 	a.rebuildLLM()
 	return true, nil
 }
-
 // ===== 记忆库 =====
 
 // ListNodes 列出节点。
@@ -1147,4 +1177,21 @@ func (a *App) DeployOCREngine(engine, url, dir string) (ocr.DeployReport, error)
 		},
 	})
 	return report, err
+}
+
+// TestLLM 用当前配置做一次最小调用，验证 key / 模型 / 网关是否可用。
+func (a *App) TestLLM() (map[string]any, error) {
+	if a.client == nil {
+		return nil, fmt.Errorf("尚未配置 API Key")
+	}
+	start := time.Now()
+	if _, err := a.client.Complete("你是连通性测试助手，只回复 OK。", "ping", 8, nil); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":         true,
+		"elapsed_ms": time.Since(start).Milliseconds(),
+		"model":      a.client.Config.Model,
+		"base_url":   a.client.Config.BaseURL,
+	}, nil
 }

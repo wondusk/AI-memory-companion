@@ -13,6 +13,7 @@ export const api = {
   stats: () => call('GetStats'),
   config: () => call('GetConfig'),
   saveKey: (req) => call('SaveAPIKey', req),
+  testLLM: () => call('TestLLM'),
   listNodes: () => call('ListNodes'),
   searchNodes: (query, limit) => call('SearchNodes', query, limit || 200),
   node: (id) => call('GetNode', id),
