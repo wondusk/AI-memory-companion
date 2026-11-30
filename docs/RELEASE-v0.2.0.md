@@ -1,64 +1,73 @@
-# v0.2.0 · Go + Wails 重写版首次发布（草稿）
-
-> 本文件是发布草稿。发布时把它粘到 GitHub Release 描述里，按实际情况删改「已知问题」一节。
-
-## 本次变化
+# v0.2.0 · Go + Wails 重写版首次发布
 
 `amc/` 是 **Go + Wails v2 + Vue 3** 的完整重写实现，与 Python 版共用同一份 SQLite schema v2，
 可以直接打开旧的 `data/memory.db`。
 
-- 单个 `amc.exe`：模型与 Vosk 运行时压缩内嵌，首启原子解压/释放，**无需 Python、无需外部 DLL**
+## 下载
+
+| 文件 | 大小 | SHA256 |
+|---|---|---|
+| `AI-Memory-Companion-0.2.0-portable.zip` | 62.46 MB | `842D51E44845C2B5270546E7898CD5EA10A1C8D3E7BD1CF80AB66119D0B719AC` |
+
+解压后双击 `amc.exe` 即可（首次启动会把内嵌的语音模型解压到 `models/`，约 65 MB，稍等十几秒）。
+不需要安装 Python，也不需要额外下载 DLL；只依赖系统自带的 WebView2（Win11 自带，Win10 多数已装）。
+
+## 本次变化
+
+### 新增（相对 v0.1.0 的 Python 版）
+
+- 单个 `amc.exe`：语音模型与 Vosk 运行时压缩内嵌，首启原子解压/释放，**无外部 DLL 依赖**
 - GUI 与 CLI 是同一个 exe：`amc ingest / nightly / review / chat / screen / ocr / stats / logs …`
 - 系统托盘 + 桌面通知；每日 22:00 自动 nightly（可在概览页关闭）
 - todo 截止提醒
-- MemoryCopilot 支持「提议修改 / 提议删除」，用户在界面确认后才写库
+- MemoryCopilot 支持「提议修改 / 提议删除」，用户确认后才写库
 - OCR 引擎一键下载部署（RapidOCR / PaddleOCR），未部署时自动回退 Windows 系统 OCR
-- 运行日志 `data/app.log`，概览页可直接打开数据目录 / 日志
-- 采集、脱敏、agentic 整合（摘要 → 记忆管理 → 详情请求）、间隔复习、卡片缓存、PDF/DOCX/TXT/MD 导入
-  全部与 Python 版对齐；旧两步整合保留为 `--legacy`
+- 运行日志 `data/app.log`；概览页可直接打开数据目录 / 日志
 
-体积对比（详见 `amc/README.md`）：
+### 修复
 
-| 口径 | Python 版 | 本版 |
-|---|---|---|
-| 分发包 | 184.45 MB（zip） | 约 55.3 MB（NSIS 安装包）/ 62.5 MB（便携 zip） |
-| 程序本体 | 328.7 MB | 111.8 MB（模型 + Vosk 运行时内嵌） |
+- **模型目录替换改为原子操作**：替换失败会回滚，不再出现「新安装/升级后丢失已配置模型」
+- 模型可用性改为校验关键文件 + marker，解压中断的半成品目录不会再被当成可用模型
+- 应用根目录不再因为「当前目录恰好有 go.mod」而漂移（只有 `go run`/`go test` 临时构建才回退当前目录）
+- 安装器不再生成 `.env.preinstall` 明文备份（安装包本来就不会覆盖 `.env`）
+- 版本号统一为 0.2.0 并从 `installer.nsi` 单点读取
 
-## 下载
+### 仓库
 
-- `AI-Memory-Companion-Setup-0.2.0.exe` —— 双击安装（按用户安装，无需管理员）
-- `AI-Memory-Companion-0.2.0-portable.zip` —— 解压即用（首启会解压模型到 `models/`）
-
-安装/卸载参数：`/S` 静默安装、`/D=路径` 指定目录；`uninstall.exe /S` 静默卸载（默认保留 `data/ models/ .env`），
-`uninstall.exe /S /PURGEDATA` 连数据一起删。
+- 新增 CI：Python 测试 / `go vet` / `go test` / 前端构建
+- 新增 `THIRD_PARTY_NOTICES.md`（Vosk、RapidOCR/PaddleOCR、Nunito、WebView2 等许可）
+- 新增 `CHANGELOG.md`、`CONTRIBUTING.md`、本发布说明
+- 根 `README.md` 增加「两种实现」对照；修正 `.gitignore` 乱码注释
 
 ## 从 v0.1.0（Python 版）升级
 
-- 数据库：schema v2 兼容，把旧 `data/memory.db` 放进新安装目录的 `data/` 即可
-- 配置：API Key 写在 exe 同目录 `.env`（界面可填）；重装不会覆盖已有 `.env`
-- 模型：内嵌版首启会自动解压；如果你之前手动准备的 `models/vosk-model-small-cn-0.22` 还在，会直接复用
-- OCR 引擎：不再从 `vendor/` 读取，改用「采集页 → 下载并部署 Rapid」，或继续用 Windows 系统 OCR
+- 数据库：schema v2 兼容，把旧 `data/memory.db` 放进新目录的 `data/` 即可
+- 配置：API Key 写在 exe 同目录 `.env`（界面「概览 → API Key」可填），重装不会覆盖
+- 模型：内嵌版首启自动解压；旧的 `models/vosk-model-small-cn-0.22` 可直接拷过来复用
+- OCR：不再读 `vendor/`，用「采集页 → 下载并部署 Rapid」，或直接用 Windows 系统 OCR
 
-## 已知问题（发布前逐条确认）
+## 已知限制
 
-- **升级/新安装后可能"丢失已配置的语音模型"**：待修（见 PR 讨论）。临时规避：安装前把旧 `models/` 与 `.env` 备份，安装后放回。
-- 语音识别依赖 cgo 构建（`-tags vosk`）；默认构建不含录音
-- Windows 系统 OCR 后端会短暂写入 `%TEMP%\amc-ocr-*.png`、`amc-ocr-*.ps1`（用完即删）
-- 依赖系统 WebView2（Win11 自带；Win10 多数已安装，缺失时会提示下载）
-- 桌宠为 Vue 卡片界面，没有原 Python 版的立绘动画 / 窗口位置记忆
+- 录音需要 cgo 构建（发布版已包含）；系统回环依赖 WASAPI，无回环设备时「两者」模式自动降级为仅麦克风
+- 系统 OCR 后端会短暂写 `%TEMP%\amc-ocr-*.png` / `amc-ocr-*.ps1`（用完即删）
+- 依赖系统 WebView2
+- 桌宠为 Vue 卡片界面，没有 Python 版的立绘动画与窗口位置记忆
+- 相似检索是 bigram + 词项混合评分，尚未接本地 embedding
 
 ## 校验
 
 ```powershell
-Get-FileHash AI-Memory-Companion-Setup-0.2.0.exe -Algorithm SHA256
-Get-FileHash AI-Memory-Companion-0.2.0-portable.zip -Algorithm SHA256
+Get-FileHash .\AI-Memory-Companion-0.2.0-portable.zip -Algorithm SHA256
+# 842D51E44845C2B5270546E7898CD5EA10A1C8D3E7BD1CF80AB66119D0B719AC
 ```
 
 ## 构建（维护者）
 
 ```powershell
-# 全内嵌单文件（需要 Go 1.26+、Node 18+、Wails CLI、Zig、third_party/vosk 运行时 DLL）
-powershell -ExecutionPolicy Bypass -File amc/packaging/build-embedded.ps1
-powershell -ExecutionPolicy Bypass -File amc/packaging/package.ps1        # 便携 zip
-powershell -ExecutionPolicy Bypass -File amc/packaging/build-installer.ps1 # NSIS 安装包
+cd amc
+powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1   # 单文件全内嵌 exe
+powershell -ExecutionPolicy Bypass -File packaging/package.ps1          # 便携 zip
+powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1  # NSIS 安装包（需 NSIS）
 ```
+
+本次发布由 Go 1.27.0 + Wails v2.17.1 + Zig 0.13.0 构建，`go vet ./...`、`go test ./...` 全绿。

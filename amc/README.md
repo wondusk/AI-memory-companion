@@ -225,7 +225,11 @@ amc/
 - 未使用原生 tool/function calling，仍为显式 JSON 工具循环。
 - 依赖系统 WebView2（Win11 自带；Win10 多数已安装）。
 - 单窗口通过运行时切换「桌宠 / 控制中心」，没有多窗口。
+- 升级/重装：安装包只覆盖 `amc.exe`、`README.md`、`.env.example`，不碰 `data/`、`models/`、`.env`；卸载默认也保留它们（`/PURGEDATA` 才删）。
+- 旧版便携目录里的模型不会自动迁移：把 `models/vosk-model-small-cn-0.22` 拷到新安装目录即可；内嵌版首启也会自动解压，两者都缺时才需要手动下载。
 
 ## 隐私
 
-原始截图、音频、OCR 原文、真实姓名不出本机；云端只接收脱敏文本。截图默认只在内存处理（系统 OCR 后端会短暂写临时文件并立即删除）。`placeholder_map` 仅存本机。
+原始截图、音频、OCR 原文、真实姓名不出本机；云端只接收脱敏文本。截图默认只在内存处理
+（Windows 系统 OCR 后端会短暂写 `%TEMP%\amc-ocr-*.png` 和 `amc-ocr-*.ps1`，用完立即删除；
+本地 Rapid/Paddle 引擎不落盘）。`placeholder_map` 仅存本机。

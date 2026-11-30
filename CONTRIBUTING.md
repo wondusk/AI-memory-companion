@@ -1,0 +1,47 @@
+# 参与开发
+
+仓库里有两套实现，改哪一套就先看哪一套的说明：
+
+| 实现 | 目录 | 入口文档 | 测试 |
+|---|---|---|---|
+| Python + PyQt6 | `backend/`, `tests/` | `README.md`、`USAGE.md` | `python -m pytest -q`（假 LLM/Umi，不联网） |
+| Go + Wails v2 + Vue 3 | `amc/` | `amc/README.md` | `go vet ./... && go test ./...`；前端 `cd amc/frontend && npm ci && npm run build` |
+
+两边共用同一份 SQLite schema v2，`data/memory.db` 可以互相打开。
+
+## 环境
+
+- Python 3.12+：`python -m pip install -r requirements.txt`（国内用清华镜像）
+- Go 1.26+、Node 18+、Wails CLI v2：见 `amc/README.md`
+- 完整内嵌构建额外需要 Zig（`winget install -e --id zig.zig`）、`third_party/vosk/` 下的
+  运行时 DLL、以及 `amc/models/vosk-model-small-cn-0.22/`（都在 `.gitignore` 里，不入库）
+
+## 提交前
+
+1. Python 侧：`python -m pytest -q`
+2. Go 侧：`cd amc && go vet ./... && go test ./...`
+3. 前端如果改了界面：`cd amc/frontend && npm run build`，并提交 `amc/frontend/dist`（`go:embed` 要用）
+
+> `amc/frontend/dist/`、`amc/frontend/wailsjs/`、`amc/frontend/package.json.md5`、
+> `amc/build/windows/installer/wails_tools.nsh` 是 Wails/Vite 生成的文件，**需要提交但不要手改**。
+
+## 版本与发布
+
+- 版本号只写在 `amc/packaging/installer.nsi` 的 `APP_VERSION`，其它脚本都从它读取
+- 打包顺序：
+
+```powershell
+cd amc
+powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1   # 单文件全内嵌 exe
+powershell -ExecutionPolicy Bypass -File packaging/package.ps1          # 便携 zip
+powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1  # NSIS 安装包
+```
+
+- 产出：`amc/dist/AI-Memory-Companion-Setup-<version>.exe`、`amc/dist/AI-Memory-Companion-<version>-portable.zip`
+- 发版：打 tag `v<version>` → `gh release create`（描述可参考 `docs/RELEASE-*.md`），上传上面两个文件
+
+## 约定
+
+- 不要把 `.env`、`data/`、`models/`、`third_party/`、`internal/assets/*.zip`、`internal/assets/vosk-dlls/` 提交进仓库
+- 隐私边界不变：只有脱敏文本可以出本机；新增外发请求要在 README 的隐私一节写明
+- 破坏性改动（数据库 schema、配置文件名）必须在 `CHANGELOG.md` 和发布说明里写清楚迁移方式
