@@ -1195,3 +1195,16 @@ func (a *App) TestLLM() (map[string]any, error) {
 		"base_url":   a.client.Config.BaseURL,
 	}, nil
 }
+
+// PickEnginePackage 选择本地 OCR 引擎包（.7z / .zip），供弱网环境离线安装。
+func (a *App) PickEnginePackage() (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用尚未启动")
+	}
+	return runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "选择 OCR 引擎包（.7z / .zip）",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "引擎包", Pattern: "*.7z;*.zip"},
+		},
+	})
+}

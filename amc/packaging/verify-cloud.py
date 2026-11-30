@@ -61,6 +61,7 @@ def main() -> int:
     work = tempfile.mkdtemp(prefix="amc-cloud-")
     env = os.environ.copy()
     env["AMC_HOME"] = work
+    env["AMC_NO_ENV_RESTORE"] = "1"
     for key in ("ANTHROPIC_AUTH_TOKEN", "DEEPSEEK_API_KEY", "ANTHROPIC_BASE_URL"):
         env.pop(key, None)
     import shutil

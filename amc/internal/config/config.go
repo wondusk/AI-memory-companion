@@ -163,25 +163,56 @@ func BackupEnvPath() string {
 }
 
 // LoadEnvWithBackup 优先读取 root/.env；缺失时从用户级备份恢复，避免重装丢配置。
+// 备份明显无效（示例地址/无 token）或设置了 AMC_NO_ENV_RESTORE=1 时不恢复。
 func LoadEnvWithBackup(root string) {
 	primary := filepath.Join(root, EnvFileName)
-	if _, err := os.Stat(primary); err != nil {
-		if backup := BackupEnvPath(); backup != "" {
-			if data, err := os.ReadFile(backup); err == nil && len(data) > 0 {
-				if os.WriteFile(primary, data, 0o600) == nil {
-					LoadDotEnv(primary)
-					return
-				}
+	if _, err := os.Stat(primary); err == nil {
+		LoadDotEnv(primary)
+		return
+	}
+	if os.Getenv("AMC_NO_ENV_RESTORE") == "1" {
+		LoadDotEnv(primary)
+		return
+	}
+	backup := BackupEnvPath()
+	if backup != "" {
+		if data, err := os.ReadFile(backup); err == nil && looksLikeValidEnv(data) {
+			if os.WriteFile(primary, data, 0o600) == nil {
+				LoadDotEnv(primary)
+				return
 			}
 		}
 	}
 	LoadDotEnv(primary)
 }
 
+// looksLikeValidEnv 判断配置是否值得备份/恢复：必须有 token，且不能是示例地址。
+func looksLikeValidEnv(data []byte) bool {
+	text := string(data)
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "example.com") || strings.Contains(lower, "localhost") {
+		return false
+	}
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		for _, prefix := range []string{"ANTHROPIC_AUTH_TOKEN=", "ANTHROPIC_API_KEY="} {
+			if strings.HasPrefix(trimmed, prefix) {
+				if len(strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))) >= 8 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // SaveEnvBackup 把 root/.env 复制到用户级备份位置。
 func SaveEnvBackup(root string) {
 	data, err := os.ReadFile(filepath.Join(root, EnvFileName))
-	if err != nil || len(data) == 0 {
+	if err != nil || !looksLikeValidEnv(data) {
 		return
 	}
 	backup := BackupEnvPath()

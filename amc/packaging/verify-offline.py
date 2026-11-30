@@ -134,6 +134,9 @@ def main() -> int:
     work = tempfile.mkdtemp(prefix="amc-verify-")
     env = os.environ.copy()
     env["AMC_HOME"] = work
+    # 离线验证：禁用配置备份恢复，并放一个空 .env，避免意外继承真实云端配置
+    env["AMC_NO_ENV_RESTORE"] = "1"
+    open(os.path.join(work, ".env"), "w").close()
     for key in ("ANTHROPIC_AUTH_TOKEN", "DEEPSEEK_API_KEY", "OPENAI_API_KEY",
                 "ANTHROPIC_API_KEY", "AMC_API_KEY"):
         env.pop(key, None)

@@ -67,6 +67,8 @@ export function OpenLogFile():Promise<void>;
 
 export function PickDocument():Promise<string>;
 
+export function PickEnginePackage():Promise<string>;
+
 export function Quit():Promise<void>;
 
 export function ResetChat():Promise<void>;

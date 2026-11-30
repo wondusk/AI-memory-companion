@@ -118,6 +118,10 @@ export function PickDocument() {
   return window['go']['main']['App']['PickDocument']();
 }
 
+export function PickEnginePackage() {
+  return window['go']['main']['App']['PickEnginePackage']();
+}
+
 export function Quit() {
   return window['go']['main']['App']['Quit']();
 }

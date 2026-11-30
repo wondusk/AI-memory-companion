@@ -42,6 +42,25 @@ function onOCRProgress(p) {
   if (p.total > 0) deploy.percent = Math.round((p.done * 100) / p.total)
 }
 
+async function deployFromFile(engine) {
+  try {
+    const path = await api.pickEnginePackage()
+    if (!path) return
+    deploy.busy = true
+    deploy.engine = engine
+    deploy.stage = 'extract'
+    const report = await api.deployEngine(engine, '', path)
+    notify(`已从本地包安装：${report.engine}，${report.files} 个文件`, 'ok')
+    config.value = await api.config()
+    if (config.value?.ocr_ready) opts.engine = config.value.ocr.engine
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    deploy.busy = false
+    deploy.stage = ''
+  }
+}
+
 async function openEngineDir() {
   try {
     await api.openEngineDir()
@@ -329,12 +348,17 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
             <div class="row wrap">
               <button class="primary" :disabled="deploy.busy" @click="deployEngine('rapid')">下载并部署 Rapid（约 70 MB）</button>
               <button :disabled="deploy.busy" @click="deployEngine('paddle')">Paddle（约 88 MB）</button>
+              <button class="ghost" :disabled="deploy.busy" @click="deployFromFile('rapid')">从本地包安装</button>
               <button class="ghost" @click="openEngineDir">打开引擎目录</button>
               <button class="ghost" :disabled="!!busy || deploy.busy" @click="checkOCR">重新检查</button>
             </div>
             <div v-if="deploy.busy" class="small" style="margin-top:4px">
               部署 {{ deploy.engine }}：{{ deploy.stage === 'extract' ? '解压中…' : '下载 ' + deploy.percent + '%' }}
             </div>
+            <p class="small muted" style="margin:4px 0 0">
+              下载默认走 GitHub 加速镜像（gh-proxy / ghfast），失败自动回退官方源；直连慢时也可用
+              <span class="mono">amc ocr --install --rapid-from &lt;Umi-OCR 插件目录&gt;</span> 从本地复制。
+            </p>
           </div>
         </div>
       </div>
