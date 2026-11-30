@@ -25,8 +25,11 @@ const (
 	DefaultModel   = "deepseek-flash"
 )
 
-// RootDir 返回应用根目录。打包后是 exe 所在目录；开发时若当前目录有
-// go.mod，则使用当前目录，便于 CLI 与测试。
+// RootDir 返回应用根目录：AMC_HOME 优先，其次是 exe 所在目录。
+//
+// 只有 `go run` / `go test` 这种把可执行文件放进临时目录的场景才退回到
+// "当前目录有 go.mod 就用当前目录"，避免用户从别的目录（例如源码仓库）
+// 启动已安装的 amc.exe 时，数据库/模型路径被错误地切走。
 func RootDir() string {
 	if v := os.Getenv("AMC_HOME"); v != "" {
 		if abs, err := filepath.Abs(v); err == nil {
@@ -34,16 +37,29 @@ func RootDir() string {
 		}
 		return v
 	}
+	if exe, err := os.Executable(); err == nil {
+		dir := filepath.Dir(exe)
+		if !isTempBuildDir(dir) {
+			return dir
+		}
+	}
 	if _, err := os.Stat("go.mod"); err == nil {
 		if wd, err := os.Getwd(); err == nil {
 			return wd
 		}
 	}
-	if exe, err := os.Executable(); err == nil {
-		return filepath.Dir(exe)
-	}
 	wd, _ := os.Getwd()
 	return wd
+}
+
+// isTempBuildDir 判断目录是否是 go run / go test 生成的临时构建目录。
+func isTempBuildDir(dir string) bool {
+	lower := strings.ToLower(dir)
+	if strings.Contains(lower, string(filepath.Separator)+"go-build") {
+		return true
+	}
+	tmp := strings.ToLower(os.TempDir())
+	return tmp != "" && strings.HasPrefix(lower, tmp)
 }
 
 // LoadDotEnv 读取简单的 key=value 文件；已存在的环境变量优先。

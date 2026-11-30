@@ -5,6 +5,21 @@
 > 完整安装、配置、每日流程、命令参考和故障排查见 [USAGE.md](USAGE.md)。  
 > 最终项目架构、详细数据流、各文件职责和产品功能见 [read1.md](read1.md)。
 
+## 两种实现
+
+仓库里有两套可运行的实现，共用同一份 SQLite schema（v2），可以直接打开同一份 `data/memory.db`：
+
+| 实现 | 位置 | 运行环境 | 分发包 |
+|---|---|---|---|
+| Python + PyQt6（原版） | `backend/` | Python 3.11+、PyQt6 | PyInstaller 目录 / zip（约 184 MB） |
+| Go + Wails v2 + Vue 3（重写版） | `amc/` | 无需 Python，需系统 WebView2 | 单个 `amc.exe` / NSIS 安装包（约 55 MB） |
+
+- 重写版的架构、构建与打包流程见 [amc/README.md](amc/README.md)
+- 直接下载见 [Releases](https://github.com/wondusk/AI-memory-companion/releases)
+- 首次使用在界面「概览 → API Key」填入 DeepSeek key（只写入本机 `.env`）；不填也能用本地模板出题与演示数据
+
+> 下文（安装 / 配置 / 运行 / 每日使用顺序）描述的是 **Python 版**的用法；Go 版的等价入口是 `amc <子命令>`（`amc ingest`、`amc nightly`、`amc review`、`amc ocr` 等），详见 `amc/README.md`。
+
 ## 当前进度
 
 - **里程碑 1（已实现）**：手动粘贴文字 → 本地脱敏 → DeepSeek 整合 → 写入 SQLite 记忆图。

@@ -7,7 +7,7 @@ Unicode true
 
 !define APP_NAME       "AI 记忆增强伙伴"
 !define APP_EXE        "amc.exe"
-!define APP_VERSION    "0.1.1"
+!define APP_VERSION    "0.2.0"
 !define APP_PUBLISHER  "AI Memory Companion"
 !define APP_ID         "AIMemoryCompanion"
 !define APP_REG_UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"
@@ -45,9 +45,8 @@ VIAddVersionKey "LegalCopyright"  "Local-first memory companion"
 Section "安装" SecInstall
   SetOutPath "$INSTDIR"
 
-  ; 升级/重装：现有配置先做一份备份，安装过程不覆盖 .env
-  IfFileExists "$INSTDIR\.env" 0 +2
-    CopyFiles /SILENT "$INSTDIR\.env" "$INSTDIR\.env.preinstall"
+  ; 升级/重装：安装包不含 .env，本就不会覆盖；这里只清理旧版本遗留的备份文件
+  Delete "$INSTDIR\.env.preinstall"
 
   File "..\build\bin\${APP_EXE}"
   File "..\README.md"

@@ -9,5 +9,12 @@
   "author": {
     "name": "",
     "email": ""
+  },
+  "info": {
+    "companyName": "AI Memory Companion",
+    "productName": "AI 记忆增强伙伴",
+    "productVersion": "0.2.0",
+    "copyright": "MIT License",
+    "comments": "Local-first AI memory companion (Go + Wails rewrite, schema v2)"
   }
 }
