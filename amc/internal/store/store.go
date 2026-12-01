@@ -113,6 +113,7 @@ var schemaStatements = []string{
 	    parts_json    TEXT NOT NULL DEFAULT '[]',
 	    status        TEXT NOT NULL DEFAULT 'pending'
 	                  CHECK (status IN ('pending','processed')),
+	    archived      INTEGER NOT NULL DEFAULT 0,
 	    attempts      INTEGER NOT NULL DEFAULT 0,
 	    last_error    TEXT NOT NULL DEFAULT '',
 	    report_json   TEXT NOT NULL DEFAULT '',
@@ -188,6 +189,14 @@ func InitDB(db *sql.DB) error {
 			return err
 		}
 	}
+	if *version < 3 {
+		if err := migrateV2ToV3(db); err != nil {
+			return err
+		}
+		if err := writeVersion(db, 3); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -250,6 +259,14 @@ func migrateV1ToV2(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func migrateV2ToV3(db *sql.DB) error {
+	if err := addColumnIfMissing(db, "document", "archived", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	_, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_document_pending ON document(status, archived, attempts)")
+	return err
 }
 
 func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {

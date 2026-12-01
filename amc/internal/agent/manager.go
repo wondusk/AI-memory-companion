@@ -3,6 +3,7 @@ package agent
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"amc/internal/config"
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/retrieval"
 	"amc/internal/textutil"
 )
 
@@ -108,10 +110,10 @@ type NodeDetail struct {
 
 // ManagerResult 管理 agent 的最终结果。
 type ManagerResult struct {
-	Updates           []graph.MemoryUpdate
-	DetailRounds      int
-	RequestedNodeIDs  []int64
-	Warnings          []string
+	Updates          []graph.MemoryUpdate
+	DetailRounds     int
+	RequestedNodeIDs []int64
+	Warnings         []string
 }
 
 // briefCache 缓存活跃节点简略索引，减少列表页与对话的重复全表扫描。
@@ -180,27 +182,22 @@ func BuildNodeIndex(db *sql.DB, parts []graph.MemoryPart, limit int, queryText s
 		}
 		query = strings.Join(pieces, " ")
 	}
-	type scored struct {
-		brief NodeBrief
-		score float64
-	}
-	scores := make([]scored, 0, len(briefs))
+	byID := make(map[int64]NodeBrief, len(briefs))
+	docs := make([]retrieval.Doc, 0, len(briefs))
 	for _, b := range briefs {
-		scores = append(scores, scored{b, textutil.Score(query, b.Title, b.Summary)})
+		byID[b.ID] = b
+		docs = append(docs, retrieval.Doc{
+			ID:         b.ID,
+			Title:      b.Title,
+			Summary:    b.Summary,
+			Importance: b.Importance,
+			UpdatedAt:  b.UpdatedAt,
+		})
 	}
-	sort.SliceStable(scores, func(i, j int) bool {
-		a, b := scores[i], scores[j]
-		if a.score != b.score {
-			return a.score > b.score
-		}
-		if a.brief.UpdatedAt != b.brief.UpdatedAt {
-			return a.brief.UpdatedAt > b.brief.UpdatedAt
-		}
-		return a.brief.ID > b.brief.ID
-	})
-	out := make([]NodeBrief, 0, limit)
-	for i := 0; i < limit && i < len(scores); i++ {
-		out = append(out, scores[i].brief)
+	ranked := retrieval.Rank(query, docs, limit)
+	out := make([]NodeBrief, 0, len(ranked))
+	for _, d := range ranked {
+		out = append(out, byID[d.ID])
 	}
 	return out, nil
 }
@@ -234,7 +231,7 @@ func LoadNodeDetails(db *sql.DB, nodeIDs []int64, allowed map[int64]struct{}) (m
 		}
 		details[id] = NodeDetail{
 			ID: id, Type: nodeType, Title: title, Summary: summary,
-			Content: textutil.Truncate(content, MaxDetailContent, "…"),
+			Content:    textutil.Truncate(content, MaxDetailContent, "…"),
 			Importance: importance, UpdatedAt: updatedAt, Edges: edges,
 		}
 	}
@@ -433,6 +430,16 @@ func PlanUpdates(db *sql.DB, client *llm.Client, parts []graph.MemoryPart, conte
 	if len(parts) == 0 {
 		return ManagerResult{}, nil
 	}
+	if nativeToolsEnabled() {
+		result, toolErr := planUpdatesWithTools(db, client, parts, context, maxDetailRounds)
+		if toolErr == nil {
+			return result, nil
+		}
+		if !errors.Is(toolErr, llm.ErrToolsUnsupported) && !errors.Is(toolErr, errToolProtocol) {
+			return ManagerResult{}, toolErr
+		}
+		// 网关不支持 tools 或模型没按协议调用：回退到 JSON 两步路径。
+	}
 	index, err := BuildNodeIndex(db, parts, NodeIndexLimit, "")
 	if err != nil {
 		return ManagerResult{}, err
@@ -532,10 +539,14 @@ func PlanUpdates(db *sql.DB, client *llm.Client, parts []graph.MemoryPart, conte
 		}
 	}
 
+	return finalizeManagerResult(parts, decisions, details, rounds, warnings)
+}
+
+// finalizeManagerResult 补齐缺失 decision 并汇总详情轮次。
+func finalizeManagerResult(parts []graph.MemoryPart, decisions map[int]graph.MemoryUpdate, details map[int64]NodeDetail, rounds int, warnings []string) (ManagerResult, error) {
 	if len(decisions) == 0 {
 		return ManagerResult{}, fmt.Errorf("记忆管理 agent 没有返回有效 decisions")
 	}
-
 	finalUpdates := make([]graph.MemoryUpdate, 0, len(parts))
 	for _, part := range parts {
 		update, ok := decisions[part.Index]
@@ -550,7 +561,6 @@ func PlanUpdates(db *sql.DB, client *llm.Client, parts []graph.MemoryPart, conte
 		requestedIDs = append(requestedIDs, id)
 	}
 	sort.Slice(requestedIDs, func(i, j int) bool { return requestedIDs[i] < requestedIDs[j] })
-
 	return ManagerResult{
 		Updates:          finalUpdates,
 		DetailRounds:     rounds,

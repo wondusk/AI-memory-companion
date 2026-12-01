@@ -40,21 +40,6 @@ func TestSplitText(t *testing.T) {
 	}
 }
 
-func TestScore(t *testing.T) {
-	query := "矩阵的秩"
-	relevant := Score(query, "矩阵的秩", "秩等于行阶梯形非零行数")
-	irrelevant := Score(query, "Vosk 中文模型", "离线语音识别模型")
-	if relevant <= irrelevant {
-		t.Fatalf("相关节点评分应更高: relevant=%.3f irrelevant=%.3f", relevant, irrelevant)
-	}
-	if Score("", "标题", "摘要") != 0 {
-		t.Fatalf("空查询应为 0")
-	}
-	if Score("矩阵", "矩阵的秩", "秩") <= 0 {
-		t.Fatalf("命中查询应大于 0")
-	}
-}
-
 func TestNormalizeSpace(t *testing.T) {
 	if got := NormalizeSpace("  a\t\n b  "); got != "a b" {
 		t.Fatalf("空白规范化错误: %q", got)

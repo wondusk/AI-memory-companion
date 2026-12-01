@@ -61,3 +61,43 @@ func TestQueryNodesMatchesTitleContentSummary(t *testing.T) {
 		t.Fatalf("limit = %d, want 1", len(limited))
 	}
 }
+
+func TestSearchNodesRanksRelevantAndSkipsInactive(t *testing.T) {
+	db, err := store.Connect(filepath.Join(t.TempDir(), "search-bm25.db"))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer db.Close()
+	if err := store.InitDB(db); err != nil {
+		t.Fatalf("init db: %v", err)
+	}
+	insert := func(nodeType, title, content, status, updatedAt string) {
+		if _, err := db.Exec(
+			`INSERT INTO node(type, title, content, summary, importance, status,
+			 source_segment_ids, created_at, updated_at)
+			 VALUES (?, ?, ?, '', 0.5, ?, '[]', ?, ?)`,
+			nodeType, title, content, status, updatedAt, updatedAt); err != nil {
+			t.Fatalf("insert: %v", err)
+		}
+	}
+	insert("fact", "矩阵的秩", "秩等于行阶梯形非零行数", "active", "2026-11-01T10:00:00")
+	insert("fact", "咖啡笔记", "今天试了手冲和冷萃", "active", "2026-11-30T10:00:00")
+	insert("fact", "矩阵已归档", "矩阵的秩 旧的笔记", "archived", "2026-11-29T10:00:00")
+	insert("day", "2026-11-30", "日程锚点", "active", "2026-11-30T10:00:00")
+
+	hits, err := SearchNodes(db, "矩阵的秩", 10)
+	if err != nil {
+		t.Fatalf("SearchNodes: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Title != "矩阵的秩" {
+		t.Fatalf("只应命中活跃的矩阵节点，实际 %+v", hits)
+	}
+
+	recent, err := SearchNodes(db, "", 10)
+	if err != nil {
+		t.Fatalf("SearchNodes empty: %v", err)
+	}
+	if len(recent) != 2 || recent[0].Title != "咖啡笔记" {
+		t.Fatalf("空查询应按更新时间倒序并排除 day/archived，实际 %+v", recent)
+	}
+}

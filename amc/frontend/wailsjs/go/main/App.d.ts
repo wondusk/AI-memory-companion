@@ -4,6 +4,7 @@ import {main} from '../models';
 import {memory} from '../models';
 import {pipeline} from '../models';
 import {ocr} from '../models';
+import {updater} from '../models';
 import {handwriting} from '../models';
 import {docgen} from '../models';
 import {llm} from '../models';
@@ -14,7 +15,11 @@ import {scheduler} from '../models';
 
 export function AddScreenExclusion(arg1:string,arg2:string):Promise<main.exclusionsView>;
 
+export function AppVersion():Promise<string>;
+
 export function ApplyProposal(arg1:memory.Proposal):Promise<boolean>;
+
+export function ArchiveDocument(arg1:number,arg2:boolean):Promise<boolean>;
 
 export function ArchiveNode(arg1:number):Promise<boolean>;
 
@@ -28,6 +33,8 @@ export function Chat(arg1:string):Promise<memory.ChatResult>;
 
 export function CheckOCR(arg1:string,arg2:string):Promise<ocr.Info>;
 
+export function CheckUpdate():Promise<updater.Release>;
+
 export function CreateBackup():Promise<string>;
 
 export function DeleteDocument(arg1:number):Promise<boolean>;
@@ -35,6 +42,8 @@ export function DeleteDocument(arg1:number):Promise<boolean>;
 export function DeleteNode(arg1:number):Promise<boolean>;
 
 export function DeployOCREngine(arg1:string,arg2:string,arg3:string):Promise<ocr.DeployReport>;
+
+export function DownloadAndInstallUpdate():Promise<string>;
 
 export function DownloadModel():Promise<boolean>;
 
@@ -66,9 +75,13 @@ export function GetUsage():Promise<llm.UsageStats>;
 
 export function GraphData(arg1:number):Promise<memory.GraphData>;
 
+export function HideWindow():Promise<void>;
+
 export function ImportDocument(arg1:string,arg2:string,arg3:boolean,arg4:boolean):Promise<importdoc.Report>;
 
 export function IngestText(arg1:string,arg2:string,arg3:Array<string>):Promise<main.IngestResponse>;
+
+export function IsInstalled():Promise<boolean>;
 
 export function ListArchivedNodes():Promise<Array<memory.NodeView>>;
 
@@ -91,6 +104,8 @@ export function OpenDataDir():Promise<void>;
 export function OpenEngineDir():Promise<void>;
 
 export function OpenLogFile():Promise<void>;
+
+export function OpenReleases():Promise<void>;
 
 export function PickDocument():Promise<string>;
 
@@ -116,11 +131,15 @@ export function SaveDocument(arg1:string,arg2:string):Promise<string>;
 
 export function SaveSettings(arg1:main.Settings):Promise<main.Settings>;
 
+export function SearchNodes(arg1:string,arg2:number):Promise<Array<memory.NodeView>>;
+
 export function SetAutostart(arg1:boolean):Promise<Record<string, any>>;
 
 export function SetImportance(arg1:number,arg2:string):Promise<scheduler.ImportanceResult>;
 
 export function SetWindowMode(arg1:string):Promise<void>;
+
+export function ShowFromSecondInstance():Promise<void>;
 
 export function StartAudio(arg1:string,arg2:string):Promise<main.AudioStatus>;
 

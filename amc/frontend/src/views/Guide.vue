@@ -22,6 +22,18 @@ const timeline = [
       </div>
     </div>
 
+    <div class="panel" style="margin-bottom:18px">
+      <div class="panel-head">
+        <h3><AppIcon name="moon" :size="15" /> 常驻与自动化</h3>
+      </div>
+      <ul class="guide-list">
+        <li>关闭窗口只会隐藏到托盘；右键托盘图标可打开控制中心、开关屏幕采集 / 录音，或退出应用。</li>
+        <li>在「概览 → 设置与数据」里开启「开机自启」后，登录 Windows 会静默启动到托盘。</li>
+        <li>每天 22:00（可改）自动运行夜间整合，完成后弹出系统通知；待办到期或明天到期也会提醒。</li>
+        <li>安装版可在「关于与更新」检查并安装新版本；便携版会跳转 Releases 下载页。</li>
+      </ul>
+    </div>
+
     <div class="guide-grid">
       <div class="panel">
         <div class="panel-head">
@@ -32,7 +44,7 @@ const timeline = [
           <li><b>文档阅读 agent</b>：一份文档由一个逻辑 agent 读完；超长时分段摘要再综合。</li>
           <li><b>记忆管理 agent</b>：初始只看 id/type/title/summary/importance，需要时请求完整内容与边，再决定 create/merge/link/ignore/supersede。</li>
           <li><b>写作</b>：按需求把记忆写成总结 / 报告 / 提纲 / 手记，并可导出 A4 手写笔记（打印成 PDF）。</li>
-        <li><b>MemoryCopilot</b>：只读对话，search_nodes / get_node / list_due / list_recent 工具循环，回答带节点引用。</li>
+        <li><b>MemoryCopilot</b>：对话式检索（search_nodes / get_node / list_due / list_recent），回答带节点引用；修改或删除必须先提议，由你确认后才写库。</li>
         </ul>
       </div>
 

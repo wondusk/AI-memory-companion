@@ -6,12 +6,14 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -36,18 +38,24 @@ import (
 	"amc/internal/ocr"
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
+	"amc/internal/reminder"
 	"amc/internal/review"
 	"amc/internal/schedule"
 	"amc/internal/scheduler"
 	"amc/internal/store"
 	"amc/internal/tray"
+	"amc/internal/updater"
+	"amc/internal/version"
 )
 
 // App 是 Wails 绑定对象。
 type App struct {
-	ctx context.Context
+	ctx      context.Context
+	ctxReady chan struct{}
 
 	mu            sync.Mutex
+	reminderMu    sync.Mutex
+	reminderSeen  map[string]string
 	db            *sql.DB
 	client        *llm.Client
 	chat          *memory.ChatAgent
@@ -73,17 +81,22 @@ type Settings struct {
 	ReminderEvening string `json:"reminder_evening"`
 	PetX            int    `json:"pet_x,omitempty"`
 	PetY            int    `json:"pet_y,omitempty"`
+	TodoNotify      bool   `json:"todo_notify"`
+	UpdateCheck     bool   `json:"update_check"`
+	LastUpdateCheck string `json:"last_update_check"`
 }
 
 // NewApp 创建应用。
 func NewApp() *App {
 	return &App{
+		ctxReady:      make(chan struct{}),
 		captureStatus: CaptureStatus{Backend: "local"},
 	}
 }
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	close(a.ctxReady)
 	logging.Init(filepath.Join(config.RootDir(), "data", "app.log"))
 	if err := a.init(); err != nil {
 		a.initErr = err.Error()
@@ -95,6 +108,8 @@ func (a *App) startup(ctx context.Context) {
 	a.startTray()
 	go a.reminderLoop()
 	a.startScheduler()
+	a.startTodoReminderLoop()
+	a.startUpdateCheck()
 	go a.ensureModels()
 }
 
@@ -163,7 +178,8 @@ func (a *App) settingsPath() string {
 
 func (a *App) loadSettings() Settings {
 	s := Settings{NightlyEnabled: true, NightlyTime: "22:00", ReminderEnabled: true,
-		ReminderMorning: "09:00", ReminderEvening: "20:00"}
+		ReminderMorning: "09:00", ReminderEvening: "20:00",
+		TodoNotify: true, UpdateCheck: true}
 	if data, err := os.ReadFile(a.settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
 	}
@@ -193,11 +209,7 @@ func (a *App) SaveSettings(s Settings) (Settings, error) {
 	if s.ReminderEvening == "" {
 		s.ReminderEvening = "20:00"
 	}
-	if err := os.MkdirAll(filepath.Dir(a.settingsPath()), 0o755); err != nil {
-		return s, err
-	}
-	b, _ := json.MarshalIndent(s, "", "  ")
-	if err := os.WriteFile(a.settingsPath(), b, 0o644); err != nil {
+	if err := a.writeSettingsFile(s); err != nil {
 		return s, err
 	}
 	hour, minute, _ := schedule.ParseTime(s.NightlyTime)
@@ -251,6 +263,14 @@ func (a *App) reminderLoop() {
 	}
 }
 
+func (a *App) writeSettingsFile(s Settings) error {
+	if err := os.MkdirAll(filepath.Dir(a.settingsPath()), 0o755); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(s, "", "  ")
+	return os.WriteFile(a.settingsPath(), b, 0o644)
+}
+
 func (a *App) startScheduler() {
 	s := a.loadSettings()
 	hour, minute, _ := schedule.ParseTime(s.NightlyTime)
@@ -270,6 +290,7 @@ func (a *App) startTray() {
 				return
 			}
 			runtime.WindowShow(a.ctx)
+			runtime.WindowUnminimise(a.ctx)
 			runtime.WindowSetAlwaysOnTop(a.ctx, false)
 			runtime.WindowSetSize(a.ctx, 1100, 760)
 		},
@@ -284,18 +305,10 @@ func (a *App) startTray() {
 			_, _ = a.ManualScreenshot()
 		},
 		Nightly: func() {
-			_, _ = a.RunNightly("", false)
+			a.runNightlyNotice()
 		},
-		ToggleCapture: func() {
-			a.mu.Lock()
-			running := a.captureCancel != nil
-			a.mu.Unlock()
-			if running {
-				_ = a.StopCapture()
-				return
-			}
-			_, _ = a.StartCapture(CaptureOptions{Engine: "auto", Interval: 2})
-		},
+		ToggleCapture: a.toggleScreenCapture,
+		ToggleAudio:   a.toggleAudioCapture,
 		OpenLog: func() {
 			path := filepath.Join(config.RootDir(), "data", "app.log")
 			_ = exec.Command("notepad.exe", path).Start()
@@ -304,6 +317,50 @@ func (a *App) startTray() {
 			a.Quit()
 		},
 	})
+	go func() {
+		ticker := time.NewTicker(3 * time.Second)
+		for range ticker.C {
+			a.refreshTray()
+		}
+	}()
+}
+
+func (a *App) trayState() tray.State {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return tray.State{
+		ScreenOn:    a.captureStatus.Running,
+		AudioOn:     a.recorder != nil,
+		LastCapture: a.captureStatus.LastCaptured,
+	}
+}
+
+func (a *App) refreshTray() {
+	tray.Update(a.trayState())
+}
+
+func (a *App) toggleScreenCapture() {
+	if a.CaptureState().Running {
+		_ = a.StopCapture()
+		a.refreshTray()
+		return
+	}
+	if _, err := a.StartCapture(CaptureOptions{Engine: "auto", Interval: 2}); err != nil {
+		a.notify("屏幕采集启动失败", err.Error())
+	}
+	a.refreshTray()
+}
+
+func (a *App) toggleAudioCapture() {
+	if a.AudioState().Running {
+		_ = a.StopAudio()
+		a.refreshTray()
+		return
+	}
+	if _, err := a.StartAudio("", "microphone"); err != nil {
+		a.notify("录音启动失败", err.Error())
+	}
+	a.refreshTray()
 }
 
 func (a *App) registerHotkey() {
@@ -540,7 +597,7 @@ func (a *App) GetStats() (Stats, error) {
 	stats.Active = count("SELECT COUNT(*) FROM node WHERE status='active' AND type!='day'")
 	stats.Due = count("SELECT COUNT(*) FROM node WHERE status='active' AND due_at IS NOT NULL AND due_at<=? AND type NOT IN ('day','todo')", today().Format("2006-01-02"))
 	stats.PendingSegments = count("SELECT COUNT(*) FROM segment WHERE processed=0")
-	stats.PendingDocuments = count("SELECT COUNT(*) FROM document WHERE status='pending'")
+	stats.PendingDocuments = count("SELECT COUNT(*) FROM document WHERE status='pending' AND archived=0")
 	stats.CardsToday = count("SELECT COUNT(*) FROM daily_card WHERE review_date=?", today().Format("2006-01-02"))
 	stats.CardsTomorrow = count("SELECT COUNT(*) FROM daily_card WHERE review_date=?", today().AddDate(0, 0, 1).Format("2006-01-02"))
 	return stats, nil
@@ -651,6 +708,14 @@ func (a *App) ListNodes() ([]memory.NodeView, error) {
 		return nil, err
 	}
 	return memory.ListNodes(a.db)
+}
+
+// SearchNodes 按相关度检索记忆库（BM25）。
+func (a *App) SearchNodes(query string, limit int) ([]memory.NodeView, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	return memory.SearchNodes(a.db, query, limit)
 }
 
 // GetNode 节点详情。
@@ -1059,6 +1124,234 @@ func (a *App) CheckOCR(engineName, dir string) (ocr.Info, error) {
 	return ocr.Check(engineName, dir)
 }
 
+// ===== 常驻、通知与更新 =====
+
+func (a *App) notify(title, body string) {
+	if err := notify.Send(title, body); err != nil {
+		logging.Warn("发送系统通知失败：%v", err)
+	}
+}
+
+// runNightlyNotice 执行夜间整合，并把结果推到系统通知。
+func (a *App) runNightlyNotice() {
+	report, err := a.RunNightly("", false)
+	if err != nil {
+		logging.Error("夜间整合失败：%v", err)
+		a.notify("夜间整合失败", err.Error())
+		return
+	}
+	a.notify("夜间整合完成", nightlyBody(report))
+}
+
+func nightlyBody(report nightly.Report) string {
+	created, merged := 0, 0
+	consolidations := append(append([]graph.ConsolidationReport{}, report.Documents...), report.Consolidations...)
+	for _, c := range consolidations {
+		created += c.Created
+		merged += c.Merged
+	}
+	cards := 0
+	if report.Preparation != nil {
+		cards = report.Preparation.Total
+	}
+	parts := make([]string, 0, 3)
+	if created+merged > 0 {
+		parts = append(parts, fmt.Sprintf("新增或更新 %d 条记忆", created+merged))
+	}
+	if cards > 0 {
+		parts = append(parts, fmt.Sprintf("预生成 %d 张卡片", cards))
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "没有需要整合的内容")
+	}
+	if len(report.Errors) > 0 {
+		parts = append(parts, fmt.Sprintf("有 %d 条警告", len(report.Errors)))
+	}
+	return strings.Join(parts, "，")
+}
+
+// startTodoReminderLoop 每 10 分钟检查一次到期待办，同一项每天只提醒一次。
+func (a *App) startTodoReminderLoop() {
+	a.reminderMu.Lock()
+	a.reminderSeen = reminder.LoadState(a.reminderStatePath())
+	a.reminderMu.Unlock()
+	go func() {
+		time.Sleep(20 * time.Second)
+		for {
+			a.checkTodoReminders()
+			time.Sleep(10 * time.Minute)
+		}
+	}()
+}
+
+func (a *App) reminderStatePath() string {
+	return filepath.Join(config.RootDir(), "data", "reminder_state.json")
+}
+
+func (a *App) checkTodoReminders() {
+	if a.db == nil || !a.loadSettings().TodoNotify {
+		return
+	}
+	nodes, err := memory.TodoReminders(a.db, time.Now().AddDate(0, 0, 1).Format("2006-01-02"))
+	if err != nil {
+		logging.Warn("读取待办提醒失败：%v", err)
+		return
+	}
+	items := make([]reminder.Candidate, 0, len(nodes))
+	for _, n := range nodes {
+		items = append(items, reminder.Candidate{ID: n.ID, Title: n.Title, DueAt: n.DueAt})
+	}
+	today := time.Now().Format("2006-01-02")
+	a.reminderMu.Lock()
+	fresh := reminder.Filter(items, today, a.reminderSeen)
+	if len(fresh) > 0 {
+		if err := reminder.SaveState(a.reminderStatePath(), a.reminderSeen); err != nil {
+			logging.Warn("保存提醒状态失败：%v", err)
+		}
+	}
+	a.reminderMu.Unlock()
+	if len(fresh) == 0 {
+		return
+	}
+	titles := make([]string, 0, len(fresh))
+	for _, item := range fresh {
+		titles = append(titles, item.Title)
+	}
+	if len(titles) > 3 {
+		titles = append(titles[:3], "等")
+	}
+	a.notify("待办提醒", fmt.Sprintf("%d 项待办已到期或明天到期：%s", len(fresh), strings.Join(titles, "、")))
+}
+
+// AppVersion 返回构建版本。
+func (a *App) AppVersion() string { return version.Version }
+
+// IsInstalled 判断是否运行在安装目录；便携版不执行自动安装。
+func (a *App) IsInstalled() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	local := os.Getenv("LOCALAPPDATA")
+	if local == "" {
+		return false
+	}
+	want := filepath.Join(local, "Programs", "AIMemoryCompanion")
+	return strings.EqualFold(filepath.Clean(filepath.Dir(exe)), filepath.Clean(want))
+}
+
+// CheckUpdate 立即检查 GitHub Release；已是最新时返回 nil。
+func (a *App) CheckUpdate() (*updater.Release, error) {
+	return updater.Check(context.Background(), &http.Client{Timeout: 15 * time.Second}, updater.Repo(), version.Version)
+}
+
+// DownloadAndInstallUpdate 下载新版安装包，退出后静默安装并重新启动。
+func (a *App) DownloadAndInstallUpdate() (string, error) {
+	if !a.IsInstalled() {
+		return "", fmt.Errorf("便携版请从 Releases 下载新版本")
+	}
+	release, err := updater.Check(context.Background(), &http.Client{Timeout: 15 * time.Second}, updater.Repo(), version.Version)
+	if err != nil {
+		return "", err
+	}
+	if release == nil {
+		return "", fmt.Errorf("已经是最新版本")
+	}
+	if release.AssetURL == "" {
+		return "", fmt.Errorf("该版本没有可用的安装包，请到 Releases 手动下载")
+	}
+	path, err := updater.Download(context.Background(),
+		&http.Client{Timeout: 10 * time.Minute}, release.AssetURL, release.Version,
+		filepath.Join(os.TempDir(), "amc-update"))
+	if err != nil {
+		return "", err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	if err := launchInstallerAndRestart(path, exe); err != nil {
+		return "", err
+	}
+	return release.Version, nil
+}
+
+// launchInstallerAndRestart 等当前进程退出后静默安装，再启动新版。
+func launchInstallerAndRestart(installer, exe string) error {
+	script := fmt.Sprintf(`ping -n 5 127.0.0.1 >nul & "%s" /S & start "" "%s"`, installer, exe)
+	cmd := exec.Command("cmd", "/c", script)
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
+}
+
+// OpenReleases 在浏览器中打开 Release 页面（便携版兜底）。
+func (a *App) OpenReleases() {
+	if a.ctx != nil {
+		runtime.BrowserOpenURL(a.ctx, "https://github.com/"+updater.Repo()+"/releases/latest")
+	}
+}
+
+// startUpdateCheck 每天检查一次更新，只发通知，不自动下载。
+func (a *App) startUpdateCheck() {
+	s := a.loadSettings()
+	if !s.UpdateCheck {
+		return
+	}
+	today := time.Now().Format("2006-01-02")
+	if s.LastUpdateCheck == today {
+		return
+	}
+	go func() {
+		time.Sleep(45 * time.Second)
+		release, err := updater.Check(context.Background(),
+			&http.Client{Timeout: 15 * time.Second}, updater.Repo(), version.Version)
+		if err != nil {
+			logging.Warn("检查更新失败：%v", err)
+			return
+		}
+		a.markUpdateChecked(today)
+		if release == nil {
+			return
+		}
+		body := "可在「概览 → 设置与数据 → 关于与更新」下载安装。"
+		if !a.IsInstalled() {
+			body = "便携版请到 Releases 下载新版本。"
+		}
+		a.notify("发现新版本 "+release.Version, body)
+	}()
+}
+
+func (a *App) markUpdateChecked(day string) {
+	s := a.loadSettings()
+	s.LastUpdateCheck = day
+	if err := a.writeSettingsFile(s); err != nil {
+		logging.Warn("记录更新检查时间失败：%v", err)
+	}
+}
+
+// HideWindow 隐藏到托盘，后台采集与定时任务继续运行。
+func (a *App) HideWindow() {
+	if a.ctx != nil {
+		runtime.WindowHide(a.ctx)
+	}
+}
+
+// ShowFromSecondInstance 单实例模式下，重复启动时唤起已运行窗口。
+func (a *App) ShowFromSecondInstance() {
+	go func() {
+		select {
+		case <-a.ctxReady:
+		case <-time.After(5 * time.Second):
+			return
+		}
+		runtime.WindowShow(a.ctx)
+		runtime.WindowUnminimise(a.ctx)
+	}()
+}
+
 // ===== 窗口与文档 =====
 
 // SetWindowMode 切换桌宠/控制中心布局。
@@ -1142,8 +1435,8 @@ func (a *App) ListDocuments() ([]DocumentView, error) {
 		return nil, err
 	}
 	rows, err := a.db.Query(`
-		SELECT id, title, path, date, chars, part_count, status, attempts, last_error
-		FROM document ORDER BY id DESC`)
+		SELECT id, title, path, date, chars, part_count, status, archived, attempts, last_error
+		FROM document ORDER BY archived, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -1152,12 +1445,20 @@ func (a *App) ListDocuments() ([]DocumentView, error) {
 	for rows.Next() {
 		var d DocumentView
 		if err := rows.Scan(&d.ID, &d.Title, &d.Path, &d.Date, &d.Chars,
-			&d.PartCount, &d.Status, &d.Attempts, &d.LastError); err != nil {
+			&d.PartCount, &d.Status, &d.Archived, &d.Attempts, &d.LastError); err != nil {
 			return nil, err
 		}
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// ArchiveDocument 归档或恢复文档，归档后不再参与夜间自动重试。
+func (a *App) ArchiveDocument(id int64, archived bool) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	return document.SetArchived(a.db, id, archived)
 }
 
 // DocumentView 文档列表项。
@@ -1169,6 +1470,7 @@ type DocumentView struct {
 	Chars     int    `json:"chars"`
 	PartCount int    `json:"part_count"`
 	Status    string `json:"status"`
+	Archived  bool   `json:"archived"`
 	Attempts  int    `json:"attempts"`
 	LastError string `json:"last_error"`
 }

@@ -21,7 +21,12 @@ const reminders = ref([])
 const logs = ref([])
 const usage = ref(null)
 const autostart = ref(false)
-const settings = reactive({ nightly_enabled: true, nightly_time: '22:00' })
+const settings = reactive({ nightly_enabled: true, nightly_time: '22:00', todo_notify: true, update_check: true })
+const appVer = ref('')
+const installed = ref(false)
+const updateInfo = ref(null)
+const updateText = ref('')
+const updating = ref(false)
 const settingsOpen = ref(false)
 const keyInput = ref(null)
 const captureInput = ref(null)
@@ -265,6 +270,81 @@ async function removeDoc(doc) {
   }
 }
 
+async function archiveDoc(doc) {
+  try {
+    await api.archiveDocument(doc.id, !doc.archived)
+    notify(doc.archived ? '已恢复文档' : '已归档，夜间不再重试', 'ok')
+    await refresh()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function savePrefs() {
+  try {
+    await api.saveSettings({ ...settings })
+    notify('设置已保存', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+    try {
+      const current = await api.settings()
+      if (current) Object.assign(settings, current)
+    } catch (_) {}
+  }
+}
+
+async function quitApp() {
+  if (!confirm('退出后屏幕采集、录音和定时整合都会停止。确定退出？')) return
+  try {
+    await api.quit()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function loadAppInfo() {
+  try {
+    appVer.value = await api.appVersion()
+    installed.value = await api.isInstalled()
+  } catch (_) {
+    // 旧绑定或浏览器预览时忽略
+  }
+}
+
+async function checkUpdate() {
+  updateText.value = ''
+  updateInfo.value = null
+  try {
+    const release = await api.checkUpdate()
+    updateInfo.value = release || null
+    updateText.value = release ? `发现新版本 ${release.version}` : '已经是最新版本'
+  } catch (err) {
+    updateText.value = formatError(err)
+  }
+}
+
+async function installUpdate() {
+  if (!confirm('下载并安装新版本？程序会自动退出，安装完成后重新启动。')) return
+  updating.value = true
+  updateText.value = '正在下载安装包…'
+  try {
+    const releaseVersion = await api.downloadAndInstallUpdate()
+    updateText.value = `安装包已就绪（${releaseVersion}），正在退出…`
+    setTimeout(() => { api.quit() }, 600)
+  } catch (err) {
+    updateText.value = formatError(err)
+    updating.value = false
+  }
+}
+
+async function openReleases() {
+  try {
+    await api.openReleases()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
 async function saveSchedule() {
   busy.value = 'schedule'
   try {
@@ -277,7 +357,10 @@ async function saveSchedule() {
   }
 }
 
-onMounted(refresh)
+onMounted(() => {
+  refresh()
+  loadAppInfo()
+})
 </script>
 
 <template>
@@ -551,6 +634,33 @@ onMounted(refresh)
                     {{ busy === 'demo' ? '载入中…' : '载入' }}
                   </button>
                 </div>
+                <div class="divider"></div>
+                <div class="col" style="gap:8px">
+                  <div class="small" style="font-weight:700">常驻与提醒</div>
+                  <label class="row small" style="gap:6px">
+                    <input v-model="settings.todo_notify" type="checkbox" @change="savePrefs" /> 待办到期时发送系统通知
+                  </label>
+                  <p class="small muted" style="margin:0">关闭窗口只会隐藏到托盘，后台采集与定时整合继续运行。</p>
+                  <div class="row wrap">
+                    <button class="btn ghost sm" @click="quitApp">退出应用</button>
+                  </div>
+                </div>
+                <div class="divider"></div>
+                <div class="col" style="gap:8px">
+                  <div class="small" style="font-weight:700">关于与更新</div>
+                  <div class="small muted">当前版本 {{ appVer || '—' }} · {{ installed ? '安装版' : '便携版' }}</div>
+                  <div class="row wrap">
+                    <button class="btn sm" :disabled="updating" @click="checkUpdate">检查更新</button>
+                    <button v-if="updateInfo && installed" class="btn primary sm" :disabled="updating" @click="installUpdate">
+                      {{ updating ? '处理中…' : `下载并安装 ${updateInfo.version}` }}
+                    </button>
+                    <button v-if="updateInfo && !installed" class="btn sm" @click="openReleases">打开下载页</button>
+                  </div>
+                  <p v-if="updateText" class="small" style="margin:0">{{ updateText }}</p>
+                  <label class="row small" style="gap:6px">
+                    <input v-model="settings.update_check" type="checkbox" @change="savePrefs" /> 每天自动检查更新
+                  </label>
+                </div>
               </div>
             </div>
           </div>
@@ -569,10 +679,16 @@ onMounted(refresh)
                   <td>{{ doc.chars }}</td>
                   <td>{{ doc.part_count }}</td>
                   <td>
-                    <span class="pill" :class="doc.status === 'processed' ? 'ok' : 'warn'">{{ doc.status }}</span>
+                    <span v-if="doc.archived" class="pill">已归档</span>
+                    <span v-else class="pill" :class="doc.status === 'processed' ? 'ok' : 'warn'">{{ doc.status }}</span>
                     <div v-if="doc.last_error" class="small" style="color:var(--danger)">{{ doc.last_error }}</div>
                   </td>
-                  <td><button class="btn ghost danger sm" @click="removeDoc(doc)">删除</button></td>
+                  <td>
+                    <div class="row wrap" style="gap:6px">
+                      <button class="btn ghost sm" @click="archiveDoc(doc)">{{ doc.archived ? '恢复' : '归档' }}</button>
+                      <button class="btn ghost danger sm" @click="removeDoc(doc)">删除</button>
+                    </div>
+                  </td>
                 </tr>
               </tbody>
             </table>
