@@ -1,5 +1,19 @@
 export namespace capture {
 	
+	export class ExclusionRules {
+	    title_keywords: string[];
+	    processes: string[];
+	
+	    static createFrom(source: any = {}) {
+	        return new ExclusionRules(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title_keywords = source["title_keywords"];
+	        this.processes = source["processes"];
+	    }
+	}
 	export class IngestResult {
 	    action: string;
 	    chars: number;
@@ -20,6 +34,32 @@ export namespace capture {
 	        this.dropped_lines = source["dropped_lines"];
 	        this.masked_text = source["masked_text"];
 	        this.reason = source["reason"];
+	    }
+	}
+	export class WindowInfo {
+	    hwnd: any;
+	    title: string;
+	    process: string;
+	    x: number;
+	    y: number;
+	    width: number;
+	    height: number;
+	    minimized: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new WindowInfo(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.hwnd = source["hwnd"];
+	        this.title = source["title"];
+	        this.process = source["process"];
+	        this.x = source["x"];
+	        this.y = source["y"];
+	        this.width = source["width"];
+	        this.height = source["height"];
+	        this.minimized = source["minimized"];
 	    }
 	}
 
@@ -453,6 +493,11 @@ export namespace main {
 	export class Settings {
 	    nightly_enabled: boolean;
 	    nightly_time: string;
+	    reminder_enabled: boolean;
+	    reminder_morning: string;
+	    reminder_evening: string;
+	    pet_x?: number;
+	    pet_y?: number;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -462,6 +507,11 @@ export namespace main {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.nightly_enabled = source["nightly_enabled"];
 	        this.nightly_time = source["nightly_time"];
+	        this.reminder_enabled = source["reminder_enabled"];
+	        this.reminder_morning = source["reminder_morning"];
+	        this.reminder_evening = source["reminder_evening"];
+	        this.pet_x = source["pet_x"];
+	        this.pet_y = source["pet_y"];
 	    }
 	}
 	export class Stats {
@@ -495,6 +545,42 @@ export namespace main {
 	        this.db_path = source["db_path"];
 	        this.model = source["model"];
 	    }
+	}
+	export class exclusionsView {
+	    path: string;
+	    custom: capture.ExclusionRules;
+	    defaults: capture.ExclusionRules;
+	    foreground?: capture.WindowInfo;
+	
+	    static createFrom(source: any = {}) {
+	        return new exclusionsView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.custom = this.convertValues(source["custom"], capture.ExclusionRules);
+	        this.defaults = this.convertValues(source["defaults"], capture.ExclusionRules);
+	        this.foreground = this.convertValues(source["foreground"], capture.WindowInfo);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }
@@ -616,6 +702,82 @@ export namespace memory {
 	        this.weight = source["weight"];
 	    }
 	}
+	export class GraphEdge {
+	    src: number;
+	    dst: number;
+	    relation: string;
+	    weight: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GraphEdge(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.src = source["src"];
+	        this.dst = source["dst"];
+	        this.relation = source["relation"];
+	        this.weight = source["weight"];
+	    }
+	}
+	export class GraphNode {
+	    id: number;
+	    title: string;
+	    type: string;
+	    importance: number;
+	    status: string;
+	    degree: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new GraphNode(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.title = source["title"];
+	        this.type = source["type"];
+	        this.importance = source["importance"];
+	        this.status = source["status"];
+	        this.degree = source["degree"];
+	    }
+	}
+	export class GraphData {
+	    nodes: GraphNode[];
+	    edges: GraphEdge[];
+	    truncated: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new GraphData(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.nodes = this.convertValues(source["nodes"], GraphNode);
+	        this.edges = this.convertValues(source["edges"], GraphEdge);
+	        this.truncated = source["truncated"];
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	
+	
 	
 	export class NodeDetailView {
 	    id: number;
