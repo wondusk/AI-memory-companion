@@ -12,6 +12,18 @@ import (
 	"time"
 )
 
+// readLimited 读取最多 limit 字节，超出时报错而不是静默截断。
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("响应超过 %d MB，已中止读取", limit>>20)
+	}
+	return raw, nil
+}
+
 // UmiEngine 调用用户自己的 Umi-OCR HTTP 服务（默认 127.0.0.1:1224）。
 type UmiEngine struct {
 	URL     string
@@ -55,7 +67,7 @@ func (e *UmiEngine) RecognizePNG(png []byte) (string, error) {
 		return "", &Error{"连接 Umi-OCR 失败: " + err.Error()}
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readLimited(resp.Body, 8<<20)
 	if err != nil {
 		return "", &Error{"读取 Umi-OCR 响应失败: " + err.Error()}
 	}

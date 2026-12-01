@@ -8,14 +8,15 @@ import (
 
 // Runner 是一个可动态调整的每日定时器。
 type Runner struct {
-	mu      sync.Mutex
-	hour    int
-	minute  int
-	enabled bool
-	fn      func()
-	wake    chan struct{}
-	stop    chan struct{}
-	started bool
+	mu       sync.Mutex
+	hour     int
+	minute   int
+	enabled  bool
+	fn       func()
+	wake     chan struct{}
+	stop     chan struct{}
+	stopOnce sync.Once
+	started  bool
 }
 
 // New 创建定时器。
@@ -100,9 +101,9 @@ func (r *Runner) Update(hour, minute int, enabled bool) {
 	}
 }
 
-// Stop 停止循环。
+// Stop 停止循环；可重复调用。
 func (r *Runner) Stop() {
-	close(r.stop)
+	r.stopOnce.Do(func() { close(r.stop) })
 }
 
 // ParseTime 解析 "22:00"。

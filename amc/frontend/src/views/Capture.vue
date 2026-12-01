@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -34,6 +34,8 @@ const exclKind = ref('process')
 const exclValue = ref('')
 
 let timer = null
+let polling = false
+let failures = 0
 
 const ocrLabel = computed(() => {
   if (!config.value) return '—'
@@ -43,6 +45,8 @@ const ocrLabel = computed(() => {
 })
 
 async function refresh() {
+  if (polling) return
+  polling = true
   try {
     status.value = await api.captureState()
     audio.value = (await api.audioState()) || audio.value
@@ -53,10 +57,37 @@ async function refresh() {
         opts.engine = 'windows'
       }
     }
-  } catch (_) {
-    // 轮询失败不打扰用户
+    failures = 0
+  } catch (err) {
+    failures += 1
+    if (failures === 3) notify('读取采集状态失败：' + formatError(err), 'error')
+  } finally {
+    polling = false
   }
 }
+
+function startPolling() {
+  if (timer || document.hidden) return
+  refresh()
+  timer = setInterval(refresh, 3000)
+}
+
+function stopPolling() {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+function onVisibility() {
+  if (document.hidden) stopPolling()
+  else if (tab.value === 'screen' || tab.value === 'audio') startPolling()
+}
+
+watch(tab, (value) => {
+  if (value === 'screen' || value === 'audio') startPolling()
+  else stopPolling()
+})
 
 async function loadExclusions() {
   try {
@@ -167,7 +198,8 @@ async function downloadModel() {
   }
 }
 
-async function addExclusion() {
+async function addExclusion(e) {
+  if (e?.isComposing || e?.keyCode === 229) return
   const value = exclValue.value.trim()
   if (!value) return
   try {
@@ -232,11 +264,14 @@ async function importDoc(deferIt, force) {
 }
 
 onMounted(() => {
-  refresh()
+  startPolling()
   loadExclusions()
-  timer = setInterval(refresh, 2000)
+  document.addEventListener('visibilitychange', onVisibility)
 })
-onBeforeUnmount(() => { if (timer) clearInterval(timer) })
+onBeforeUnmount(() => {
+  stopPolling()
+  document.removeEventListener('visibilitychange', onVisibility)
+})
 </script>
 
 <template>

@@ -12,6 +12,7 @@ const props = defineProps({
 const emit = defineEmits(['resolve'])
 const okBtn = ref(null)
 const cancelBtn = ref(null)
+const prevFocus = document.activeElement
 
 function ok() { emit('resolve', true) }
 function cancel() { emit('resolve', false) }
@@ -19,6 +20,12 @@ function onKey(e) {
   if (e.key === 'Escape') {
     e.preventDefault()
     cancel()
+    return
+  }
+  if (e.key === 'Tab') {
+    e.preventDefault()
+    const next = document.activeElement === okBtn.value ? cancelBtn.value : okBtn.value
+    next?.focus()
   }
 }
 
@@ -27,7 +34,10 @@ onMounted(async () => {
   await nextTick()
   ;(props.danger ? cancelBtn.value : okBtn.value)?.focus()
 })
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  if (prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus()
+})
 </script>
 
 <template>

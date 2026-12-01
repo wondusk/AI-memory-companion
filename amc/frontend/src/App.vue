@@ -206,7 +206,10 @@ async function openCenter() {
       v-bind="confirmState"
       @resolve="resolveConfirm"
     />
-    <div v-if="toast" class="toast" :class="toast.kind">{{ toast.message }}</div>
-    <div v-if="fatal" class="toast error" style="bottom:80px">{{ fatal }}</div>
+    <div v-if="toast" class="toast" :class="toast.kind" role="status" aria-live="polite">{{ toast.message }}</div>
+    <div v-if="fatal" class="toast error" style="bottom:80px" role="alert">
+      <span>{{ fatal }}</span>
+      <button class="toast-close" aria-label="关闭错误提示" @click="fatal = ''">×</button>
+    </div>
   </div>
 </template>

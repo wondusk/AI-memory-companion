@@ -16,8 +16,9 @@ const editing = ref(false)
 const aiInstruction = ref('')
 const form = reactive({ title: '', content: '', type: 'fact', importance: 0.5 })
 
-const now = new Date()
-const dateLabel = now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' })
+const now = ref(new Date())
+let clockTimer = null
+const dateLabel = computed(() => now.value.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }))
 const card = computed(() => cards.value[index.value] || null)
 const progress = computed(() => cards.value.length ? `${index.value + 1} / ${cards.value.length}` : '0 / 0')
 const progressPercent = computed(() => cards.value.length ? ((index.value + 1) / cards.value.length) * 100 : 0)
@@ -151,7 +152,7 @@ async function aiRewrite() {
 // 键盘操作：空格显示答案，1/2/3 反馈，Esc 跳过
 function onKey(e) {
   const tag = (e.target && e.target.tagName) || ''
-  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || editing.value) return
+  if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(tag) || editing.value) return
   if (!card.value) return
   if (e.key === ' ' || e.code === 'Space' || e.key === 'Enter') {
     if (!revealed.value) {
@@ -179,8 +180,14 @@ function onKey(e) {
 }
 
 onMounted(load)
-onMounted(() => window.addEventListener('keydown', onKey))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
+onMounted(() => {
+  window.addEventListener('keydown', onKey)
+  clockTimer = setInterval(() => { now.value = new Date() }, 60 * 1000)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  if (clockTimer) clearInterval(clockTimer)
+})
 </script>
 
 <template>

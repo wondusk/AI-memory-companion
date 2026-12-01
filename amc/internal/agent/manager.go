@@ -128,7 +128,7 @@ func loadActiveBriefs(db *sql.DB) ([]NodeBrief, error) {
 	briefCache.mu.Lock()
 	defer briefCache.mu.Unlock()
 	if briefCache.briefs != nil && time.Since(briefCache.at) < 2*time.Second {
-		return briefCache.briefs, nil
+		return append([]NodeBrief(nil), briefCache.briefs...), nil
 	}
 	rows, err := db.Query(
 		"SELECT id, type, title, summary, content, importance, updated_at " +
@@ -158,7 +158,7 @@ func loadActiveBriefs(db *sql.DB) ([]NodeBrief, error) {
 	}
 	briefCache.briefs = briefs
 	briefCache.at = time.Now()
-	return briefs, nil
+	return append([]NodeBrief(nil), briefs...), nil
 }
 
 // BuildNodeIndex 只返回 active、非 day 节点的简略信息。

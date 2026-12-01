@@ -28,6 +28,12 @@
   --warn-soft: #fbf0d9;
   --danger: #b04c45;
   --danger-soft: #f9e4e1;
+  --graph-fact: #c4633f;
+  --graph-event: #d19a43;
+  --graph-person: #4e8a6b;
+  --graph-concept: #5b7fa6;
+  --graph-todo: #b04c45;
+  --graph-other: #8e7b66;
   --radius-xl: 22px;
   --radius-lg: 18px;
   --radius: 14px;
@@ -365,6 +371,7 @@ select { cursor: pointer; }
 .mono { font-family: "Cascadia Mono", Consolas, monospace; font-size: 0.94em; }
 .grow { flex: 1; min-width: 0; }
 .row { display: flex; gap: 10px; align-items: center; }
+.spacer { flex: 1; }
 .row.wrap { flex-wrap: wrap; }
 .row.between { justify-content: space-between; }
 .col { display: flex; flex-direction: column; gap: 10px; }
@@ -449,6 +456,17 @@ select { cursor: pointer; }
 }
 .toast.error { border-color: var(--danger-line-strong); color: var(--danger-ink); background: var(--danger-bg); }
 .toast.ok { border-color: var(--ok-line-strong); color: var(--ok-ink); background: var(--ok-bg); }
+.toast-close {
+  margin-left: 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.toast-close:hover { opacity: 1; }
 
 .spin {
   width: 15px;
@@ -1404,6 +1422,12 @@ a:hover { text-decoration: underline; }
 
 /* 深色主题 */
 html[data-theme="dark"] {
+  --graph-fact: #e08356;
+  --graph-event: #e3b25f;
+  --graph-person: #7fbf9b;
+  --graph-concept: #8fb3d9;
+  --graph-todo: #e08a80;
+  --graph-other: #b3a08b;
   --bg: #171614;
   --bg-deep: #121110;
   --surface: #201e1b;

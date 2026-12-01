@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/windows/registry"
 
 	"amc/internal/asr"
 	modelassets "amc/internal/assets"
@@ -56,6 +57,13 @@ type App struct {
 	ctxReady chan struct{}
 
 	mu            sync.Mutex
+	llmMu         sync.RWMutex
+	settingsMu    sync.Mutex
+	embedOpMu     sync.Mutex
+	vecMu         sync.Mutex
+	vecCache      map[int64][]float32
+	vecAt         time.Time
+	quitOnce      sync.Once
 	reminderMu    sync.Mutex
 	reminderSeen  map[string]string
 	db            *sql.DB
@@ -212,6 +220,8 @@ func (a *App) GetSettings() Settings { return a.loadSettings() }
 
 // SaveSettings 保存设置并立即生效。
 func (a *App) SaveSettings(s Settings) (Settings, error) {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
 	if s.NightlyTime == "" {
 		s.NightlyTime = "22:00"
 	}
@@ -280,12 +290,34 @@ func (a *App) reminderLoop() {
 	}
 }
 
+// writeSettingsFile 先写临时文件再原子替换，避免崩溃或并发写留下半个 JSON。
 func (a *App) writeSettingsFile(s Settings) error {
-	if err := os.MkdirAll(filepath.Dir(a.settingsPath()), 0o755); err != nil {
+	dir := filepath.Dir(a.settingsPath())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	b, _ := json.MarshalIndent(s, "", "  ")
-	return os.WriteFile(a.settingsPath(), b, 0o644)
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".settings-*.json")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, a.settingsPath())
 }
 
 func (a *App) startScheduler() {
@@ -411,6 +443,8 @@ func (a *App) init() error {
 
 func (a *App) rebuildLLM() {
 	cfg, err := config.FromEnv()
+	a.llmMu.Lock()
+	defer a.llmMu.Unlock()
 	if err != nil {
 		a.client = nil
 		a.chat = nil
@@ -420,6 +454,20 @@ func (a *App) rebuildLLM() {
 	a.client = llm.New(cfg)
 	a.chat = memory.NewChatAgent(a.db, a.client)
 	a.chat.SetEmbeddings(a.queryVector, a.loadVectors)
+}
+
+// llmClient 返回当前云端客户端；可能在保存 key 时被替换。
+func (a *App) llmClient() *llm.Client {
+	a.llmMu.RLock()
+	defer a.llmMu.RUnlock()
+	return a.client
+}
+
+// chatAgent 返回当前记忆助手实例。
+func (a *App) chatAgent() *memory.ChatAgent {
+	a.llmMu.RLock()
+	defer a.llmMu.RUnlock()
+	return a.chat
 }
 
 // ===== 数据结构 =====
@@ -602,9 +650,10 @@ func (a *App) GetStats() (Stats, error) {
 	if err := a.ensureDB(); err != nil {
 		return Stats{}, err
 	}
-	stats := Stats{DBPath: config.DBPath(), HasLLM: a.client != nil, InitError: a.initErr}
-	if a.client != nil {
-		stats.Model = a.client.Config.Model
+	client := a.llmClient()
+	stats := Stats{DBPath: config.DBPath(), HasLLM: client != nil, InitError: a.initErr}
+	if client != nil {
+		stats.Model = client.Config.Model
 	}
 	count := func(query string, args ...any) int {
 		var n int
@@ -859,10 +908,11 @@ func (a *App) EditNodeWithLLM(id int64, instruction string) (memory.NodeEditResu
 	if err := a.ensureDB(); err != nil {
 		return memory.NodeEditResult{}, err
 	}
-	if a.client == nil {
+	client := a.llmClient()
+	if client == nil {
 		return memory.NodeEditResult{}, fmt.Errorf("未配置 API key，无法使用 AI 改写")
 	}
-	return memory.EditWithLLM(a.db, a.client, id, instruction, nil, today())
+	return memory.EditWithLLM(a.db, client, id, instruction, nil, today())
 }
 
 // DeleteNode 删除节点。
@@ -893,7 +943,7 @@ func (a *App) TodayQueue() ([]scheduler.Card, error) {
 	if err := a.ensureDB(); err != nil {
 		return nil, err
 	}
-	return scheduler.GetTodayQueue(a.db, a.client, today(), scheduler.DefaultDailyLimit, true)
+	return scheduler.GetTodayQueue(a.db, a.llmClient(), today(), scheduler.DefaultDailyLimit, true)
 }
 
 // SubmitFeedback 提交反馈。
@@ -935,11 +985,12 @@ func (a *App) IngestText(text, dateStr string, names []string) (IngestResponse, 
 	_ = newMap
 
 	resp := IngestResponse{Masked: masked}
-	if a.client == nil {
+	client := a.llmClient()
+	if client == nil {
 		resp.Warning = "未配置 API key：文本已入库，夜间任务可稍后整合"
 		return resp, nil
 	}
-	report, err := pipeline.ConsolidateDay(a.db, a.client, date.Format("2006-01-02"), 1)
+	report, err := pipeline.ConsolidateDay(a.db, client, date.Format("2006-01-02"), 1)
 	if err != nil {
 		resp.Warning = "整合失败：" + err.Error()
 		return resp, nil
@@ -1003,14 +1054,15 @@ func (a *App) ImportDocument(path, dateStr string, deferIt, force bool) (importd
 	if err := a.ensureDB(); err != nil {
 		return importdoc.Report{}, err
 	}
-	if a.client == nil {
+	client := a.llmClient()
+	if client == nil {
 		return importdoc.Report{}, fmt.Errorf("未配置 API key，无法导入并整合文档")
 	}
 	date, err := parseDate(dateStr)
 	if err != nil {
 		return importdoc.Report{}, err
 	}
-	return importdoc.Import(a.db, a.client, importdoc.Options{
+	return importdoc.Import(a.db, client, importdoc.Options{
 		Path: path, DateStr: date.Format("2006-01-02"), Defer: deferIt, Force: force,
 	})
 }
@@ -1035,7 +1087,7 @@ func (a *App) runNightlyMode(dateStr string, offline bool, mode string) (nightly
 	}
 	var client *llm.Client
 	if !offline {
-		client = a.client
+		client = a.llmClient()
 	}
 	return nightly.Run(a.db, client, date, scheduler.DefaultDailyLimit, mode)
 }
@@ -1047,19 +1099,27 @@ func (a *App) Chat(question string) (memory.ChatResult, error) {
 	if err := a.ensureDB(); err != nil {
 		return memory.ChatResult{}, err
 	}
-	if a.client == nil {
+	client := a.llmClient()
+	if client == nil {
 		return memory.ChatResult{}, fmt.Errorf("未配置 API key，记忆助手不可用")
 	}
-	if a.chat == nil {
-		a.chat = memory.NewChatAgent(a.db, a.client)
+	agent := a.chatAgent()
+	if agent == nil {
+		a.llmMu.Lock()
+		if a.chat == nil {
+			a.chat = memory.NewChatAgent(a.db, client)
+			a.chat.SetEmbeddings(a.queryVector, a.loadVectors)
+		}
+		agent = a.chat
+		a.llmMu.Unlock()
 	}
-	return a.chat.Ask(question)
+	return agent.Ask(question)
 }
 
 // ResetChat 清空对话历史。
 func (a *App) ResetChat() {
-	if a.chat != nil {
-		a.chat.History = []memory.Message{}
+	if agent := a.chatAgent(); agent != nil {
+		agent.Reset()
 	}
 }
 
@@ -1348,12 +1408,20 @@ func (a *App) IsInstalled() bool {
 	if err != nil {
 		return false
 	}
+	dir := filepath.Clean(filepath.Dir(exe))
+	if k, err := registry.OpenKey(registry.CURRENT_USER, `Software\AIMemoryCompanion`, registry.QUERY_VALUE); err == nil {
+		installDir, _, err := k.GetStringValue("InstallDir")
+		_ = k.Close()
+		if err == nil && installDir != "" {
+			return strings.EqualFold(dir, filepath.Clean(installDir))
+		}
+	}
 	local := os.Getenv("LOCALAPPDATA")
 	if local == "" {
 		return false
 	}
 	want := filepath.Join(local, "Programs", "AIMemoryCompanion")
-	return strings.EqualFold(filepath.Clean(filepath.Dir(exe)), filepath.Clean(want))
+	return strings.EqualFold(dir, filepath.Clean(want))
 }
 
 // CheckUpdate 立即检查 GitHub Release；已是最新时返回 nil。
@@ -1432,7 +1500,7 @@ func (a *App) startUpdateCheck() {
 		if release == nil {
 			return
 		}
-		body := "可在「概览 → 设置与数据 → 关于与更新」下载安装。"
+		body := "可在「设置 → 关于与更新」下载安装。"
 		if !a.IsInstalled() {
 			body = "便携版请到 Releases 下载新版本。"
 		}
@@ -1441,6 +1509,8 @@ func (a *App) startUpdateCheck() {
 }
 
 func (a *App) markUpdateChecked(day string) {
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
 	s := a.loadSettings()
 	s.LastUpdateCheck = day
 	if err := a.writeSettingsFile(s); err != nil {
@@ -1507,16 +1577,11 @@ func (a *App) saveWindowPos() {
 	if x <= -20000 || y <= -20000 {
 		return
 	}
+	a.settingsMu.Lock()
+	defer a.settingsMu.Unlock()
 	s := a.loadSettings()
 	s.PetX, s.PetY = x, y
-	b, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(a.settingsPath()), 0o755); err != nil {
-		return
-	}
-	_ = os.WriteFile(a.settingsPath(), b, 0o644)
+	_ = a.writeSettingsFile(s)
 }
 
 // Minimise 最小化窗口。
@@ -1528,24 +1593,33 @@ func (a *App) Minimise() {
 
 // Quit 退出应用。
 func (a *App) Quit() {
-	if a.hotkey != nil {
-		a.hotkey.Stop()
-		a.hotkey = nil
-	}
-	if a.nightlyRunner != nil {
-		a.nightlyRunner.Stop()
-	}
-	if a.recorder != nil {
-		a.recorder.Stop()
-		a.recorder = nil
-	}
-	if a.embedder != nil {
-		a.embedder.Stop()
-	}
-	tray.Quit()
-	if a.ctx != nil {
-		runtime.Quit(a.ctx)
-	}
+	a.quitOnce.Do(func() {
+		a.StopCapture()
+		if a.hotkey != nil {
+			a.hotkey.Stop()
+			a.hotkey = nil
+		}
+		if a.nightlyRunner != nil {
+			a.nightlyRunner.Stop()
+		}
+		if a.recorder != nil {
+			a.recorder.Stop()
+			a.recorder = nil
+		}
+		if a.embedder != nil {
+			a.embedder.Stop()
+		}
+		a.mu.Lock()
+		db := a.db
+		a.mu.Unlock()
+		if db != nil {
+			_ = db.Close()
+		}
+		tray.Quit()
+		if a.ctx != nil {
+			runtime.Quit(a.ctx)
+		}
+	})
 }
 
 // ListDocuments 列出文档。
@@ -1632,10 +1706,11 @@ func (a *App) BackfillSummaries(limit int, force bool) (pipeline.BackfillResult,
 	if err := a.ensureDB(); err != nil {
 		return pipeline.BackfillResult{}, err
 	}
-	if a.client == nil {
+	client := a.llmClient()
+	if client == nil {
 		return pipeline.BackfillResult{}, fmt.Errorf("未配置 API key")
 	}
-	return pipeline.BackfillSummaries(a.db, a.client, limit, force, 6)
+	return pipeline.BackfillSummaries(a.db, client, limit, force, 6)
 }
 
 // ReviewLevels 返回重要度选项。
@@ -1721,18 +1796,19 @@ func (a *App) DeployOCREngine(engine, url, dir string) (ocr.DeployReport, error)
 
 // TestLLM 用当前配置做一次最小调用，验证 key / 模型 / 网关是否可用。
 func (a *App) TestLLM() (map[string]any, error) {
-	if a.client == nil {
+	client := a.llmClient()
+	if client == nil {
 		return nil, fmt.Errorf("尚未配置 API Key")
 	}
 	start := time.Now()
-	if _, err := a.client.Complete("你是连通性测试助手，只回复 OK。", "ping", 8, nil); err != nil {
+	if _, err := client.Complete("你是连通性测试助手，只回复 OK。", "ping", 8, nil); err != nil {
 		return nil, err
 	}
 	return map[string]any{
 		"ok":         true,
 		"elapsed_ms": time.Since(start).Milliseconds(),
-		"model":      a.client.Config.Model,
-		"base_url":   a.client.Config.BaseURL,
+		"model":      client.Config.Model,
+		"base_url":   client.Config.BaseURL,
 	}, nil
 }
 
@@ -1741,13 +1817,23 @@ func (a *App) FlagCard(nodeID int64, reason string) (bool, error) {
 	if err := a.ensureDB(); err != nil {
 		return false, err
 	}
-	if _, err := a.db.Exec("DELETE FROM daily_card WHERE node_id=?", nodeID); err != nil {
+	tx, err := a.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("DELETE FROM daily_card WHERE node_id=?", nodeID); err != nil {
 		return false, err
 	}
 	if reason == "too_easy" {
 		// 太简单：下次用更高一档的题型（step 决定 clue/cloze/scenario/relation）
-		_, _ = a.db.Exec("UPDATE node SET step = MIN(step + 1, 6), updated_at=? WHERE id=?",
-			time.Now().Format("2006-01-02T15:04:05"), nodeID)
+		if _, err := tx.Exec("UPDATE node SET step = MIN(step + 1, 6), updated_at=? WHERE id=?",
+			time.Now().Format("2006-01-02T15:04:05"), nodeID); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
 	}
 	logging.Info("卡片反馈：node=%d reason=%s", nodeID, reason)
 	return true, nil
@@ -1776,11 +1862,25 @@ func (a *App) loadVectors() map[int64][]float32 {
 	if !a.semanticReady() || a.db == nil {
 		return nil
 	}
+	a.vecMu.Lock()
+	defer a.vecMu.Unlock()
+	if a.vecCache != nil && time.Since(a.vecAt) < 5*time.Second {
+		return a.vecCache
+	}
 	vectors, err := embed.LoadVectors(a.db, embed.ModelName)
 	if err != nil {
 		return nil
 	}
+	a.vecCache = vectors
+	a.vecAt = time.Now()
 	return vectors
+}
+
+func (a *App) invalidateVectorCache() {
+	a.vecMu.Lock()
+	a.vecCache = nil
+	a.vecAt = time.Time{}
+	a.vecMu.Unlock()
 }
 
 func (a *App) startEmbedBackfill() {
@@ -1832,10 +1932,18 @@ func (a *App) BackfillEmbeddings(limit int) int {
 	for i, n := range pending {
 		saved[n.ID] = vecs[i]
 	}
+	a.embedOpMu.Lock()
+	if !a.semanticReady() {
+		a.embedOpMu.Unlock()
+		return 0
+	}
 	if err := embed.SaveVectors(a.db, embed.ModelName, saved); err != nil {
+		a.embedOpMu.Unlock()
 		logging.Warn("保存语义向量失败：%v", err)
 		return 0
 	}
+	a.embedOpMu.Unlock()
+	a.invalidateVectorCache()
 	return len(saved)
 }
 
@@ -1940,6 +2048,8 @@ func readyState(ready bool) string {
 func (a *App) UninstallModel(kind string) ([]ModelAsset, error) {
 	switch {
 	case kind == "semantic":
+		a.embedOpMu.Lock()
+		defer a.embedOpMu.Unlock()
 		a.embedder.Stop()
 		if err := embed.Uninstall(); err != nil {
 			return a.ModelCenter(), err
@@ -1952,6 +2062,7 @@ func (a *App) UninstallModel(kind string) ([]ModelAsset, error) {
 				return a.ModelCenter(), fmt.Errorf("清空向量失败: %w", err)
 			}
 		}
+		a.invalidateVectorCache()
 		logging.Info("已卸载本地语义模型与运行时")
 	case kind == "speech":
 		a.StopAudio()
@@ -1967,6 +2078,8 @@ func (a *App) UninstallModel(kind string) ([]ModelAsset, error) {
 		a.mu.Unlock()
 		logging.Info("已释放语音模型缓存，下次启动自动解压")
 	case strings.HasPrefix(kind, "ocr:"):
+		// 正在采集时先停掉 OCR 子进程，否则 Windows 会因文件占用删不干净。
+		a.StopCapture()
 		if err := ocr.UninstallEngine(strings.TrimPrefix(kind, "ocr:")); err != nil {
 			return a.ModelCenter(), err
 		}
@@ -2144,9 +2257,7 @@ func (a *App) GenerateDocument(req docgen.Request) (docgen.Result, error) {
 	if err := a.ensureDB(); err != nil {
 		return docgen.Result{}, err
 	}
-	a.mu.Lock()
-	client := a.client
-	a.mu.Unlock()
+	client := a.llmClient()
 	if client == nil {
 		return docgen.Result{}, fmt.Errorf("未配置 API key，无法生成文档")
 	}
@@ -2217,9 +2328,7 @@ func (a *App) ExportHandwriting(opt handwriting.Options) (string, error) {
 
 // GetUsage 返回本次运行累计的 LLM token 用量。
 func (a *App) GetUsage() llm.UsageStats {
-	a.mu.Lock()
-	client := a.client
-	a.mu.Unlock()
+	client := a.llmClient()
 	if client == nil {
 		return llm.UsageStats{}
 	}

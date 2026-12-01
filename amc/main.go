@@ -11,6 +11,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	syswin "golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 
 	"amc/internal/cli"
 	"amc/internal/version"
@@ -46,7 +47,7 @@ func main() {
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
-		BackgroundColour: &options.RGBA{R: 246, G: 241, B: 232, A: 255},
+		BackgroundColour: initialBackgroundColour(app),
 		OnStartup:        app.startup,
 		Bind: []interface{}{
 			app,
@@ -60,6 +61,32 @@ func main() {
 	if err != nil {
 		println("Error:", err.Error())
 	}
+}
+
+// initialBackgroundColour 让窗口在 WebView 绘制前就使用当前主题底色，避免深色模式闪白。
+func initialBackgroundColour(a *App) *options.RGBA {
+	theme := a.loadSettings().Theme
+	if theme == "system" {
+		theme = systemTheme()
+	}
+	if theme == "dark" {
+		return &options.RGBA{R: 23, G: 22, B: 20, A: 255}
+	}
+	return &options.RGBA{R: 246, G: 241, B: 232, A: 255}
+}
+
+func systemTheme() string {
+	k, err := registry.OpenKey(registry.CURRENT_USER,
+		`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`, registry.QUERY_VALUE)
+	if err != nil {
+		return "light"
+	}
+	defer k.Close()
+	v, _, err := k.GetIntegerValue("AppsUseLightTheme")
+	if err == nil && v == 0 {
+		return "dark"
+	}
+	return "light"
 }
 
 // hasBackgroundFlag 判断是否由开机自启拉起，需要静默启动到托盘。

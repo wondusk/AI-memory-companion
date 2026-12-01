@@ -22,7 +22,10 @@ const W = 960
 const H = 600
 
 const typeLabel = { fact: '事实', event: '事件', person: '人物', concept: '概念', todo: '待办' }
-const typeColor = { fact: '#c4633f', event: '#d19a43', person: '#4e8a6b', concept: '#5b7fa6', todo: '#b04c45' }
+const typeColor = {
+  fact: 'var(--graph-fact)', event: 'var(--graph-event)', person: 'var(--graph-person)',
+  concept: 'var(--graph-concept)', todo: 'var(--graph-todo)',
+}
 const typeFilters = [
   { key: 'all', label: '全部' },
   { key: 'fact', label: '事实' },
@@ -139,10 +142,9 @@ function buildLayout() {
 
 const hasSimilar = computed(() => (raw.value.edges || []).some(e => e.relation === 'similar'))
 
-const visibleNodes = computed(() => {
-  const q = ''
-  return nodes.value.filter(n => typeFilter.value === 'all' || n.type === typeFilter.value)
-})
+const visibleNodes = computed(() =>
+  nodes.value.filter(n => typeFilter.value === 'all' || n.type === typeFilter.value),
+)
 
 const visibleEdges = computed(() => {
   const ids = new Set(visibleNodes.value.map(n => n.id))
@@ -185,7 +187,8 @@ function resetView() {
   panY.value = 0
 }
 
-function focusMatch() {
+function focusMatch(e) {
+  if (e?.isComposing || e?.keyCode === 229) return
   const q = search.value.trim().toLowerCase()
   if (!q) return
   const hit = nodes.value.find(n => n.title.toLowerCase().includes(q))
@@ -239,6 +242,10 @@ function label(n) {
   return ''
 }
 
+function selectNode(n) {
+  selected.value = n.id
+}
+
 function openNode(n) {
   selected.value = n.id
   if (focusNode) focusNode.value = n.id
@@ -249,8 +256,8 @@ onMounted(load)
 </script>
 
 <template>
-  <section class="view">
-    <PageHeader title="关系图" subtitle="节点越重要越大，连线是记忆之间的关联；点节点可直接打开" eyebrow="Graph" />
+  <div class="page">
+    <PageHeader title="关系图" subtitle="节点越重要越大，连线是记忆之间的关联；单击选中，双击在记忆库打开" eyebrow="Graph" />
 
     <div class="panel">
       <div class="panel-head">
@@ -313,11 +320,12 @@ onMounted(load)
             :key="n.id"
             class="graph-node"
             :class="[{ active: selected === n.id }, nodeState(n)]"
-            @click="openNode(n)"
+            @click="selectNode(n)"
+            @dblclick="openNode(n)"
             @mouseenter="hovered = n.id"
             @mouseleave="hovered = null"
           >
-            <circle :cx="n.x" :cy="n.y" :r="radius(n)" :fill="typeColor[n.type] || '#8e7b66'" :fill-opacity="selected === n.id ? 1 : 0.78" />
+            <circle :cx="n.x" :cy="n.y" :r="radius(n)" :fill="typeColor[n.type] || 'var(--graph-other)'" :fill-opacity="selected === n.id ? 1 : 0.78" />
             <text v-if="label(n)" :x="n.x" :y="n.y - radius(n) - 6" text-anchor="middle">{{ label(n) }}</text>
             <title>{{ typeLabel[n.type] || n.type }} · {{ n.title }} · 重要度 {{ Number(n.importance).toFixed(2) }}</title>
           </g>
@@ -336,7 +344,7 @@ onMounted(load)
         <button class="btn sm" @click="openNode(selectedNode)">在记忆库打开</button>
       </div>
     </div>
-  </section>
+  </div>
 </template>
 
 <style scoped>

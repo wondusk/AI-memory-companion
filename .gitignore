@@ -24,6 +24,7 @@ vendor/
 .vscode/
 .idea/
 .claude/
+.qoder-credits/
 
 # 构建产物
 /dist/

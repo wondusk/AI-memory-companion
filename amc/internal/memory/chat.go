@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"amc/internal/agent"
@@ -99,17 +100,18 @@ type Proposal struct {
 type ChatAgent struct {
 	DB            *sql.DB
 	Client        *llm.Client
-	History       []Message
 	Mode          string
 	FallbackError string
 
+	mu          sync.Mutex
+	history     []Message
 	queryVector func(string) []float32
 	vectors     func() map[int64][]float32
 }
 
 // NewChatAgent 创建助手。
 func NewChatAgent(db *sql.DB, client *llm.Client) *ChatAgent {
-	return &ChatAgent{DB: db, Client: client, History: []Message{}, Mode: "thinking"}
+	return &ChatAgent{DB: db, Client: client, history: []Message{}, Mode: "thinking"}
 }
 
 // SetEmbeddings 注入语义向量回调；未设置时只用 BM25。
@@ -430,11 +432,24 @@ var bracketIDRe = regexp.MustCompile(`\[(\d{1,8})\]`)
 
 // Ask 回答一个问题。
 func (a *ChatAgent) Ask(message string) (ChatResult, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ask(message)
+}
+
+// Reset 清空对话历史。
+func (a *ChatAgent) Reset() {
+	a.mu.Lock()
+	a.history = nil
+	a.mu.Unlock()
+}
+
+func (a *ChatAgent) ask(message string) (ChatResult, error) {
 	message = strings.TrimSpace(message)
 	if message == "" {
 		return ChatResult{}, fmt.Errorf("问题不能为空")
 	}
-	a.History = append(a.History, Message{Role: "user", Content: message})
+	a.history = append(a.history, Message{Role: "user", Content: message})
 
 	index, err := agent.BuildNodeIndex(a.DB, nil, chatIndexLimit, message)
 	if err != nil {
@@ -509,19 +524,19 @@ func (a *ChatAgent) Ask(message string) (ChatResult, error) {
 	if err != nil {
 		return ChatResult{}, err
 	}
-	a.History = append(a.History, Message{Role: "assistant", Content: answer})
-	if len(a.History) > 20 {
-		a.History = a.History[len(a.History)-20:]
+	a.history = append(a.history, Message{Role: "assistant", Content: answer})
+	if len(a.history) > 20 {
+		a.history = a.history[len(a.history)-20:]
 	}
 	return ChatResult{
 		Answer: answer, Citations: citations, Proposals: proposals, Rounds: rounds,
-		Mode: a.Mode, ToolCalls: toolCalls, History: a.History,
+		Mode: a.Mode, ToolCalls: toolCalls, History: append([]Message(nil), a.history...),
 		FallbackError: a.FallbackError,
 	}, nil
 }
 
 func (a *ChatAgent) payload(message string, index []agent.NodeBrief, toolResults []map[string]any, round int, forceAnswer bool) map[string]any {
-	history := a.History
+	history := a.history
 	if len(history) > 0 {
 		history = history[:len(history)-1]
 	}

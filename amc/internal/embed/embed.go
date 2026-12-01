@@ -45,6 +45,7 @@ type Manager struct {
 	http *http.Client
 
 	mu      sync.Mutex
+	startMu sync.Mutex
 	cmd     *exec.Cmd
 	port    int
 	baseURL string
@@ -154,6 +155,15 @@ func (m *Manager) ensureServer(ctx context.Context) (string, error) {
 	}
 	m.mu.Lock()
 	cmd, base := m.cmd, m.baseURL
+	m.mu.Unlock()
+	if cmd != nil && m.healthy(ctx, base) {
+		return base, nil
+	}
+	// 串行化启动，避免搜索与向量回填同时拉起两个 llama-server。
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	m.mu.Lock()
+	cmd, base = m.cmd, m.baseURL
 	m.mu.Unlock()
 	if cmd != nil && m.healthy(ctx, base) {
 		return base, nil

@@ -1,5 +1,5 @@
 <script setup>
-import { inject, nextTick, onMounted, ref } from 'vue'
+import { inject, nextTick, onMounted, ref, watch } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -13,9 +13,23 @@ function openCitation(id) {
   if (navigate) navigate('memory')
 }
 
-const messages = ref([])
+const CHAT_KEY = 'amc-chat-messages'
+function loadMessages() {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(CHAT_KEY) || '[]')
+    return Array.isArray(v) ? v : []
+  } catch (_) {
+    return []
+  }
+}
+
+const messages = ref(loadMessages())
+watch(messages, (v) => {
+  try { sessionStorage.setItem(CHAT_KEY, JSON.stringify(v)) } catch (_) {}
+}, { deep: true })
 const input = ref('')
 const busy = ref(false)
+const applying = ref(false)
 const listEl = ref(null)
 
 const suggestions = [
@@ -60,6 +74,7 @@ async function ask(question) {
 }
 
 function onKeydown(e) {
+  if (e.isComposing || e.keyCode === 229) return
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     send()
@@ -68,13 +83,16 @@ function onKeydown(e) {
 
 async function applyProposal(message, index) {
   const proposal = message.proposals[index]
-  if (!proposal) return
+  if (!proposal || applying.value) return
+  applying.value = true
   try {
     await api.applyProposal(proposal)
     notify(proposal.action === 'delete' ? '已删除该记忆' : '已应用修改', 'ok')
     message.proposals.splice(index, 1)
   } catch (err) {
     notify(formatError(err), 'error')
+  } finally {
+    applying.value = false
   }
 }
 
@@ -140,7 +158,7 @@ onMounted(scrollBottom)
               <div v-if="p.title" class="small" style="margin-top:6px">标题：{{ p.title }}</div>
               <div v-if="p.content" class="small muted" style="margin-top:4px">{{ p.content }}</div>
               <div class="row" style="margin-top:8px">
-                <button class="btn primary sm" @click="applyProposal(m, j)">应用</button>
+                <button class="btn primary sm" :disabled="applying" @click="applyProposal(m, j)">应用</button>
                 <button class="btn ghost sm" @click="dismissProposal(m, j)">忽略</button>
               </div>
             </div>

@@ -30,6 +30,7 @@ const config = ref(null)
 const settings = reactive({
   nightly_enabled: true, nightly_time: '22:00', todo_notify: true,
   update_check: true, semantic_search: true,
+  reminder_enabled: true, reminder_morning: '09:00', reminder_evening: '20:00',
 })
 const keyForm = reactive({ key: '', model: '', base_url: '' })
 const keyTouched = reactive({ model: false, base_url: false })
@@ -623,7 +624,7 @@ onBeforeUnmount(() => {
               <div class="small" style="font-weight:700">待办提醒</div>
               <div class="small muted">待办到期或明天到期时发送系统通知，同一项每天只提醒一次。</div>
             </div>
-            <input type="checkbox" style="width:auto" v-model="settings.todo_notify" @change="savePrefs()" />
+            <input type="checkbox" style="width:auto" aria-label="待办提醒" v-model="settings.todo_notify" @change="savePrefs()" />
           </div>
           <div class="divider"></div>
           <div class="row between wrap">
@@ -631,7 +632,7 @@ onBeforeUnmount(() => {
               <div class="small" style="font-weight:700">开机自启</div>
               <div class="small muted">登录 Windows 后静默启动到托盘（写 HKCU，不需要管理员）。</div>
             </div>
-            <input type="checkbox" style="width:auto" :checked="autostart" @change="toggleAutostart($event.target.checked)" />
+            <input type="checkbox" style="width:auto" aria-label="开机自启" :checked="autostart" @change="toggleAutostart($event.target.checked)" />
           </div>
           <div class="divider"></div>
           <div class="row between wrap">
@@ -639,7 +640,7 @@ onBeforeUnmount(() => {
               <div class="small" style="font-weight:700">自动检查更新</div>
               <div class="small muted">每天检查一次 GitHub Release；安装版可一键下载安装。</div>
             </div>
-            <input type="checkbox" style="width:auto" v-model="settings.update_check" @change="savePrefs()" />
+            <input type="checkbox" style="width:auto" aria-label="自动检查更新" v-model="settings.update_check" @change="savePrefs()" />
           </div>
           <div class="divider"></div>
           <div class="row between wrap">

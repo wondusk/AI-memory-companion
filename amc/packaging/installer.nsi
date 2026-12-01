@@ -59,18 +59,26 @@ Function CheckRunningInstance
     MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON1 \
       "${APP_NAME} 正在运行，安装前需要先关闭它。$\n未保存的输入会丢失。$\n$\n是否立即关闭并继续安装？" \
       IDYES doKill
+    SetErrorLevel 1
     Abort
   ${EndIf}
   doKill:
-  nsExec::ExecToStack 'cmd /c taskkill /F /IM ${APP_EXE} >nul 2>&1'
-  Sleep 1200
+  nsExec::ExecToStack 'cmd /c taskkill /F /T /IM ${APP_EXE} >nul 2>&1'
+  StrCpy $2 0
+  waitLoop:
+  Sleep 400
   nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ${APP_EXE}" /NH | findstr /I "${APP_EXE}" >nul'
   Pop $0
   Pop $1
   ${If} $0 == "0"
+    IntOp $2 $2 + 1
+    ${If} $2 < 5
+      Goto waitLoop
+    ${EndIf}
     ${IfNot} ${Silent}
       MessageBox MB_ICONSTOP|MB_OK "无法关闭正在运行的 ${APP_NAME}。请手动退出后重新运行安装程序。"
     ${EndIf}
+    SetErrorLevel 1
     Abort
   ${EndIf}
   checkDone:
@@ -89,7 +97,14 @@ Section "安装" SecInstall
   File "..\build\bin\${APP_EXE}"
   File "..\README.md"
   File /nonfatal "..\.env.example"
+  File /nonfatal "..\..\LICENSE"
+  File /nonfatal "..\..\THIRD_PARTY_NOTICES.md"
   WriteUninstaller "$INSTDIR\uninstall.exe"
+
+  ; 安装标记：卸载时据此确认 data/models 属于本程序，避免误删用户自选目录里的同名文件夹
+  FileOpen $0 "$INSTDIR\.amc-install" w
+  FileWrite $0 "${APP_VERSION}"
+  FileClose $0
 
   ; 数据与模型目录只创建不覆盖，重装不影响已有记忆
   CreateDirectory "$INSTDIR\data"
@@ -116,29 +131,62 @@ Section "安装" SecInstall
 SectionEnd
 
 Section "Uninstall"
-  ExecWait 'taskkill /F /IM ${APP_EXE}'
+  ExecWait 'taskkill /F /T /IM ${APP_EXE}'
+  Sleep 600
+
+  ; 防止用户把安装目录选到共用目录后，误删他人的同名 data/models。
+  ${IfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP "未在 $INSTDIR 找到本程序的卸载器，已停止卸载以避免误删。"
+    ${EndIf}
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
 
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\README.md"
   Delete "$INSTDIR\.env.example"
+  Delete "$INSTDIR\LICENSE"
+  Delete "$INSTDIR\THIRD_PARTY_NOTICES.md"
   Delete "$INSTDIR\uninstall.exe"
 
+  ; 开机自启项指向即将删除的 exe，必须清掉
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
+
   ; 默认保留配置与数据；仅在 /PURGEDATA 或用户明确选择时删除
+  StrCpy $R3 "keep"
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/PURGEDATA" $R1
-  ${If} ${Errors}
+  ${IfNot} ${Errors}
+    StrCpy $R3 "purge"
+  ${Else}
     IfSilent keepData
     MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
       "是否删除本地数据与 API Key 配置？$\n$\n选择“否”（默认）会保留：$\n  $INSTDIR\data$\n  $INSTDIR\models$\n  $INSTDIR\.env" \
       IDNO keepData
+    StrCpy $R3 "purge"
   ${EndIf}
-  RMDir /r "$INSTDIR\data"
-  RMDir /r "$INSTDIR\models"
-  Delete "$INSTDIR\.env"
-  Delete "$INSTDIR\.env.preinstall"
+
+  ${If} $R3 == "purge"
+    ${If} ${FileExists} "$INSTDIR\.amc-install"
+    ${OrIf} ${FileExists} "$INSTDIR\data\memory.db"
+      RMDir /r "$INSTDIR\data"
+      RMDir /r "$INSTDIR\models"
+      Delete "$INSTDIR\.env"
+      Delete "$INSTDIR\.env.preinstall"
+      RMDir /r "$LOCALAPPDATA\AI-Memory-Companion"
+      RMDir /r "$APPDATA\AI-Memory-Companion"
+      DeleteRegKey HKCU "Software\${APP_ID}"
+    ${EndIf}
+  ${EndIf}
 
   keepData:
+  ; 部署的 OCR 引擎只属于本程序，始终随安装目录删除
+  RMDir /r "$INSTDIR\third_party"
+  Delete "$INSTDIR\.amc-install"
+  Delete "$INSTDIR\.env.preinstall"
+
   Delete "$DESKTOP\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"
   Delete "$SMPROGRAMS\${APP_NAME}\卸载 ${APP_NAME}.lnk"

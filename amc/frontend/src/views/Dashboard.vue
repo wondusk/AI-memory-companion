@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 
@@ -20,16 +20,17 @@ const date = ref(new Date().toISOString().slice(0, 10))
 const names = ref('')
 const setupDismissed = ref(localStorage.getItem('amc.setup.dismissed') === '1')
 
-const now = new Date()
+const now = ref(new Date())
+let clockTimer = null
 const greeting = computed(() => {
-  const h = now.getHours()
+  const h = now.value.getHours()
   if (h < 5) return '夜深了'
   if (h < 11) return '早上好'
   if (h < 14) return '中午好'
   if (h < 18) return '下午好'
   return '晚上好'
 })
-const dateLabel = computed(() => now.toLocaleDateString('zh-CN', {
+const dateLabel = computed(() => now.value.toLocaleDateString('zh-CN', {
   month: 'long', day: 'numeric', weekday: 'long',
 }))
 const hasLLM = computed(() => !!(config.value?.has_key || stats.value?.has_llm))
@@ -102,7 +103,11 @@ function dismissSetup() {
   localStorage.setItem('amc.setup.dismissed', '1')
 }
 
-onMounted(refresh)
+onMounted(() => {
+  refresh()
+  clockTimer = setInterval(() => { now.value = new Date() }, 60 * 1000)
+})
+onBeforeUnmount(() => { if (clockTimer) clearInterval(clockTimer) })
 </script>
 
 <template>

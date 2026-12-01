@@ -1,6 +1,9 @@
 package llm
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
 
 func TestParseJSONPlain(t *testing.T) {
 	v, err := ParseJSON(`{"a":1}`)
@@ -32,5 +35,14 @@ func TestParseJSONNested(t *testing.T) {
 	m := v.(map[string]any)
 	if m["summary"] != "a" {
 		t.Fatalf("嵌套解析错误: %#v", m)
+	}
+}
+func TestReadResponseRejectsOversize(t *testing.T) {
+	big := make([]byte, maxResponseBytes+1)
+	if _, err := readResponse(bytes.NewReader(big)); err == nil {
+		t.Fatal("超大响应应当报错")
+	}
+	if _, err := readResponse(bytes.NewReader([]byte("{}"))); err != nil {
+		t.Fatalf("正常响应不应报错: %v", err)
 	}
 }

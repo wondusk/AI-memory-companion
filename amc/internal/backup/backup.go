@@ -38,36 +38,64 @@ func Create(db *sql.DB, root, dbPath string) (string, error) {
 		return "", err
 	}
 	zw := zip.NewWriter(f)
-	add := func(src, inner string) {
+	cleanup := func() {
+		_ = zw.Close()
+		_ = f.Close()
+		_ = os.Remove(path)
+	}
+	add := func(src, inner string, required bool) error {
 		if src == "" {
-			return
+			return nil
 		}
 		if _, err := os.Stat(src); err != nil {
-			return
+			if required {
+				return fmt.Errorf("备份源不存在：%s", src)
+			}
+			return nil
 		}
 		w, err := zw.Create(inner)
 		if err != nil {
-			return
+			return err
 		}
 		in, err := os.Open(src)
 		if err != nil {
-			return
+			if required {
+				return err
+			}
+			return nil
 		}
-		defer in.Close()
-		_, _ = io.Copy(w, in)
+		_, copyErr := io.Copy(w, in)
+		closeErr := in.Close()
+		if copyErr != nil {
+			return fmt.Errorf("写入 %s 失败：%w", inner, copyErr)
+		}
+		return closeErr
 	}
 
-	add(dbPath, "memory.db")
-	add(filepath.Join(root, ".env"), ".env")
-	add(filepath.Join(root, "data", "settings.json"), "settings.json")
-	add(filepath.Join(root, "data", "screen_exclusions.json"), "screen_exclusions.json")
-	add(filepath.Join(root, "README.md"), "README.md")
+	if err := add(dbPath, "memory.db", true); err != nil {
+		cleanup()
+		return "", err
+	}
+	optional := []struct{ src, inner string }{
+		{filepath.Join(root, ".env"), ".env"},
+		{filepath.Join(root, "data", "settings.json"), "settings.json"},
+		{filepath.Join(root, "data", "screen_exclusions.json"), "screen_exclusions.json"},
+		{filepath.Join(root, "README.md"), "README.md"},
+	}
+	for _, item := range optional {
+		if err := add(item.src, item.inner, false); err != nil {
+			cleanup()
+			return "", err
+		}
+	}
 
 	if err := zw.Close(); err != nil {
 		_ = f.Close()
+		_ = os.Remove(path)
 		return "", err
 	}
 	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
 		return "", err
 	}
 	return path, nil

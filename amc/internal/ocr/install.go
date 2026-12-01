@@ -103,18 +103,22 @@ func copyTree(from, to string) (int, int64, error) {
 		if err != nil {
 			return err
 		}
-		defer src.Close()
 		dst, err := os.Create(target)
 		if err != nil {
+			_ = src.Close()
 			return err
 		}
 		n, copyErr := io.Copy(dst, src)
 		closeErr := dst.Close()
+		srcErr := src.Close()
 		if copyErr != nil {
 			return copyErr
 		}
 		if closeErr != nil {
 			return closeErr
+		}
+		if srcErr != nil {
+			return srcErr
 		}
 		files++
 		bytes += n

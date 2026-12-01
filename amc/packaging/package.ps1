@@ -20,6 +20,10 @@ $readme = Join-Path $root "README.md"
 $envExample = Join-Path $root ".env.example"
 $files = @($exe, $readme)
 if (Test-Path $envExample) { $files += $envExample }
+foreach ($name in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
+    $extra = Join-Path (Split-Path $root -Parent) $name
+    if (Test-Path $extra) { $files += $extra }
+}
 
 $target = Join-Path $dist "AI-Memory-Companion-$version-portable.zip"
 if (Test-Path $target) { Remove-Item $target -Force }

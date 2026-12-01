@@ -48,7 +48,11 @@ $env:CGO_CFLAGS = ""
 $env:CGO_LDFLAGS = "-static"
 
 Write-Host "==> Building Wails GUI (static, -tags vosk,embedded)"
-$wailsArgs = @("build", "-clean", "-tags", "vosk,embedded", "-ldflags", "-s -w -H windowsgui -extldflags=-Wl,--subsystem,windows")
+$wails = Get-Content (Join-Path $root "wails.json") -Raw | ConvertFrom-Json
+$version = $wails.info.productVersion
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "invalid info.productVersion in wails.json: '$version'" }
+$ldflags = "-s -w -H windowsgui -extldflags=-Wl,--subsystem,windows -X amc/internal/version.Version=$version"
+$wailsArgs = @("build", "-clean", "-tags", "vosk,embedded", "-ldflags", $ldflags)
 if ($env:AMC_SKIP_FRONTEND -eq "1") { $wailsArgs += "-s" }  # CI 使用已提交的 frontend/dist
 wails @wailsArgs
 if ($LASTEXITCODE -ne 0) { throw "wails build failed" }

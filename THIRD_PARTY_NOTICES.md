@@ -7,6 +7,8 @@
 |---|---|---|---|
 | Vosk（`libvosk.dll` 及依赖 DLL） | 离线语音识别运行时 | Apache-2.0 | https://github.com/alphacep/vosk-api |
 | vosk-model-small-cn-0.22 | 中文小模型（内嵌/下载） | Apache-2.0 | https://alphacephei.com/vosk/models |
+| llama.cpp（`llama-server.exe`） | 本地语义向量运行时（按需下载） | MIT | https://github.com/ggml-org/llama.cpp |
+| bge-small-zh-v1.5（GGUF 量化） | 中文语义向量模型（按需下载） | MIT | https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf |
 | RapidOCR-json / PaddleOCR-json | 本地 OCR 子进程引擎（可选，一键部署） | Apache-2.0 / MIT | https://github.com/hiroi-sora/RapidOCR-json 、 https://github.com/hiroi-sora/PaddleOCR-json |
 | Wails v2 | Go 桌面应用框架 | MIT | https://github.com/wailsapp/wails |
 | WebView2 Runtime | Windows 系统内置浏览器内核 | Microsoft 许可 | https://developer.microsoft.com/microsoft-edge/webview2/ |

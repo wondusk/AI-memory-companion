@@ -242,15 +242,42 @@ func (e *Engine) RecognizePNG(png []byte) (string, error) {
 	if _, err := e.stdin.Write(append(payload, '\n')); err != nil {
 		return "", &Error{"OCR 引擎通信失败: " + err.Error()}
 	}
-	line, err := e.stdout.ReadBytes('\n')
+	line, err := e.readLineLocked()
 	if err != nil {
-		return "", &Error{"OCR 引擎没有返回结果: " + err.Error()}
+		return "", err
 	}
 	var response map[string]any
 	if err := json.Unmarshal(line, &response); err != nil {
 		return "", &Error{"OCR 引擎返回非 JSON"}
 	}
 	return parseResponse(response)
+}
+
+// readLineLocked 在持有 e.mu 时读取一行响应；超时则杀掉卡住的引擎，下次调用会重新启动。
+func (e *Engine) readLineLocked() ([]byte, error) {
+	type result struct {
+		line []byte
+		err  error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		line, err := e.stdout.ReadBytes('\n')
+		ch <- result{line, err}
+	}()
+	timeout := e.Timeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			return nil, &Error{"OCR 引擎没有返回结果: " + r.err.Error()}
+		}
+		return r.line, nil
+	case <-time.After(timeout):
+		e.closeLocked()
+		return nil, &Error{e.EngineName + " OCR 引擎响应超时，已终止进程，请重试"}
+	}
 }
 
 func parseResponse(resp map[string]any) (string, error) {

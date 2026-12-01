@@ -20,6 +20,20 @@ import (
 // ErrEmpty 表示云端返回空内容。
 var ErrEmpty = errors.New("云端 LLM 返回了空内容")
 
+// maxResponseBytes 限制单次云端响应体积，防止错误网关返回超大页面耗尽内存。
+const maxResponseBytes = 8 << 20
+
+func readResponse(body io.Reader) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, maxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxResponseBytes {
+		return nil, fmt.Errorf("云端响应超过 %d MB，已中止读取", maxResponseBytes>>20)
+	}
+	return raw, nil
+}
+
 // LLMError 云端调用错误。
 type LLMError struct {
 	Message string
@@ -138,7 +152,7 @@ func (c *Client) Complete(system, user string, maxTokens int, thinking map[strin
 			}
 			return "", &LLMError{Message: fmt.Sprintf("调用云端 LLM 失败（已重试 %d 次）", c.Retries), Cause: err}
 		}
-		raw, readErr := io.ReadAll(resp.Body)
+		raw, readErr := readResponse(resp.Body)
 		resp.Body.Close()
 		if readErr != nil {
 			lastErr = readErr
@@ -424,7 +438,7 @@ func (c *Client) CallTools(system string, messages []ToolMessage, tools []Tool, 
 			}
 			return nil, &LLMError{Message: "调用云端 LLM tools 失败", Cause: err}
 		}
-		raw, readErr := io.ReadAll(resp.Body)
+		raw, readErr := readResponse(resp.Body)
 		resp.Body.Close()
 		if readErr != nil {
 			lastErr = readErr

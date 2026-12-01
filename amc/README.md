@@ -2,7 +2,7 @@
 
 Go + Wails v2 + Vue 3 的完整重写：白天采集 → 本地脱敏 → 夜间多智能体整合 → 次日间隔复习。
 
-与原 Python 版共用同一份 SQLite schema（Python 为 v2 基础，Go 版增量加了 v3/v4 列），可直接打开旧的 `data/memory.db`。
+与原 Python 版共用同一份 SQLite schema（版本仍为 v2，新增列由启动迁移自动补齐），可直接打开旧的 `data/memory.db`。
 
 ## 体积
 
@@ -10,9 +10,9 @@ Go + Wails v2 + Vue 3 的完整重写：白天采集 → 本地脱敏 → 夜间
 |---|---|---|---|
 | 默认（纯 Go） | **16.6 MB** | 无 | 屏幕 OCR、复习、整合、文档导入；模型按需下载 |
 | `-tags vosk` | **19.2 MB** | 4 个 Vosk DLL | 额外包含麦克风/系统回环录音 + Vosk 转写 |
-| `-tags vosk,embedded`（发布版） | **110.5 MB** | **无** | 模型 + Vosk 运行时全部内嵌，单文件分发 |
+| `-tags vosk,embedded`（发布版） | **112.4 MB** | **无** | 模型 + Vosk 运行时全部内嵌，单文件分发 |
 
-发布版 `dist/AI-Memory-Companion-0.2.1-portable.zip`（**61.9 MB**）里只有一个 `amc.exe`：
+发布版 `dist/AI-Memory-Companion-<版本>-portable.zip` 里包含 `amc.exe`、`README.md`、`LICENSE` 与 `THIRD_PARTY_NOTICES.md`：
 
 - 模型（65.1 MB，zip 41.9 MB）经 `go:embed` 内嵌，首启解压到 exe 同目录的 `models/`。
 - Vosk 运行时（`libvosk.dll` 等 4 个 DLL，共 51.5 MB）同样内嵌，首启释放到 `%LOCALAPPDATA%\AI-Memory-Companion\vosk-runtime\`。
@@ -28,7 +28,7 @@ amc ocr --deploy rapid --url <镜像地址>
 amc ocr --deploy rapid --from D:/Umi-OCR/...   # 从本地目录复制
 ```
 
-未部署本地引擎时不用手工折腾：采集页会检测到并**自动回退到 Windows 系统 OCR**（`Windows.Media.Ocr`，系统自带），同时显示引擎目录的完整路径与「打开引擎目录」按钮。设置里的「云端 LLM：未配置」指的是 DeepSeek API Key，与已内嵌的语音模型无关。
+未部署本地引擎时不用手工折腾：采集页会检测到并**自动回退到 Windows 系统 OCR**（`Windows.Media.Ocr`，系统自带），同时显示引擎目录的完整路径与「打开引擎目录」按钮。概览页的「未配置 API Key」指的是 DeepSeek API Key，与已内嵌的语音模型无关。
 
 ### 体积对照
 
@@ -36,8 +36,8 @@ amc ocr --deploy rapid --from D:/Umi-OCR/...   # 从本地目录复制
 |---|---|---|---|
 | 外置模型 + 按需下载 | 16.6 MB | 联网下载 42 MB | 无（需另装 DLL 才能录音） |
 | 压缩内嵌 + 运行时 DLL | 61.1 MB | 本地解压 65 MB | 4 个 DLL |
-| 全内嵌（当前发布版） | 111.8 MB | 解压 65 MB + 释放 51 MB | **无** |
-| 全内嵌 + RapidOCR 引擎 | 111.8 MB | 上述 + 91 MB 引擎 | 无（引擎可界面一键部署） |
+| 全内嵌（当前发布版） | 112.4 MB | 解压 65 MB + 释放 51 MB | **无** |
+| 全内嵌 + RapidOCR 引擎 | 112.4 MB | 上述 + 91 MB 引擎 | 无（引擎可界面一键部署） |
 | Windows 系统 OCR | 0 MB | 无 | 无 |
 
 实测数据：
@@ -56,7 +56,7 @@ go build -o build/bin/amc-cli.exe ./cmd/amc
 
 # 全内嵌单文件构建（发布用；需要 Zig 与 third_party/vosk 的运行时 DLL）
 powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1
-powershell -ExecutionPolicy Bypass -File packaging/package.ps1   # 产出 dist/AI-Memory-Companion-0.2.1-portable.zip
+powershell -ExecutionPolicy Bypass -File packaging/package.ps1   # 产出 dist/AI-Memory-Companion-<版本>-portable.zip
 
 # 仅带录音（DLL 外置）
 powershell -ExecutionPolicy Bypass -File packaging/build-vosk.ps1
@@ -68,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1
 go test ./...
 ```
 
-依赖：Go 1.26+、Node 18+、Wails CLI v2；cgo 构建额外需要 Zig（`winget install -e --id zig.zig`）与 `third_party/vosk/` 下的运行时 DLL（`libvosk.lib` 已不再链接）。
+依赖：Go 1.26+、Node 20.19+、Wails CLI v2；cgo 构建额外需要 Zig（`winget install -e --id zig.zig`）与 `third_party/vosk/` 下的运行时 DLL（`libvosk.lib` 已不再链接）。
 
 版本号唯一来源是 `wails.json` 的 `info.productVersion`：`package.ps1` 与
 `build-installer.ps1` 会自动读取并校验；手动运行 `makensis` 时需传
@@ -83,14 +83,14 @@ $env:GOPROXY="https://goproxy.cn,direct"
 
 ## 安装包
 
-`dist/AI-Memory-Companion-Setup-0.2.1.exe`（**55.3 MB**，NSIS + LZMA）：
+`dist/AI-Memory-Companion-Setup-<版本>.exe`（NSIS + LZMA）：
 
 - 按用户安装（`RequestExecutionLevel user`，无需管理员）到 `%LOCALAPPDATA%\Programs\AIMemoryCompanion`
 - 桌面快捷方式 + 开始菜单（含「卸载 AI 记忆增强伙伴」）
 - 注册表写入 `HKCU\...\Uninstall\AIMemoryCompanion`，可在「应用和功能」里卸载
-- **重装不丢配置**：安装过程不覆盖 `.env`（会备份为 `.env.preinstall`）；卸载默认保留 `data/`、`models/`、`.env`，只有用户明确选择"删除"或传 `/PURGEDATA` 才会清空
+- **重装不丢配置**：安装包不含 `.env`，因此不会覆盖旧配置；安装时只清理历史遗留的 `.env.preinstall`。卸载默认保留 `data/`、`models/`、`.env`，只有用户明确选择"删除"或传 `/PURGEDATA` 才会清空
 - 额外保险：保存 API Key 时会把配置同步备份到 `%APPDATA%\AI-Memory-Companion\.env`；若安装目录的 `.env` 丢失（换目录重装、误删），启动时自动恢复
-- 静默安装：`AI-Memory-Companion-Setup-0.2.1.exe /S /D=C:/path`；静默卸载：`uninstall.exe /S`（保留配置）；`uninstall.exe /S /PURGEDATA`（连数据一起删）
+- 静默安装：`AI-Memory-Companion-Setup-<版本>.exe /S /D=C:/path`；静默卸载：`uninstall.exe /S`（保留配置）；`uninstall.exe /S /PURGEDATA`（连数据一起删）
 
 ## 运行
 
@@ -100,7 +100,7 @@ $env:GOPROXY="https://goproxy.cn,direct"
 
 exe 为 **windowsgui 子系统**：双击只开界面，不会弹黑色控制台；带子命令（如 `amc.exe stats`）时才会附加/新建控制台输出。
 
-关闭窗口只会隐藏到托盘，后台采集、录音和每日定时整合继续运行；托盘菜单可开关屏幕采集 / 录音、手动截图、运行 nightly，退出走托盘「退出」或概览页「退出应用」。单实例运行，重复双击只唤起已有窗口。开机自启可在「设置 → 自动化与提醒」开启（注册 `amc.exe --background`，静默到托盘）；待办到期和夜间整合完成都会发系统通知。安装版可在「设置 → 关于与更新」检查并安装新版本，便携版会跳转 Releases 下载页。
+关闭窗口只会隐藏到托盘，后台采集、录音和每日定时整合继续运行；托盘菜单可开关屏幕采集 / 录音、手动截图、运行 nightly，退出走托盘「退出」或「设置 → 关于与更新 → 退出应用」。单实例运行，重复双击只唤起已有窗口。开机自启可在「设置 → 自动化与提醒」开启（注册 `amc.exe --background`，静默到托盘）；待办到期和夜间整合完成都会发系统通知。安装版可在「设置 → 关于与更新」检查并安装新版本，便携版会跳转 Releases 下载页。
 
 设置 →「模型与存储」可下载 llama.cpp 运行时与 `bge-small-zh-v1.5` 量化模型（约 26 MB，模型放在 `models/`，运行时放在 `%LOCALAPPDATA%`）：下载后后台自动回填向量，搜索与记忆助手使用语义 + BM25 混合排序；未安装或关闭开关时自动退回关键词检索。
 
@@ -179,14 +179,14 @@ amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标
 
 ## 数据与隐私工具
 
-- **API Key 加密**：保存 key 时优先用 Windows DPAPI 加密写入 data/secret.bin（只有当前 Windows 用户能解），.env 只保留 base_url/model；概览页「API Key」卡片显示当前存储方式，可一键迁移。
+- **API Key 加密**：保存 key 时优先用 Windows DPAPI 加密写入 data/secret.bin（只有当前 Windows 用户能解），.env 只保留 base_url/model；「设置 → API 与连接」显示当前存储方式，可一键迁移。
 
 - **备份**：设置 →「数据与备份」→ `data/backups/amc-backup-时间.zip`（数据库 + `.env` + 设置 + 采集排除规则）
-- **导出**：概览页「导出 Markdown」把全部活跃记忆导成一个 `.md`
+- **导出**：「设置 → 数据与备份 → 导出全部 Markdown」把全部活跃记忆导成一个 `.md`
 - **回收站**：删除节点会先进入回收站（`status=archived`），可在记忆库切到「回收站」恢复；恢复后次日重新进入复习
-- **用量**：概览页显示本次运行调用了多少次、输入/输出多少 token，`data/app.log` 里每次调用都有一行 `[LLM] model=… in=… out=…`
+- **用量**：「设置 → API 与连接」显示本次运行调用了多少次、输入/输出多少 token，`data/app.log` 里每次调用都有一行 `[LLM] model=… in=… out=…`
 - **采集排除规则**：采集页可直接忽略当前前台窗口（按进程或标题），规则写回 `data/screen_exclusions.json`
-- **开机自启**：概览页开关，写 HKCU Run 键，不需要管理员
+- **开机自启**：「设置 → 自动化与提醒」开关，写 HKCU Run 键，不需要管理员
 
 ## 架构
 
@@ -197,7 +197,7 @@ amc/
 ├── cmd/amc/                  CLI
 ├── internal/
 │   ├── config/               .env、DB 路径、LLM 配置
-│   ├── store/                SQLite schema v4（兼容 Python v2）、迁移与索引
+│   ├── store/                SQLite schema v2（兼容 Python 版）、迁移与索引
 │   ├── privacy/              脱敏、敏感行丢弃、采集清洗
 │   ├── textutil/             规范化、截断与切块
 │   ├── llm/                  DeepSeek Anthropic 兼容客户端
@@ -272,7 +272,7 @@ amc/
 | 开机自启 | `autostart`（HKCU Run） | ✅ |
 | 采集排除规则编辑 | 采集页「窗口排除规则」 | ✅ |
 | 复习提醒（桌面通知） | `notify` + `schedule` | ✅ |
-| LLM 用量统计 | `llm.Usage` + 概览页 | ✅ |
+| LLM 用量统计 | `llm.Usage` + 设置页 | ✅ |
 | 深色主题 / 桌宠位置记忆 / 引用跳转 | 前端设置 | ✅ |
 
 

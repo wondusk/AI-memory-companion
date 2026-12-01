@@ -17,6 +17,7 @@ const loading = ref(false)
 const busy = ref(false)
 const aiInstruction = ref('')
 const form = reactive({ title: '', content: '', summary: '', type: 'fact', importance: 0.5, status: 'active', due_at: '' })
+let selectSeq = 0
 
 const typeLabel = { fact: '事实', event: '事件', person: '人物', concept: '概念', todo: '待办', day: '日程' }
 const typeFilters = [
@@ -60,7 +61,8 @@ async function load() {
   }
 }
 
-async function deepSearch() {
+async function deepSearch(e) {
+  if (e?.isComposing || e?.keyCode === 229) return
   if (!query.value.trim()) { await load(); return }
   loading.value = true
   try {
@@ -81,19 +83,22 @@ function clearSearch() {
 }
 
 async function select(node) {
+  const seq = ++selectSeq
   selected.value = node.id
   try {
-    detail.value = await api.node(node.id)
-    form.title = detail.value.title
-    form.content = detail.value.content
-    form.summary = detail.value.summary
-    form.type = detail.value.type
-    form.importance = detail.value.importance
-    form.status = detail.value.status
-    form.due_at = detail.value.due_at || ''
+    const data = await api.node(node.id)
+    if (seq !== selectSeq) return
+    detail.value = data
+    form.title = data.title
+    form.content = data.content
+    form.summary = data.summary
+    form.type = data.type
+    form.importance = data.importance
+    form.status = data.status
+    form.due_at = data.due_at || ''
     aiInstruction.value = ''
   } catch (err) {
-    notify(formatError(err), 'error')
+    if (seq === selectSeq) notify(formatError(err), 'error')
   }
 }
 
@@ -119,7 +124,8 @@ async function save() {
   }
 }
 
-async function aiRewrite() {
+async function aiRewrite(e) {
+  if (e?.isComposing || e?.keyCode === 229) return
   if (!detail.value || !aiInstruction.value.trim()) return
   busy.value = true
   try {
@@ -208,16 +214,21 @@ async function remove() {
   }
 }
 
-onMounted(load)
-
-watch(focusNode, async (id) => {
+async function consumeFocus(id) {
   if (!id) return
   if (!nodes.value.length) await load()
   const target = nodes.value.find(n => n.id === id)
-  if (target) select(target)
+  if (target) await select(target)
   else notify(`没有找到节点 #${id}，可能已被删除`, 'error')
   if (focusNode) focusNode.value = null
+}
+
+onMounted(async () => {
+  await load()
+  if (focusNode?.value) await consumeFocus(focusNode.value)
 })
+
+watch(focusNode, consumeFocus)
 </script>
 
 <template>
