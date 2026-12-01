@@ -1,4 +1,4 @@
-﻿# Build the NSIS installer (single self-contained exe inside)
+# Build the NSIS installer (single self-contained exe inside)
 # Usage: powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1 [-SkipBuild]
 param([switch]$SkipBuild)
 $ErrorActionPreference = "Stop"
@@ -13,11 +13,11 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0) { throw "build-embedded failed" }
 }
 
-# 版本号统一从 installer.nsi 读取，避免脚本和安装脚本各写一份导致漂移
-$nsiFile = Join-Path $pkg "installer.nsi"
-$nsiText = Get-Content -LiteralPath $nsiFile -Raw
-if ($nsiText -notmatch 'APP_VERSION\s+"([0-9.]+)"') { throw "cannot read APP_VERSION from installer.nsi" }
-$version = $Matches[1]
+# 版本号唯一来源是 amc/wails.json 的 info.productVersion
+$wailsFile = Join-Path (Split-Path $pkg -Parent) "wails.json"
+$wails = Get-Content -LiteralPath $wailsFile -Raw | ConvertFrom-Json
+$version = $wails.info.productVersion
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "invalid info.productVersion in wails.json: '$version'" }
 
 $nsis = "C:/Program Files (x86)/NSIS/makensis.exe"
 if (-not (Test-Path $nsis)) {
@@ -25,9 +25,10 @@ if (-not (Test-Path $nsis)) {
 }
 if (-not $nsis) { throw "NSIS not found; install with: winget install -e --id NSIS.NSIS" }
 
+$nsiFile = Join-Path $pkg "installer.nsi"
 Push-Location $pkg
 try {
-    & $nsis /INPUTCHARSET UTF8 $nsiFile
+    & $nsis /INPUTCHARSET UTF8 "/DAPP_VERSION=$version" $nsiFile
     if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 } finally {
     Pop-Location

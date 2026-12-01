@@ -1,4 +1,4 @@
-﻿# Package the self-contained release (single exe, no external files)
+# Package the self-contained release (single exe, no external files)
 # Usage: powershell -ExecutionPolicy Bypass -File packaging/package.ps1
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
@@ -10,15 +10,11 @@ New-Item -ItemType Directory -Force $dist | Out-Null
 $exe = Join-Path $bin "amc.exe"
 if (-not (Test-Path $exe)) { throw "missing build\bin\amc.exe; run packaging/build-embedded.ps1 first" }
 
-# 版本号统一从 installer.nsi 读取，和安装包保持一致
-$version = "0.0.0"
-$nsiFile = Join-Path $root "packaging\installer.nsi"
-if (Test-Path $nsiFile) {
-    $m = Select-String -Path $nsiFile -Pattern '!define\s+APP_VERSION\s+"([0-9.]+)"' | Select-Object -First 1
-    if ($m) { $version = $m.Matches[0].Groups[1].Value }
-} else {
-    Write-Host "warning: packaging\installer.nsi not found, version defaults to 0.0.0"
-}
+# 版本号唯一来源是 amc/wails.json 的 info.productVersion
+$wailsFile = Join-Path $root "wails.json"
+if (-not (Test-Path $wailsFile)) { throw "missing wails.json" }
+$version = (Get-Content -LiteralPath $wailsFile -Raw | ConvertFrom-Json).info.productVersion
+if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "invalid info.productVersion in wails.json: '$version'" }
 
 $readme = Join-Path $root "README.md"
 $envExample = Join-Path $root ".env.example"
