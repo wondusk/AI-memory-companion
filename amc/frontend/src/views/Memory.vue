@@ -5,6 +5,7 @@ import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
+const confirm = inject('confirm')
 const focusNode = inject('focusNode', null)
 const nodes = ref([])
 const query = ref('')
@@ -166,7 +167,14 @@ async function restoreNode() {
 
 async function purgeNode() {
   if (!detail.value) return
-  if (!confirm(`永久删除「${detail.value.title}」？边、复习记录与卡片会一并删除，无法恢复。`)) return
+  if (!(await confirm({
+    title: '永久删除记忆',
+    message: `永久删除「${detail.value.title}」？
+
+边、复习记录与卡片会一并删除，无法恢复。`,
+    confirmText: '永久删除',
+    danger: true,
+  }))) return
   busy.value = true
   try {
     await api.deleteNode(detail.value.id)
@@ -183,7 +191,12 @@ async function purgeNode() {
 
 async function remove() {
   if (!detail.value) return
-  if (!confirm(`把「${detail.value.title}」移入回收站？可以稍后在「回收站」里恢复。`)) return
+  if (!(await confirm({
+    title: '移入回收站',
+    message: `把「${detail.value.title}」移入回收站？可以稍后在「回收站」里恢复。`,
+    confirmText: '移入回收站',
+    danger: true,
+  }))) return
   try {
     await api.archiveNode(detail.value.id)
     notify('已移入回收站', 'ok')

@@ -47,6 +47,39 @@ VIAddVersionKey "LegalCopyright"  "Local-first memory companion"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
+; 安装/升级前关闭正在运行的实例，避免文件占用导致安装失败。
+Function CheckRunningInstance
+  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ${APP_EXE}" /NH | findstr /I "${APP_EXE}" >nul'
+  Pop $0
+  Pop $1
+  ${If} $0 != "0"
+    Goto checkDone
+  ${EndIf}
+  ${IfNot} ${Silent}
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON1 \
+      "${APP_NAME} 正在运行，安装前需要先关闭它。$\n未保存的输入会丢失。$\n$\n是否立即关闭并继续安装？" \
+      IDYES doKill
+    Abort
+  ${EndIf}
+  doKill:
+  nsExec::ExecToStack 'cmd /c taskkill /F /IM ${APP_EXE} >nul 2>&1'
+  Sleep 1200
+  nsExec::ExecToStack 'cmd /c tasklist /FI "IMAGENAME eq ${APP_EXE}" /NH | findstr /I "${APP_EXE}" >nul'
+  Pop $0
+  Pop $1
+  ${If} $0 == "0"
+    ${IfNot} ${Silent}
+      MessageBox MB_ICONSTOP|MB_OK "无法关闭正在运行的 ${APP_NAME}。请手动退出后重新运行安装程序。"
+    ${EndIf}
+    Abort
+  ${EndIf}
+  checkDone:
+FunctionEnd
+
+Function .onInit
+  Call CheckRunningInstance
+FunctionEnd
+
 Section "安装" SecInstall
   SetOutPath "$INSTDIR"
 

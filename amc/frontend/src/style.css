@@ -1291,6 +1291,56 @@ a:hover { text-decoration: underline; }
   .recent-sum { display: none; }
 }
 
+/* ===== 应用内确认弹窗 ===== */
+.modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(24, 18, 14, 0.48);
+  backdrop-filter: blur(4px);
+  animation: modal-fade 0.16s ease-out;
+}
+.modal-card {
+  width: min(460px, 100%);
+  max-height: calc(100vh - 48px);
+  display: flex;
+  flex-direction: column;
+  padding: 20px 22px;
+  border-radius: 18px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  box-shadow: var(--shadow-lg);
+  animation: modal-pop 0.16s ease-out;
+}
+.modal-head { display: flex; align-items: center; gap: 11px; }
+.modal-icon {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.modal-icon.danger { background: var(--danger-soft); color: var(--danger); }
+.modal-card h3 { margin: 0; font-size: 15.5px; font-weight: 800; }
+.modal-body {
+  margin: 12px 0 18px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--text-soft);
+}
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+@keyframes modal-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes modal-pop { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: none; } }
+
 /* ===== 响应式 ===== */
 @media (max-width: 980px) {
   .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }

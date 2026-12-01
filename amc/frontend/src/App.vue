@@ -2,6 +2,7 @@
 import { computed, onMounted, provide, ref, watch } from 'vue'
 import { api, formatError } from './api'
 import AppIcon from './components/AppIcon.vue'
+import ConfirmDialog from './components/ConfirmDialog.vue'
 import Dashboard from './views/Dashboard.vue'
 import Memory from './views/Memory.vue'
 import Chat from './views/Chat.vue'
@@ -71,6 +72,31 @@ provide('themePref', themePref)
 provide('setTheme', setTheme)
 const focusNode = ref(null)
 provide('focusNode', focusNode)
+
+const confirmState = ref(null)
+let confirmResolve = null
+function askConfirm(options) {
+  const opts = typeof options === 'string' ? { message: options } : (options || {})
+  if (confirmResolve) confirmResolve(false)
+  return new Promise((resolve) => {
+    confirmResolve = resolve
+    confirmState.value = {
+      title: '确认操作',
+      message: '',
+      confirmText: '确定',
+      cancelText: '取消',
+      danger: false,
+      ...opts,
+    }
+  })
+}
+function resolveConfirm(ok) {
+  const resolve = confirmResolve
+  confirmResolve = null
+  confirmState.value = null
+  if (resolve) resolve(ok)
+}
+provide('confirm', askConfirm)
 
 async function setMode(next) {
   try {
@@ -175,6 +201,11 @@ async function openCenter() {
       </main>
     </div>
 
+    <ConfirmDialog
+      v-if="confirmState"
+      v-bind="confirmState"
+      @resolve="resolveConfirm"
+    />
     <div v-if="toast" class="toast" :class="toast.kind">{{ toast.message }}</div>
     <div v-if="fatal" class="toast error" style="bottom:80px">{{ fatal }}</div>
   </div>

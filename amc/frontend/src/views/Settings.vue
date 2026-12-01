@@ -5,6 +5,7 @@ import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
+const confirm = inject('confirm')
 const themePref = inject('themePref')
 const setTheme = inject('setTheme')
 
@@ -120,7 +121,12 @@ async function uninstall(model) {
   const hint = model.kind === 'speech'
     ? '内嵌资源会在下次启动自动重新解压。'
     : (model.kind === 'semantic' ? '同时会清空已生成的记忆向量。' : '删除后自动回退 Windows 系统 OCR。')
-  if (!confirm(`卸载「${model.name}」？\n\n${hint}\n\n将删除：\n${model.path}`)) return
+  if (!(await confirm({
+    title: `卸载「${model.name}」`,
+    message: `${hint}\n\n将删除：\n${model.path}`,
+    confirmText: '卸载',
+    danger: true,
+  }))) return
   modelBusy.value = model.kind
   try {
     models.value = (await api.uninstallModel(model.kind)) || []
@@ -308,7 +314,12 @@ async function doExportMarkdown() {
 }
 
 async function loadDemo() {
-  if (!confirm('载入演示数据会清空当前库的节点与卡片，确定继续？')) return
+  if (!(await confirm({
+    title: '载入演示数据',
+    message: '载入演示数据会清空当前库的节点与卡片，确定继续？',
+    confirmText: '清空并载入',
+    danger: true,
+  }))) return
   busy.value = 'demo'
   try {
     const count = await api.demo()
@@ -343,7 +354,12 @@ async function archiveDoc(doc) {
 }
 
 async function removeDoc(doc) {
-  if (!confirm(`删除文档「${doc.title}」及其 part 节点？`)) return
+  if (!(await confirm({
+    title: '删除文档',
+    message: `删除文档「${doc.title}」及其 part 节点？`,
+    confirmText: '删除',
+    danger: true,
+  }))) return
   try {
     await api.deleteDocument(doc.id)
     notify('已删除', 'ok')
@@ -366,7 +382,11 @@ async function checkUpdate() {
 }
 
 async function installUpdate() {
-  if (!confirm('下载并安装新版本？程序会自动退出，安装完成后重新启动。')) return
+  if (!(await confirm({
+    title: '安装更新',
+    message: '下载并安装新版本？程序会自动退出，安装完成后重新启动。',
+    confirmText: '下载并安装',
+  }))) return
   updating.value = true
   updateText.value = '正在下载安装包…'
   try {
@@ -384,7 +404,12 @@ async function openReleases() {
 }
 
 async function quitApp() {
-  if (!confirm('退出后屏幕采集、录音和定时整合都会停止。确定退出？')) return
+  if (!(await confirm({
+    title: '退出应用',
+    message: '退出后屏幕采集、录音和定时整合都会停止。确定退出？',
+    confirmText: '退出',
+    danger: true,
+  }))) return
   try { await api.quit() } catch (err) { notify(formatError(err), 'error') }
 }
 

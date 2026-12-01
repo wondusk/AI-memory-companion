@@ -5,6 +5,7 @@ import AppIcon from '../components/AppIcon.vue'
 
 const emit = defineEmits(['open-center', 'notify'])
 const notify = inject('notify', (msg, kind) => emit('notify', msg, kind))
+const confirm = inject('confirm')
 
 const cards = ref([])
 const index = ref(0)
@@ -78,7 +79,12 @@ async function setImportant(level) {
     const result = await api.setImportance(card.value.node_id, level)
     if (level === 'low') {
       notify('已标记为不重要并移出复习', 'ok')
-      if (confirm('要把这条记忆从记忆库删除吗？')) {
+      if (await confirm({
+        title: '删除记忆',
+        message: '标记为不重要后，要把这条记忆从记忆库删除吗？',
+        confirmText: '删除',
+        danger: true,
+      })) {
         await api.deleteNode(card.value.node_id)
         notify('已删除', 'ok')
       }
