@@ -3,6 +3,8 @@ package memory
 import (
 	"database/sql"
 	"sort"
+
+	"amc/internal/retrieval"
 )
 
 // GraphNode 是关系图里的节点。
@@ -32,6 +34,11 @@ type GraphData struct {
 
 // Graph 返回最多 limit 个活跃节点及其之间的边（按重要度取前 N 个）。
 func Graph(db *sql.DB, limit int) (GraphData, error) {
+	return GraphWithVectors(db, limit, nil)
+}
+
+// GraphWithVectors 在关系图里额外生成语义相似边（仅展示，不写库）。
+func GraphWithVectors(db *sql.DB, limit int, vectors map[int64][]float32) (GraphData, error) {
 	if limit <= 0 {
 		limit = 200
 	}
@@ -69,26 +76,32 @@ func Graph(db *sql.DB, limit int) (GraphData, error) {
 		return GraphData{}, err
 	}
 	defer edgeRows.Close()
-	degree := map[int64]int{}
 	for edgeRows.Next() {
 		var e GraphEdge
 		if err := edgeRows.Scan(&e.Src, &e.Dst, &e.Relation, &e.Weight); err != nil {
 			return GraphData{}, err
 		}
-		_, okSrc := index[e.Src]
-		_, okDst := index[e.Dst]
-		if !okSrc || !okDst {
+		if _, okSrc := index[e.Src]; !okSrc {
+			continue
+		}
+		if _, okDst := index[e.Dst]; !okDst {
 			continue
 		}
 		data.Edges = append(data.Edges, e)
-		degree[e.Src]++
-		degree[e.Dst]++
 		if len(data.Edges) >= 4000 {
 			break
 		}
 	}
 	if err := edgeRows.Err(); err != nil {
 		return GraphData{}, err
+	}
+	if len(vectors) > 0 {
+		data.Edges = append(data.Edges, SimilarEdges(data.Nodes, data.Edges, vectors)...)
+	}
+	degree := map[int64]int{}
+	for _, e := range data.Edges {
+		degree[e.Src]++
+		degree[e.Dst]++
 	}
 	for i := range data.Nodes {
 		data.Nodes[i].Degree = degree[data.Nodes[i].ID]
@@ -100,4 +113,70 @@ func Graph(db *sql.DB, limit int) (GraphData, error) {
 		return data.Nodes[i].Importance > data.Nodes[j].Importance
 	})
 	return data, nil
+}
+
+// SimilarEdges 按余弦相似度为每个节点取前 3 个近邻，跳过已有关系的节点对。
+func SimilarEdges(nodes []GraphNode, existing []GraphEdge, vectors map[int64][]float32) []GraphEdge {
+	if len(vectors) == 0 || len(nodes) < 2 {
+		return nil
+	}
+	pairs := make(map[[2]int64]struct{}, len(existing))
+	for _, e := range existing {
+		a, b := e.Src, e.Dst
+		if a > b {
+			a, b = b, a
+		}
+		pairs[[2]int64{a, b}] = struct{}{}
+	}
+	const (
+		minSimilarity = 0.62
+		perNode       = 3
+		maxEdges      = 600
+	)
+	type neighbor struct {
+		id  int64
+		sim float64
+	}
+	var out []GraphEdge
+	for i, node := range nodes {
+		vi, ok := vectors[node.ID]
+		if !ok {
+			continue
+		}
+		candidates := make([]neighbor, 0, 8)
+		for j, other := range nodes {
+			if i == j {
+				continue
+			}
+			vj, ok := vectors[other.ID]
+			if !ok {
+				continue
+			}
+			sim := retrieval.Cosine(vi, vj)
+			if sim < minSimilarity {
+				continue
+			}
+			candidates = append(candidates, neighbor{id: other.ID, sim: sim})
+		}
+		sort.SliceStable(candidates, func(x, y int) bool { return candidates[x].sim > candidates[y].sim })
+		if len(candidates) > perNode {
+			candidates = candidates[:perNode]
+		}
+		for _, cand := range candidates {
+			a, b := node.ID, cand.id
+			if a > b {
+				a, b = b, a
+			}
+			key := [2]int64{a, b}
+			if _, seen := pairs[key]; seen {
+				continue
+			}
+			pairs[key] = struct{}{}
+			out = append(out, GraphEdge{Src: node.ID, Dst: cand.id, Relation: "similar", Weight: cand.sim})
+			if len(out) >= maxEdges {
+				return out
+			}
+		}
+	}
+	return out
 }

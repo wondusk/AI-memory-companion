@@ -25,6 +25,8 @@ export function ArchiveNode(arg1:number):Promise<boolean>;
 
 export function AudioState():Promise<main.AudioStatus>;
 
+export function BackfillEmbeddings(arg1:number):Promise<number>;
+
 export function BackfillSummaries(arg1:number,arg2:boolean):Promise<pipeline.BackfillResult>;
 
 export function CaptureState():Promise<main.CaptureStatus>;
@@ -49,6 +51,8 @@ export function DownloadModel():Promise<boolean>;
 
 export function EditNodeWithLLM(arg1:number,arg2:string):Promise<memory.NodeEditResult>;
 
+export function EmbedStatus():Promise<Record<string, any>>;
+
 export function ExportAllMarkdown():Promise<string>;
 
 export function ExportHandwriting(arg1:handwriting.Options):Promise<string>;
@@ -60,6 +64,8 @@ export function GenerateDocument(arg1:docgen.Request):Promise<docgen.Result>;
 export function GetAutostart():Promise<Record<string, any>>;
 
 export function GetConfig():Promise<main.ConfigView>;
+
+export function GetKeyStorage():Promise<main.keyStorageView>;
 
 export function GetLogs(arg1:number):Promise<Array<string>>;
 
@@ -80,6 +86,8 @@ export function HideWindow():Promise<void>;
 export function ImportDocument(arg1:string,arg2:string,arg3:boolean,arg4:boolean):Promise<importdoc.Report>;
 
 export function IngestText(arg1:string,arg2:string,arg3:Array<string>):Promise<main.IngestResponse>;
+
+export function InstallEmbedAssets():Promise<Record<string, any>>;
 
 export function IsInstalled():Promise<boolean>;
 
@@ -111,7 +119,11 @@ export function PickDocument():Promise<string>;
 
 export function PickEnginePackage():Promise<string>;
 
+export function ProtectKeyStorage():Promise<main.keyStorageView>;
+
 export function Quit():Promise<void>;
+
+export function RemoveEncryptedKey():Promise<main.keyStorageView>;
 
 export function RemoveScreenExclusion(arg1:string,arg2:string):Promise<main.exclusionsView>;
 

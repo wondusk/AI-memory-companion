@@ -22,12 +22,15 @@ const logs = ref([])
 const usage = ref(null)
 const autostart = ref(false)
 const keyStorage = ref(null)
-const settings = reactive({ nightly_enabled: true, nightly_time: '22:00', todo_notify: true, update_check: true })
+const settings = reactive({ nightly_enabled: true, nightly_time: '22:00', todo_notify: true, update_check: true, semantic_search: true })
 const appVer = ref('')
 const installed = ref(false)
 const updateInfo = ref(null)
 const updateText = ref('')
 const updating = ref(false)
+const embedStatus = ref(null)
+const embedBusy = ref(false)
+const embedText = ref('')
 const settingsOpen = ref(false)
 const keyInput = ref(null)
 const captureInput = ref(null)
@@ -328,6 +331,41 @@ async function loadAppInfo() {
     installed.value = await api.isInstalled()
   } catch (_) {
     // 旧绑定或浏览器预览时忽略
+  }
+  await loadEmbedStatus()
+}
+
+async function loadEmbedStatus() {
+  try {
+    embedStatus.value = await api.embedStatus()
+  } catch (_) {}
+}
+
+async function installEmbedAssets() {
+  embedBusy.value = true
+  embedText.value = '正在下载运行时与模型…'
+  try {
+    embedStatus.value = await api.installEmbedAssets()
+    embedText.value = '已就绪，后台会自动生成向量'
+    notify('语义检索已就绪', 'ok')
+  } catch (err) {
+    embedText.value = formatError(err)
+    notify(embedText.value, 'error')
+  } finally {
+    embedBusy.value = false
+  }
+}
+
+async function backfillEmbeddings() {
+  embedBusy.value = true
+  try {
+    const count = await api.backfillEmbeddings(32)
+    embedText.value = count > 0 ? `已生成 ${count} 条向量` : '没有待处理的记忆'
+    await loadEmbedStatus()
+  } catch (err) {
+    embedText.value = formatError(err)
+  } finally {
+    embedBusy.value = false
   }
 }
 
@@ -671,6 +709,27 @@ onMounted(() => {
                   <div class="row wrap">
                     <button class="btn ghost sm" @click="quitApp">退出应用</button>
                   </div>
+                </div>
+                <div class="divider"></div>
+                <div class="col" style="gap:8px">
+                  <div class="small" style="font-weight:700">语义检索</div>
+                  <div class="small muted">
+                    {{ embedStatus?.running ? '运行中' : (embedStatus?.runtime_ready && embedStatus?.model_ready ? '已就绪' : '未安装') }}
+                    · 已生成 {{ embedStatus?.embedded ?? 0 }} 条 / 待生成 {{ embedStatus?.pending ?? 0 }} 条
+                  </div>
+                  <p class="small muted" style="margin:0">本地向量模型（约 26 MB）按意思找回记忆；未安装时自动使用关键词检索。</p>
+                  <div class="row wrap">
+                    <button v-if="!(embedStatus?.runtime_ready && embedStatus?.model_ready)" class="btn primary sm" :disabled="embedBusy" @click="installEmbedAssets">
+                      {{ embedBusy ? '下载中…' : '下载并启用' }}
+                    </button>
+                    <button v-else class="btn sm" :disabled="embedBusy || !embedStatus?.pending" @click="backfillEmbeddings">
+                      {{ embedBusy ? '处理中…' : `立即回填（${embedStatus?.pending || 0}）` }}
+                    </button>
+                  </div>
+                  <p v-if="embedText" class="small" style="margin:0">{{ embedText }}</p>
+                  <label class="row small" style="gap:6px">
+                    <input v-model="settings.semantic_search" type="checkbox" @change="savePrefs" /> 启用语义检索
+                  </label>
                 </div>
                 <div class="divider"></div>
                 <div class="col" style="gap:8px">

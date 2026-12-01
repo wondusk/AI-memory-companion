@@ -26,6 +26,10 @@ export function AudioState() {
   return window['go']['main']['App']['AudioState']();
 }
 
+export function BackfillEmbeddings(arg1) {
+  return window['go']['main']['App']['BackfillEmbeddings'](arg1);
+}
+
 export function BackfillSummaries(arg1, arg2) {
   return window['go']['main']['App']['BackfillSummaries'](arg1, arg2);
 }
@@ -74,6 +78,10 @@ export function EditNodeWithLLM(arg1, arg2) {
   return window['go']['main']['App']['EditNodeWithLLM'](arg1, arg2);
 }
 
+export function EmbedStatus() {
+  return window['go']['main']['App']['EmbedStatus']();
+}
+
 export function ExportAllMarkdown() {
   return window['go']['main']['App']['ExportAllMarkdown']();
 }
@@ -96,6 +104,10 @@ export function GetAutostart() {
 
 export function GetConfig() {
   return window['go']['main']['App']['GetConfig']();
+}
+
+export function GetKeyStorage() {
+  return window['go']['main']['App']['GetKeyStorage']();
 }
 
 export function GetLogs(arg1) {
@@ -136,6 +148,10 @@ export function ImportDocument(arg1, arg2, arg3, arg4) {
 
 export function IngestText(arg1, arg2, arg3) {
   return window['go']['main']['App']['IngestText'](arg1, arg2, arg3);
+}
+
+export function InstallEmbedAssets() {
+  return window['go']['main']['App']['InstallEmbedAssets']();
 }
 
 export function IsInstalled() {
@@ -198,8 +214,16 @@ export function PickEnginePackage() {
   return window['go']['main']['App']['PickEnginePackage']();
 }
 
+export function ProtectKeyStorage() {
+  return window['go']['main']['App']['ProtectKeyStorage']();
+}
+
 export function Quit() {
   return window['go']['main']['App']['Quit']();
+}
+
+export function RemoveEncryptedKey() {
+  return window['go']['main']['App']['RemoveEncryptedKey']();
 }
 
 export function RemoveScreenExclusion(arg1, arg2) {

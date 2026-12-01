@@ -102,11 +102,20 @@ type ChatAgent struct {
 	History       []Message
 	Mode          string
 	FallbackError string
+
+	queryVector func(string) []float32
+	vectors     func() map[int64][]float32
 }
 
 // NewChatAgent 创建助手。
 func NewChatAgent(db *sql.DB, client *llm.Client) *ChatAgent {
 	return &ChatAgent{DB: db, Client: client, History: []Message{}, Mode: "thinking"}
+}
+
+// SetEmbeddings 注入语义向量回调；未设置时只用 BM25。
+func (a *ChatAgent) SetEmbeddings(query func(string) []float32, vectors func() map[int64][]float32) {
+	a.queryVector = query
+	a.vectors = vectors
 }
 
 type brief struct {
@@ -167,8 +176,14 @@ func (a *ChatAgent) searchNodes(query string, limit int) (map[string]any, error)
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	var queryVector []float32
+	var vectors map[int64][]float32
+	if a.queryVector != nil && a.vectors != nil && strings.TrimSpace(query) != "" {
+		queryVector = a.queryVector(query)
+		vectors = a.vectors()
+	}
 	var nodes []brief
-	for _, d := range retrieval.Rank(query, docs, limit) {
+	for _, d := range retrieval.RankHybrid(query, docs, queryVector, vectors, limit) {
 		nodes = append(nodes, byID[d.ID])
 	}
 	return map[string]any{"query": query, "nodes": nodes}, nil

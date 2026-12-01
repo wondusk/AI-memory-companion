@@ -1,4 +1,4 @@
-// Package retrieval 提供基于 BM25 的记忆检索排序。
+// Package retrieval 提供基于 BM25 与可选语义向量的记忆检索排序。
 //
 // 中文没有空格：把连续的同类字符切成 2-gram 与 3-gram 作为词项，
 // 英文/数字按词切分。相比裸 bigram Jaccard，BM25 会用词频饱和、
@@ -29,32 +29,153 @@ const (
 	summaryWeight = 2.0
 	titleBonus    = 3.0
 	contentBonus  = 1.0
+
+	semanticWeight   = 0.6
+	lexicalWeight    = 0.4
+	semanticMinScore = 0.40
 )
 
 var wordRe = regexp.MustCompile(`[a-z0-9]{2,}`)
 
-// Rank 返回按相关度排序的文档；query 为空时按更新时间倒序。
+// Rank 返回按 BM25 相关度排序的文档；query 为空时按更新时间倒序。
 // 有查询时只返回至少命中一个词项的文档。
 func Rank(query string, docs []Doc, limit int) []Doc {
 	if len(docs) == 0 {
 		return nil
 	}
 	if strings.TrimSpace(query) == "" {
-		out := append([]Doc(nil), docs...)
-		sort.SliceStable(out, func(i, j int) bool {
-			if out[i].UpdatedAt != out[j].UpdatedAt {
-				return out[i].UpdatedAt > out[j].UpdatedAt
-			}
-			return out[i].ID > out[j].ID
-		})
-		return trim(out, limit)
+		return recent(docs, limit)
 	}
+	raw := bm25Scores(query, docs)
+	lowerQuery := strings.ToLower(strings.TrimSpace(query))
+	type scored struct {
+		doc   Doc
+		score float64
+	}
+	var hits []scored
+	for i, d := range docs {
+		score := raw[i]
+		if score == 0 {
+			continue
+		}
+		if strings.Contains(strings.ToLower(d.Title), lowerQuery) {
+			score += titleBonus
+		}
+		if strings.Contains(strings.ToLower(d.Summary+" "+d.Content), lowerQuery) {
+			score += contentBonus
+		}
+		score += 0.2 * d.Importance
+		hits = append(hits, scored{doc: d, score: score})
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return newer(hits[i].doc, hits[j].doc)
+	})
+	out := make([]Doc, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, h.doc)
+	}
+	return trim(out, limit)
+}
 
+// RankHybrid 把 BM25 与余弦相似度混合排序；缺少向量或查询向量时退回 BM25。
+func RankHybrid(query string, docs []Doc, queryVector []float32, vectors map[int64][]float32, limit int) []Doc {
+	if len(queryVector) == 0 || len(vectors) == 0 || strings.TrimSpace(query) == "" {
+		return Rank(query, docs, limit)
+	}
+	raw := bm25Scores(query, docs)
+	maxLexical := 0.0
+	for _, score := range raw {
+		if score > maxLexical {
+			maxLexical = score
+		}
+	}
+	lowerQuery := strings.ToLower(strings.TrimSpace(query))
+	type scored struct {
+		doc   Doc
+		score float64
+	}
+	var hits []scored
+	for i, d := range docs {
+		semantic := 0.0
+		if vector, ok := vectors[d.ID]; ok {
+			semantic = Cosine(queryVector, vector)
+		}
+		lexical := 0.0
+		if maxLexical > 0 {
+			lexical = raw[i] / maxLexical
+		}
+		if semantic < semanticMinScore && raw[i] == 0 {
+			continue
+		}
+		score := semanticWeight*semantic + lexicalWeight*lexical
+		if strings.Contains(strings.ToLower(d.Title), lowerQuery) {
+			score += 0.1
+		}
+		score += 0.03 * d.Importance
+		hits = append(hits, scored{doc: d, score: score})
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return newer(hits[i].doc, hits[j].doc)
+	})
+	out := make([]Doc, 0, len(hits))
+	for _, h := range hits {
+		out = append(out, h.doc)
+	}
+	return trim(out, limit)
+}
+
+// Cosine 计算两个向量的余弦相似度；维度不一致或零向量返回 0。
+func Cosine(a, b []float32) float64 {
+	if len(a) == 0 || len(a) != len(b) {
+		return 0
+	}
+	var dot, na, nb float64
+	for i := range a {
+		x := float64(a[i])
+		y := float64(b[i])
+		dot += x * y
+		na += x * x
+		nb += y * y
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / math.Sqrt(na*nb)
+}
+
+func recent(docs []Doc, limit int) []Doc {
+	out := append([]Doc(nil), docs...)
+	sort.SliceStable(out, func(i, j int) bool { return newer(out[i], out[j]) })
+	return trim(out, limit)
+}
+
+func newer(a, b Doc) bool {
+	if a.UpdatedAt != b.UpdatedAt {
+		return a.UpdatedAt > b.UpdatedAt
+	}
+	return a.ID > b.ID
+}
+
+func trim(docs []Doc, limit int) []Doc {
+	if limit > 0 && len(docs) > limit {
+		return docs[:limit]
+	}
+	return docs
+}
+
+// bm25Scores 返回每个文档的 BM25 原始分。
+func bm25Scores(query string, docs []Doc) []float64 {
 	queryTerms := analyze(query)
+	scores := make([]float64, len(docs))
 	if len(queryTerms) == 0 {
-		return nil
+		return scores
 	}
-
 	freqs := make([]map[string]float64, len(docs))
 	lengths := make([]float64, len(docs))
 	df := make(map[string]int, len(queryTerms))
@@ -75,16 +196,9 @@ func Rank(query string, docs []Doc, limit int) []Doc {
 	}
 	avgLen := totalLen / float64(len(docs))
 	if avgLen == 0 {
-		return nil
+		return scores
 	}
-
-	lowerQuery := strings.ToLower(strings.TrimSpace(query))
-	type scored struct {
-		doc   Doc
-		score float64
-	}
-	var hits []scored
-	for i, d := range docs {
+	for i := range docs {
 		score := 0.0
 		for term := range queryTerms {
 			tf := freqs[i][term]
@@ -94,40 +208,9 @@ func Rank(query string, docs []Doc, limit int) []Doc {
 			idf := math.Log(1 + (float64(len(docs))-float64(df[term])+0.5)/(float64(df[term])+0.5))
 			score += idf * tf * (k1 + 1) / (tf + k1*(1-b+b*lengths[i]/avgLen))
 		}
-		if score == 0 {
-			continue
-		}
-		if strings.Contains(strings.ToLower(d.Title), lowerQuery) {
-			score += titleBonus
-		}
-		if strings.Contains(strings.ToLower(d.Summary+" "+d.Content), lowerQuery) {
-			score += contentBonus
-		}
-		score += 0.2 * d.Importance
-		hits = append(hits, scored{doc: d, score: score})
+		scores[i] = score
 	}
-
-	sort.SliceStable(hits, func(i, j int) bool {
-		if hits[i].score != hits[j].score {
-			return hits[i].score > hits[j].score
-		}
-		if hits[i].doc.UpdatedAt != hits[j].doc.UpdatedAt {
-			return hits[i].doc.UpdatedAt > hits[j].doc.UpdatedAt
-		}
-		return hits[i].doc.ID > hits[j].doc.ID
-	})
-	out := make([]Doc, 0, len(hits))
-	for _, h := range hits {
-		out = append(out, h.doc)
-	}
-	return trim(out, limit)
-}
-
-func trim(docs []Doc, limit int) []Doc {
-	if limit > 0 && len(docs) > limit {
-		return docs[:limit]
-	}
-	return docs
+	return scores
 }
 
 // addField 把一段文本按字段权重累加到词频表。

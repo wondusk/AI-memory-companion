@@ -38,13 +38,13 @@ var Actions = map[string]struct{}{
 
 // MemoryPart 摘要 subagent / 文档阅读 agent 产出的记忆部分。
 type MemoryPart struct {
-	Index       int
-	Type        string
-	Title       string
-	Summary     string
-	Content     string
-	Importance  float64
-	SegmentIDs  []int64
+	Index      int
+	Type       string
+	Title      string
+	Summary    string
+	Content    string
+	Importance float64
+	SegmentIDs []int64
 }
 
 // MemoryUpdate 管理 agent 对某个 part 的最终决定。
@@ -71,21 +71,21 @@ type DocumentApply struct {
 
 // ConsolidationReport 每晚整合报告。
 type ConsolidationReport struct {
-	Date             string   `json:"date"`
-	Mode             string   `json:"mode"`
-	SegmentsProcessed int     `json:"segments_processed"`
-	Created          int      `json:"created"`
-	Merged           int      `json:"merged"`
-	Linked           int      `json:"linked"`
-	Ignored          int      `json:"ignored"`
-	Superseded       int      `json:"superseded"`
-	NodeIDs          []int64  `json:"node_ids"`
-	Parts            int      `json:"parts"`
-	DetailRounds     int      `json:"detail_rounds"`
-	DetailRequests   int      `json:"detail_requests"`
-	DocumentID       *int64   `json:"document_id"`
-	OverviewNodeID   *int64   `json:"overview_node_id"`
-	Warnings         []string `json:"warnings"`
+	Date              string   `json:"date"`
+	Mode              string   `json:"mode"`
+	SegmentsProcessed int      `json:"segments_processed"`
+	Created           int      `json:"created"`
+	Merged            int      `json:"merged"`
+	Linked            int      `json:"linked"`
+	Ignored           int      `json:"ignored"`
+	Superseded        int      `json:"superseded"`
+	NodeIDs           []int64  `json:"node_ids"`
+	Parts             int      `json:"parts"`
+	DetailRounds      int      `json:"detail_rounds"`
+	DetailRequests    int      `json:"detail_requests"`
+	DocumentID        *int64   `json:"document_id"`
+	OverviewNodeID    *int64   `json:"overview_node_id"`
+	Warnings          []string `json:"warnings"`
 }
 
 // ToJSON 序列化为报告 JSON。
@@ -289,7 +289,7 @@ func EnsureDayNode(db *sql.DB, dateStr, summary, now string) (int64, error) {
 	if err == nil {
 		if summary != "" {
 			_, err = db.Exec(
-				"UPDATE node SET content = ?, summary = ?, updated_at = ? WHERE id = ?",
+				"UPDATE node SET content = ?, summary = ?, updated_at = ?, embedding = NULL, embedding_model = '' WHERE id = ?",
 				summary, textutil.SummarizeText(summary, MaxSummaryChars), now, id)
 		}
 		return id, err
@@ -466,7 +466,8 @@ func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 			_, err = tx.Exec(`
 				UPDATE node SET content = ?, summary = ?, importance = ?,
 					source_segment_ids = ?, updated_at = ?, step = ?,
-					interval_days = ?, due_at = ?, reps = ?, lapses = ?
+					interval_days = ?, due_at = ?, reps = ?, lapses = ?,
+					embedding = NULL, embedding_model = ''
 				WHERE id = ?`,
 				content, summaryValue, Clamp01(importance),
 				MergeSourceIDs(target.SourceSegmentIDs, ids), opt.Now,
@@ -544,7 +545,7 @@ func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 			}
 			_, err = tx.Exec(`
 				UPDATE node SET title = ?, content = ?, summary = ?, importance = ?,
-					source_segment_ids = ?, updated_at = ? WHERE id = ?`,
+					source_segment_ids = ?, updated_at = ?, embedding = NULL, embedding_model = '' WHERE id = ?`,
 				title, content, summaryValue, Clamp01(importance),
 				MergeSourceIDs(mergeIDsTx(tx, reused), ids), opt.Now, reused)
 			if err != nil {
@@ -717,7 +718,7 @@ func ensureDayNodeTx(q execer, dateStr, summary, now string) (int64, error) {
 	if err == nil {
 		if summary != "" {
 			_, err = q.Exec(
-				"UPDATE node SET content=?, summary=?, updated_at=? WHERE id=?",
+				"UPDATE node SET content=?, summary=?, updated_at=?, embedding=NULL, embedding_model='' WHERE id=?",
 				summary, textutil.SummarizeText(summary, MaxSummaryChars), now, id)
 		}
 		return id, err
