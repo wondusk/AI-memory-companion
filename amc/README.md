@@ -177,6 +177,8 @@ amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标
 
 ## 数据与隐私工具
 
+- **API Key 加密**：保存 key 时优先用 Windows DPAPI 加密写入 data/secret.bin（只有当前 Windows 用户能解），.env 只保留 base_url/model；概览页「API Key」卡片显示当前存储方式，可一键迁移。
+
 - **备份**：概览页「备份数据」→ `data/backups/amc-backup-时间.zip`（数据库 + `.env` + 设置 + 采集排除规则）
 - **导出**：概览页「导出 Markdown」把全部活跃记忆导成一个 `.md`
 - **回收站**：删除节点会先进入回收站（`status=archived`），可在记忆库切到「回收站」恢复；恢复后次日重新进入复习

@@ -21,6 +21,7 @@ const reminders = ref([])
 const logs = ref([])
 const usage = ref(null)
 const autostart = ref(false)
+const keyStorage = ref(null)
 const settings = reactive({ nightly_enabled: true, nightly_time: '22:00', todo_notify: true, update_check: true })
 const appVer = ref('')
 const installed = ref(false)
@@ -76,6 +77,7 @@ async function refresh() {
     }
     logs.value = (await api.logs(80)) || []
     usage.value = await api.usage().catch(() => null)
+    keyStorage.value = await api.keyStorage().catch(() => null)
     const boot = await api.autostart().catch(() => null)
     if (boot) autostart.value = !!boot.enabled
   } catch (err) {
@@ -213,6 +215,24 @@ async function toggleAutostart(on) {
     const r = await api.setAutostart(!!on)
     autostart.value = !!(r && r.enabled)
     notify(autostart.value ? '已开启开机自启' : '已关闭开机自启', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function protectKey() {
+  try {
+    keyStorage.value = await api.protectKey()
+    notify('已用 Windows DPAPI 加密保存 key', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function removeEncryptedKey() {
+  try {
+    keyStorage.value = await api.removeEncryptedKey()
+    notify('已删除加密文件（.env 里的 key 不受影响）', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
   }
@@ -584,6 +604,13 @@ onMounted(() => {
                 </div>
                 <p class="small muted">当前：{{ config?.model || '未配置模型' }}<span v-if="config?.base_url"> @ {{ config.base_url }}</span>；Key 只写入本机 .env。</p>
                 <p v-if="usage" class="small muted">本次运行已用：{{ usage.calls }} 次调用 / 输入 {{ usage.input_tokens }} + 输出 {{ usage.output_tokens }} = {{ usage.total_tokens }} tokens</p>
+                  <div class="row wrap small">
+                    <span class="pill" :class="keyStorage?.encrypted ? 'ok' : 'warn'">
+                      {{ keyStorage?.encrypted ? 'DPAPI 加密存储' : (keyStorage?.env_has_token ? '.env 明文' : '未保存') }}
+                    </span>
+                    <button v-if="!keyStorage?.encrypted && keyStorage?.env_has_token" class="btn sm" @click="protectKey">把 Key 加密存储</button>
+                    <button v-if="keyStorage?.encrypted" class="btn sm ghost" @click="removeEncryptedKey">移除加密</button>
+                  </div>
               </div>
             </div>
 

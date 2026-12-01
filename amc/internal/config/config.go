@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"amc/internal/secret"
 	"time"
 )
 
@@ -91,6 +93,7 @@ func LoadDotEnv(path string) {
 			_ = os.Setenv(key, value)
 		}
 	}
+	ApplyEncryptedToken()
 }
 
 // DBPath 返回数据库位置：MEMORY_DB 优先，否则 root/data/memory.db。
@@ -152,6 +155,21 @@ const (
 
 // EnvFileName 是配置文件名称。
 const EnvFileName = ".env"
+
+// SecretPath 返回 DPAPI 加密的 API Key 文件路径。
+func SecretPath() string {
+	return filepath.Join(RootDir(), "data", "secret.bin")
+}
+
+// ApplyEncryptedToken 如果存在 DPAPI 加密的 key，用它覆盖环境变量。
+func ApplyEncryptedToken() {
+	token, ok, err := secret.Load(SecretPath())
+	if err != nil || !ok || strings.TrimSpace(token) == "" {
+		return
+	}
+	_ = os.Setenv("ANTHROPIC_AUTH_TOKEN", token)
+	_ = os.Setenv("ANTHROPIC_API_KEY", token)
+}
 
 // BackupEnvPath 返回用户级配置备份（%APPDATA%\AI-Memory-Companion\.env）。
 func BackupEnvPath() string {

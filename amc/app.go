@@ -42,6 +42,7 @@ import (
 	"amc/internal/review"
 	"amc/internal/schedule"
 	"amc/internal/scheduler"
+	"amc/internal/secret"
 	"amc/internal/store"
 	"amc/internal/tray"
 	"amc/internal/updater"
@@ -655,6 +656,12 @@ func (a *App) SaveAPIKey(req SaveKeyRequest) (bool, error) {
 		}
 	}
 	if key == "" {
+		// 已有的 key 可能已经加密存在 DPAPI 里，而不是 .env
+		if tok, ok, _ := secret.Load(config.SecretPath()); ok {
+			key = strings.TrimSpace(tok)
+		}
+	}
+	if key == "" {
 		key = existing["ANTHROPIC_AUTH_TOKEN"]
 		if key == "" {
 			key = existing["ANTHROPIC_API_KEY"]
@@ -670,8 +677,12 @@ func (a *App) SaveAPIKey(req SaveKeyRequest) (bool, error) {
 		baseURL = existing["ANTHROPIC_BASE_URL"]
 	}
 
+	// 优先把 key 加密存到 DPAPI；失败才回落到明文 .env
+	encrypted := secret.Save(config.SecretPath(), key) == nil
 	lines := append([]string{}, others...)
-	lines = append(lines, "ANTHROPIC_AUTH_TOKEN="+key)
+	if !encrypted {
+		lines = append(lines, "ANTHROPIC_AUTH_TOKEN="+key)
+	}
 	if model != "" {
 		lines = append(lines, "DEEPSEEK_MODEL="+model)
 	}
@@ -698,6 +709,74 @@ func (a *App) SaveAPIKey(req SaveKeyRequest) (bool, error) {
 	}
 	a.rebuildLLM()
 	return true, nil
+}
+
+// ===== API Key 的存储方式 =====
+
+// keyStorageView 描述 key 当前存在哪里。
+type keyStorageView struct {
+	Encrypted   bool   `json:"encrypted"`
+	Path        string `json:"path"`
+	EnvHasToken bool   `json:"env_has_token"`
+}
+
+func (a *App) keyStorage() keyStorageView {
+	view := keyStorageView{Path: config.SecretPath(), Encrypted: secret.Exists(config.SecretPath())}
+	data, err := os.ReadFile(filepath.Join(config.RootDir(), ".env"))
+	if err == nil {
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "ANTHROPIC_AUTH_TOKEN=") || strings.HasPrefix(trimmed, "ANTHROPIC_API_KEY=") {
+				if strings.TrimSpace(trimmed[strings.Index(trimmed, "=")+1:]) != "" {
+					view.EnvHasToken = true
+				}
+			}
+		}
+	}
+	return view
+}
+
+// GetKeyStorage 返回 key 的存储状态。
+func (a *App) GetKeyStorage() keyStorageView { return a.keyStorage() }
+
+// ProtectKeyStorage 把 .env 里的明文 key 迁移到 DPAPI 加密文件。
+func (a *App) ProtectKeyStorage() (keyStorageView, error) {
+	key := strings.TrimSpace(os.Getenv("ANTHROPIC_AUTH_TOKEN"))
+	if key == "" {
+		key = strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+	}
+	if key == "" {
+		return a.keyStorage(), fmt.Errorf("没有可迁移的 API key，请先保存 key")
+	}
+	if err := secret.Save(config.SecretPath(), key); err != nil {
+		return a.keyStorage(), err
+	}
+	path := filepath.Join(config.RootDir(), ".env")
+	if data, err := os.ReadFile(path); err == nil {
+		var keep []string
+		for _, line := range strings.Split(string(data), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "ANTHROPIC_AUTH_TOKEN=") || strings.HasPrefix(trimmed, "ANTHROPIC_API_KEY=") {
+				continue
+			}
+			keep = append(keep, line)
+		}
+		if err := os.WriteFile(path, []byte(strings.TrimRight(strings.Join(keep, "\n"), "\n")+"\n"), 0o600); err != nil {
+			return a.keyStorage(), err
+		}
+	}
+	_ = os.Setenv("ANTHROPIC_AUTH_TOKEN", key)
+	logging.Info("API key 已迁移到 DPAPI 加密存储")
+	return a.keyStorage(), nil
+}
+
+// RemoveEncryptedKey 删除 DPAPI 加密文件（key 仍可能在 .env 中）。
+func (a *App) RemoveEncryptedKey() (keyStorageView, error) {
+	if err := secret.Remove(config.SecretPath()); err != nil {
+		return a.keyStorage(), err
+	}
+	logging.Info("DPAPI 加密的 API key 已删除")
+	return a.keyStorage(), nil
 }
 
 // ===== 记忆库 =====

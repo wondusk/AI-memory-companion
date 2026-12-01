@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"amc/internal/secret"
 )
 
 func readEnvForTest(t *testing.T, dir string) string {
@@ -37,8 +39,12 @@ func TestSaveAPIKeyKeepsModelAndBase(t *testing.T) {
 	if !strings.Contains(got, "ANTHROPIC_BASE_URL=https://models.sjtu.edu.cn/api/v1") {
 		t.Errorf("base url lost:\n%s", got)
 	}
-	if !strings.Contains(got, "ANTHROPIC_AUTH_TOKEN=sk-new-key") {
-		t.Errorf("key not updated:\n%s", got)
+	if strings.Contains(got, "ANTHROPIC_AUTH_TOKEN=") {
+		t.Errorf("key should be encrypted, not written in .env:\n%s", got)
+	}
+	tok, ok, err := secret.Load(filepath.Join(dir, "data", "secret.bin"))
+	if err != nil || !ok || tok != "sk-new-key" {
+		t.Errorf("encrypted key not saved: tok=%q ok=%v err=%v", tok, ok, err)
 	}
 
 	// 空 key + 空 model/base：全部保留
@@ -46,10 +52,12 @@ func TestSaveAPIKeyKeepsModelAndBase(t *testing.T) {
 		t.Fatalf("SaveAPIKey empty: %v", err)
 	}
 	got = readEnvForTest(t, dir)
-	if !strings.Contains(got, "ANTHROPIC_AUTH_TOKEN=sk-new-key") ||
-		!strings.Contains(got, "DEEPSEEK_MODEL=deepseek-chat") ||
+	if !strings.Contains(got, "DEEPSEEK_MODEL=deepseek-chat") ||
 		!strings.Contains(got, "ANTHROPIC_BASE_URL=https://models.sjtu.edu.cn/api/v1") {
-		t.Errorf("empty request should keep everything:\n%s", got)
+		t.Errorf("empty request should keep model/base:\n%s", got)
+	}
+	if tok, ok, err := secret.Load(filepath.Join(dir, "data", "secret.bin")); err != nil || !ok || tok != "sk-new-key" {
+		t.Errorf("empty request must not drop encrypted key: tok=%q ok=%v err=%v", tok, ok, err)
 	}
 
 	// 显式改 model/base：应覆盖
