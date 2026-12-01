@@ -52,10 +52,11 @@
 python -m pip install -r requirements.txt
 ```
 
-若直连 PyPI 出现 SSL 错误，改用镜像：
+`setup.bat` 会依次尝试清华、阿里云、腾讯云和官方 PyPI，前一个失败自动换下一个；
+也可以用 `AMC_PIP_INDEX_URL` 指定自己的镜像。手动安装时若某个镜像不可用，直接换一个：
 
 ```bash
-python -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+python -m pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
 ```
 
 ## 配置
@@ -152,7 +153,7 @@ python -m pytest -q
 
 第一次使用先双击 `setup.bat`：
 
-- 安装 `requirements.txt`（清华镜像）
+- 安装 `requirements.txt`（自动尝试多个 PyPI 镜像）
 - 创建 `.env` 并提示输入 DeepSeek key
 - 自动寻找/复制 Umi 的 Paddle/Rapid OCR 插件到 `vendor/`
 - 下载并解压 Vosk 中文小模型到 `models/`
