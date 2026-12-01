@@ -37,6 +37,8 @@ export function CheckOCR(arg1:string,arg2:string):Promise<ocr.Info>;
 
 export function CheckUpdate():Promise<updater.Release>;
 
+export function ConsolidationReports(arg1:number):Promise<main.reportsView>;
+
 export function CreateBackup():Promise<string>;
 
 export function DeleteDocument(arg1:number):Promise<boolean>;

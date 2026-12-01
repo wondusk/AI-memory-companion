@@ -7,6 +7,7 @@ import Memory from './views/Memory.vue'
 import Chat from './views/Chat.vue'
 import DocGen from './views/DocGen.vue'
 import Graph from './views/Graph.vue'
+import Reports from './views/Reports.vue'
 import Capture from './views/Capture.vue'
 import Guide from './views/Guide.vue'
 import Settings from './views/Settings.vue'
@@ -84,7 +85,7 @@ provide('setMode', setMode)
 
 const views = {
   dashboard: Dashboard, memory: Memory, chat: Chat, doc: DocGen,
-  graph: Graph, capture: Capture, guide: Guide, settings: Settings,
+  graph: Graph, reports: Reports, capture: Capture, guide: Guide, settings: Settings,
 }
 const currentView = computed(() => views[tab.value] || Dashboard)
 
@@ -94,6 +95,7 @@ const navItems = [
   { key: 'chat', icon: 'chat', label: '记忆助手' },
   { key: 'doc', icon: 'pen', label: '写作' },
   { key: 'graph', icon: 'graph', label: '图谱' },
+  { key: 'reports', icon: 'file', label: '报告' },
   { key: 'capture', icon: 'scan', label: '采集' },
   { key: 'guide', icon: 'book', label: '功能说明' },
 ]

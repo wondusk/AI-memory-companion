@@ -796,6 +796,26 @@ func (a *App) RemoveEncryptedKey() (keyStorageView, error) {
 	return a.keyStorage(), nil
 }
 
+// ===== 整合报告 =====
+
+// reportsView 是报告列表与汇总。
+type reportsView struct {
+	Rows  []memory.ReportRow `json:"rows"`
+	Stats memory.ReportStats `json:"stats"`
+}
+
+// ConsolidationReports 返回最近的夜间整合报告。
+func (a *App) ConsolidationReports(limit int) (reportsView, error) {
+	if err := a.ensureDB(); err != nil {
+		return reportsView{}, err
+	}
+	rows, err := memory.ListReports(a.db, limit)
+	if err != nil {
+		return reportsView{}, err
+	}
+	return reportsView{Rows: rows, Stats: memory.SummarizeReports(rows)}, nil
+}
+
 // ===== 记忆库 =====
 
 // ListNodes 列出节点。

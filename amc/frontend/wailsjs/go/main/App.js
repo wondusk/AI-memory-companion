@@ -50,6 +50,10 @@ export function CheckUpdate() {
   return window['go']['main']['App']['CheckUpdate']();
 }
 
+export function ConsolidationReports(arg1) {
+  return window['go']['main']['App']['ConsolidationReports'](arg1);
+}
+
 export function CreateBackup() {
   return window['go']['main']['App']['CreateBackup']();
 }

@@ -642,6 +642,38 @@ export namespace main {
 	        this.env_has_token = source["env_has_token"];
 	    }
 	}
+	export class reportsView {
+	    rows: memory.ReportRow[];
+	    stats: memory.ReportStats;
+	
+	    static createFrom(source: any = {}) {
+	        return new reportsView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.rows = this.convertValues(source["rows"], memory.ReportRow);
+	        this.stats = this.convertValues(source["stats"], memory.ReportStats);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 
 }
 
@@ -953,6 +985,67 @@ export namespace memory {
 	        this.status = source["status"];
 	        this.due_at = source["due_at"];
 	        this.updated_at = source["updated_at"];
+	    }
+	}
+	
+	export class ReportRow {
+	    date: string;
+	    created_at: string;
+	    report: graph.ConsolidationReport;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReportRow(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.date = source["date"];
+	        this.created_at = source["created_at"];
+	        this.report = this.convertValues(source["report"], graph.ConsolidationReport);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ReportStats {
+	    days: number;
+	    segments: number;
+	    created: number;
+	    merged: number;
+	    linked: number;
+	    ignored: number;
+	    superseded: number;
+	    warnings: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new ReportStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.days = source["days"];
+	        this.segments = source["segments"];
+	        this.created = source["created"];
+	        this.merged = source["merged"];
+	        this.linked = source["linked"];
+	        this.ignored = source["ignored"];
+	        this.superseded = source["superseded"];
+	        this.warnings = source["warnings"];
 	    }
 	}
 
