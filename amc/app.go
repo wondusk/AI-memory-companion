@@ -889,7 +889,7 @@ func (a *App) ApplyProposal(p memory.Proposal) (bool, error) {
 	}
 	switch p.Action {
 	case "delete":
-		return scheduler.DeleteNode(a.db, p.NodeID)
+		return memory.ArchiveNode(a.db, p.NodeID, time.Now())
 	case "update":
 		opt := memory.UpdateOptions{Today: today()}
 		if p.Title != "" {
@@ -1313,6 +1313,36 @@ func (a *App) TestLLM() (map[string]any, error) {
 		"model":      a.client.Config.Model,
 		"base_url":   a.client.Config.BaseURL,
 	}, nil
+}
+
+// ===== 回收站 =====
+
+// ArchiveNode 把节点移入回收站（可在记忆库的「回收站」里恢复）。
+func (a *App) ArchiveNode(nodeID int64) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	ok, err := memory.ArchiveNode(a.db, nodeID, time.Now())
+	if err == nil && ok {
+		logging.Info("节点 %d 已移入回收站", nodeID)
+	}
+	return ok, err
+}
+
+// RestoreNode 从回收站恢复节点。
+func (a *App) RestoreNode(nodeID int64) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	return memory.RestoreNode(a.db, nodeID, today())
+}
+
+// ListArchivedNodes 列出回收站节点。
+func (a *App) ListArchivedNodes() ([]memory.NodeView, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	return memory.ListArchived(a.db, 200)
 }
 
 // ===== 备份 / 导出 / 开机自启 =====

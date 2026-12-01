@@ -97,13 +97,13 @@ type NodeDetailView struct {
 
 func getRow(db *sql.DB, id int64) (*struct {
 	title, content, summary, nodeType, status string
-	importance                               float64
-	dueAt                                    sql.NullString
+	importance                                float64
+	dueAt                                     sql.NullString
 }, error) {
 	var row struct {
 		title, content, summary, nodeType, status string
-		importance                               float64
-		dueAt                                    sql.NullString
+		importance                                float64
+		dueAt                                     sql.NullString
 	}
 	err := db.QueryRow(
 		"SELECT title, content, summary, type, status, importance, due_at FROM node WHERE id=?",
@@ -493,3 +493,68 @@ func TodoReminders(db *sql.DB, until string) ([]NodeView, error) {
 }
 
 var _ = agent.NodeBrief{}
+
+// reviewMinImportance 与 graph.ReviewMinImportance 保持一致（0.3）。
+const reviewMinImportance = 0.3
+
+// ===== 回收站 =====
+
+// ArchiveNode 把节点移入回收站：status=archived 并移出复习队列。
+func ArchiveNode(db *sql.DB, nodeID int64, now time.Time) (bool, error) {
+	res, err := db.Exec(`UPDATE node SET status='archived', due_at=NULL, updated_at=?
+		WHERE id=? AND type!='day' AND status!='archived'`,
+		now.Format("2006-01-02T15:04:05"), nodeID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// RestoreNode 从回收站恢复节点；可复习的节点次日重新到期。
+func RestoreNode(db *sql.DB, nodeID int64, today time.Time) (bool, error) {
+	var typ string
+	var importance float64
+	err := db.QueryRow("SELECT type, importance FROM node WHERE id=?", nodeID).Scan(&typ, &importance)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var due sql.NullString
+	if typ != "day" && typ != "todo" && typ != "person" && importance >= reviewMinImportance {
+		due = sql.NullString{String: today.AddDate(0, 0, 1).Format("2006-01-02"), Valid: true}
+	}
+	res, err := db.Exec(`UPDATE node SET status='active', due_at=?, updated_at=?
+		WHERE id=? AND status='archived'`,
+		due, time.Now().Format("2006-01-02T15:04:05"), nodeID)
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ListArchived 列出回收站里的节点。
+func ListArchived(db *sql.DB, limit int) ([]NodeView, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := db.Query(`SELECT id, type, title, summary, importance, status,
+		COALESCE(due_at,''), updated_at FROM node WHERE status='archived'
+		ORDER BY updated_at DESC, id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []NodeView
+	for rows.Next() {
+		var v NodeView
+		if err := rows.Scan(&v.ID, &v.Type, &v.Title, &v.Summary, &v.Importance, &v.Status, &v.DueAt, &v.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}

@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, provide, ref } from 'vue'
+import { computed, onMounted, provide, ref, watch } from 'vue'
 import { api, formatError } from './api'
 import AppIcon from './components/AppIcon.vue'
 import Dashboard from './views/Dashboard.vue'
@@ -11,6 +11,15 @@ import Guide from './views/Guide.vue'
 import Pet from './views/Pet.vue'
 
 const mode = ref('center')
+const theme = ref(localStorage.getItem('amc-theme') || 'warm')
+function applyTheme() {
+  document.documentElement.dataset.theme = theme.value === 'dark' ? 'dark' : 'warm'
+}
+watch(theme, (v) => {
+  localStorage.setItem('amc-theme', v)
+  applyTheme()
+})
+onMounted(applyTheme)
 const tab = ref('dashboard')
 const toast = ref(null)
 const fatal = ref('')
@@ -84,6 +93,9 @@ async function openCenter() {
           @click="toggleMode"
         >
           <AppIcon :name="mode === 'pet' ? 'cards' : 'heart'" :size="15" />
+        </button>
+        <button :title="theme === 'dark' ? '切换浅色' : '切换深色'" :aria-label="theme === 'dark' ? '切换浅色' : '切换深色'" @click="theme = theme === 'dark' ? 'warm' : 'dark'">
+          <AppIcon name="moon" :size="15" />
         </button>
         <button title="最小化" aria-label="最小化" @click="api.minimise()">—</button>
         <button class="close" title="退出" aria-label="退出" @click="api.quit()">×</button>

@@ -905,3 +905,29 @@ select { cursor: pointer; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* 深色主题 */
+html[data-theme="dark"] {
+  --bg: #171614;
+  --bg-deep: #121110;
+  --surface: #201e1b;
+  --surface-2: #26231f;
+  --surface-3: #2d2925;
+  --line: #35302a;
+  --line-strong: #453d34;
+  --text: #ece3d6;
+  --text-soft: #c9bda9;
+  --muted: #9a8c78;
+  --accent: #e08356;
+  --accent-strong: #ef9769;
+  --accent-soft: #3a2a21;
+  --accent-ink: #f3c4a6;
+  --gold: #d9a85c;
+  --gold-soft: #332a1d;
+  --ok: #6fbf94;
+  --ok-soft: #1e2f26;
+  --warn: #e0b25f;
+  --warn-soft: #332a18;
+  --danger: #e07b72;
+  --danger-soft: #3a2220;
+}

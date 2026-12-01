@@ -9,6 +9,7 @@ const focusNode = inject('focusNode', null)
 const nodes = ref([])
 const query = ref('')
 const typeFilter = ref('all')
+const statusFilter = ref('active')
 const selected = ref(null)
 const detail = ref(null)
 const loading = ref(false)
@@ -28,7 +29,10 @@ const typeFilters = [
 
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
+  const wantArchived = statusFilter.value === 'archived'
   return (nodes.value || []).filter(n => {
+    const archived = n.status === 'archived'
+    if (wantArchived !== archived) return false
     if (typeFilter.value !== 'all' && n.type !== typeFilter.value) return false
     if (!q) return true
     return n.title.toLowerCase().includes(q) || (n.summary || '').toLowerCase().includes(q) || n.type.includes(q)
@@ -131,11 +135,44 @@ async function setImportance(level) {
   }
 }
 
-async function remove() {
+async function restoreNode() {
   if (!detail.value) return
-  if (!confirm(`删除节点「${detail.value.title}」？边、复习记录与卡片会级联删除。`)) return
+  busy.value = true
+  try {
+    await api.restoreNode(detail.value.id)
+    notify('已从回收站恢复，明天会重新进入复习', 'ok')
+    selected.value = null
+    detail.value = null
+    await load()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function purgeNode() {
+  if (!detail.value) return
+  if (!confirm(`永久删除「${detail.value.title}」？边、复习记录与卡片会一并删除，无法恢复。`)) return
+  busy.value = true
   try {
     await api.deleteNode(detail.value.id)
+    notify('已永久删除', 'ok')
+    selected.value = null
+    detail.value = null
+    await load()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function remove() {
+  if (!detail.value) return
+  if (!confirm(`把「${detail.value.title}」移入回收站？可以稍后在「回收站」里恢复。`)) return
+  try {
+    await api.archiveNode(detail.value.id)
     notify('已删除', 'ok')
     detail.value = null
     selected.value = null
@@ -183,6 +220,10 @@ watch(focusNode, async (id) => {
             :class="{ active: typeFilter === t.key }"
             @click="typeFilter = t.key"
           >{{ t.label }}</button>
+        </div>
+        <div class="type-chips" style="margin-top:6px">
+          <button class="chip" :class="{ active: statusFilter === 'active' }" @click="statusFilter = 'active'">活跃</button>
+          <button class="chip" :class="{ active: statusFilter === 'archived' }" @click="statusFilter = 'archived'">回收站</button>
         </div>
 
         <div class="memory-scroll scroll">
@@ -263,7 +304,11 @@ watch(focusNode, async (id) => {
               <button class="btn ghost sm" @click="setImportance('normal')">一般</button>
               <button class="btn ghost sm" @click="setImportance('low')">不重要</button>
               <span class="grow"></span>
-              <button class="btn danger sm" @click="remove">删除</button>
+              <template v-if="detail.status === 'archived'">
+                <button class="btn primary sm" :disabled="busy" @click="restoreNode">恢复</button>
+                <button class="btn danger sm" :disabled="busy" @click="purgeNode">永久删除</button>
+              </template>
+              <button v-else class="btn danger sm" :disabled="busy" @click="remove">移入回收站</button>
             </div>
           </div>
 
