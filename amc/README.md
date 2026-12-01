@@ -12,7 +12,7 @@ Go + Wails v2 + Vue 3 的完整重写：白天采集 → 本地脱敏 → 夜间
 | `-tags vosk` | **19.2 MB** | 4 个 Vosk DLL | 额外包含麦克风/系统回环录音 + Vosk 转写 |
 | `-tags vosk,embedded`（发布版） | **110.5 MB** | **无** | 模型 + Vosk 运行时全部内嵌，单文件分发 |
 
-发布版 `dist/AI-Memory-Companion-0.2.1-portable.zip`（**61.9 MB**）里只有一个 `amc.exe`：
+发布版 `dist/AI-Memory-Companion-0.2.2-portable.zip`（**约 66 MB**）里只有一个 `amc.exe`：
 
 - 模型（65.1 MB，zip 41.9 MB）经 `go:embed` 内嵌，首启解压到 exe 同目录的 `models/`。
 - Vosk 运行时（`libvosk.dll` 等 4 个 DLL，共 51.5 MB）同样内嵌，首启释放到 `%LOCALAPPDATA%\AI-Memory-Companion\vosk-runtime\`。
@@ -56,7 +56,7 @@ go build -o build/bin/amc-cli.exe ./cmd/amc
 
 # 全内嵌单文件构建（发布用；需要 Zig 与 third_party/vosk 的运行时 DLL）
 powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1
-powershell -ExecutionPolicy Bypass -File packaging/package.ps1   # 产出 dist/AI-Memory-Companion-0.2.1-portable.zip
+powershell -ExecutionPolicy Bypass -File packaging/package.ps1   # 产出 dist/AI-Memory-Companion-0.2.2-portable.zip
 
 # 仅带录音（DLL 外置）
 powershell -ExecutionPolicy Bypass -File packaging/build-vosk.ps1
@@ -83,14 +83,14 @@ $env:GOPROXY="https://goproxy.cn,direct"
 
 ## 安装包
 
-`dist/AI-Memory-Companion-Setup-0.2.1.exe`（**55.3 MB**，NSIS + LZMA）：
+`dist/AI-Memory-Companion-Setup-0.2.2.exe`（**约 58 MB**，NSIS + LZMA）：
 
 - 按用户安装（`RequestExecutionLevel user`，无需管理员）到 `%LOCALAPPDATA%\Programs\AIMemoryCompanion`
 - 桌面快捷方式 + 开始菜单（含「卸载 AI 记忆增强伙伴」）
 - 注册表写入 `HKCU\...\Uninstall\AIMemoryCompanion`，可在「应用和功能」里卸载
 - **重装不丢配置**：安装过程不覆盖 `.env`（会备份为 `.env.preinstall`）；卸载默认保留 `data/`、`models/`、`.env`，只有用户明确选择"删除"或传 `/PURGEDATA` 才会清空
 - 额外保险：保存 API Key 时会把配置同步备份到 `%APPDATA%\AI-Memory-Companion\.env`；若安装目录的 `.env` 丢失（换目录重装、误删），启动时自动恢复
-- 静默安装：`AI-Memory-Companion-Setup-0.2.1.exe /S /D=C:/path`；静默卸载：`uninstall.exe /S`（保留配置）；`uninstall.exe /S /PURGEDATA`（连数据一起删）
+- 静默安装：`AI-Memory-Companion-Setup-0.2.2.exe /S /D=C:/path`；静默卸载：`uninstall.exe /S`（保留配置）；`uninstall.exe /S /PURGEDATA`（连数据一起删）
 
 ## 运行
 
