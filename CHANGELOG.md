@@ -4,9 +4,8 @@
 
 ### 构建与维护
 
-- 版本号唯一来源改为 `amc/wails.json` 的 `info.productVersion`：打包与安装器脚本自动读取并校验，NSIS 通过 `/DAPP_VERSION` 传入，Release 工作流校验 tag / 手动输入与之一致
+- 版本号唯一来源改为 `amc/wails.json` 的 `info.productVersion`：打包与安装器脚本自动读取并校验，NSIS 通过 `/DAPP_VERSION` 传入
 - `setup.bat` 安装依赖时依次尝试清华、阿里云、腾讯云和官方 PyPI，某个镜像不可用时自动换下一个；可用 `AMC_PIP_INDEX_URL` 指定固定镜像
-- CI 的「前端 dist 是否最新」检查改为强制（忽略行尾差异），前端改动忘记提交 `frontend/dist` 会直接失败
 - 新增 Go 核心包测试：`internal/agent`（摘要解析/分批合并/详情请求/文档阅读）、`internal/pipeline`（日期筛选/整合写图/文档导入/摘要回填）、`internal/nightly`（离线卡片/云端整合/legacy 待处理文档提示）
 
 ## v0.2.1 — 2026-11-30
