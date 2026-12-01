@@ -10,6 +10,7 @@ import (
 	"amc/internal/config"
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/logging"
 )
 
 // errToolProtocol 表示模型没有按 tools 协议提交决策，需要回退 JSON 路径。
@@ -177,6 +178,7 @@ func planUpdatesWithTools(db *sql.DB, client *llm.Client, parts []graph.MemoryPa
 			if len(decisions) == 0 {
 				return ManagerResult{}, fmt.Errorf("%w: submit_decisions 没有有效决策", errToolProtocol)
 			}
+			logging.Info("记忆管理使用原生 tools：%d 个决策，详情 %d 轮", len(decisions), rounds)
 			return finalizeManagerResult(parts, decisions, details, rounds, warnings)
 		}
 

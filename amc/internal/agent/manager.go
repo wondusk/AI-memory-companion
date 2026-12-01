@@ -13,6 +13,7 @@ import (
 	"amc/internal/config"
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/logging"
 	"amc/internal/retrieval"
 	"amc/internal/textutil"
 )
@@ -439,6 +440,7 @@ func PlanUpdates(db *sql.DB, client *llm.Client, parts []graph.MemoryPart, conte
 			return ManagerResult{}, toolErr
 		}
 		// 网关不支持 tools 或模型没按协议调用：回退到 JSON 两步路径。
+		logging.Warn("原生 tools 不可用，回退 JSON 路径：%v", toolErr)
 	}
 	index, err := BuildNodeIndex(db, parts, NodeIndexLimit, "")
 	if err != nil {
