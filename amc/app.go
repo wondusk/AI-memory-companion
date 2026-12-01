@@ -30,6 +30,7 @@ import (
 	"amc/internal/logging"
 	"amc/internal/memory"
 	"amc/internal/nightly"
+	"amc/internal/notify"
 	"amc/internal/ocr"
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
@@ -62,8 +63,11 @@ type App struct {
 
 // Settings 持久化设置。
 type Settings struct {
-	NightlyEnabled bool   `json:"nightly_enabled"`
-	NightlyTime    string `json:"nightly_time"`
+	NightlyEnabled  bool   `json:"nightly_enabled"`
+	NightlyTime     string `json:"nightly_time"`
+	ReminderEnabled bool   `json:"reminder_enabled"`
+	ReminderMorning string `json:"reminder_morning"`
+	ReminderEvening string `json:"reminder_evening"`
 }
 
 // NewApp 创建应用。
@@ -84,6 +88,7 @@ func (a *App) startup(ctx context.Context) {
 	}
 	a.registerHotkey()
 	a.startTray()
+	go a.reminderLoop()
 	a.startScheduler()
 	go a.ensureModels()
 }
@@ -152,12 +157,19 @@ func (a *App) settingsPath() string {
 }
 
 func (a *App) loadSettings() Settings {
-	s := Settings{NightlyEnabled: true, NightlyTime: "22:00"}
+	s := Settings{NightlyEnabled: true, NightlyTime: "22:00", ReminderEnabled: true,
+		ReminderMorning: "09:00", ReminderEvening: "20:00"}
 	if data, err := os.ReadFile(a.settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
 	}
 	if s.NightlyTime == "" {
 		s.NightlyTime = "22:00"
+	}
+	if s.ReminderMorning == "" {
+		s.ReminderMorning = "09:00"
+	}
+	if s.ReminderEvening == "" {
+		s.ReminderEvening = "20:00"
 	}
 	return s
 }
@@ -169,6 +181,12 @@ func (a *App) GetSettings() Settings { return a.loadSettings() }
 func (a *App) SaveSettings(s Settings) (Settings, error) {
 	if s.NightlyTime == "" {
 		s.NightlyTime = "22:00"
+	}
+	if s.ReminderMorning == "" {
+		s.ReminderMorning = "09:00"
+	}
+	if s.ReminderEvening == "" {
+		s.ReminderEvening = "20:00"
 	}
 	if err := os.MkdirAll(filepath.Dir(a.settingsPath()), 0o755); err != nil {
 		return s, err
@@ -182,6 +200,50 @@ func (a *App) SaveSettings(s Settings) (Settings, error) {
 		a.nightlyRunner.Update(hour, minute, s.NightlyEnabled)
 	}
 	return a.loadSettings(), nil
+}
+
+// reminderLoop 在设定的时间点检查到期卡片并弹通知。
+func (a *App) reminderLoop() {
+	sent := map[string]bool{}
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	fire := func(slot, hhmm string, now time.Time) {
+		if strings.TrimSpace(hhmm) == "" {
+			return
+		}
+		hour, minute, ok := schedule.ParseTime(hhmm)
+		if !ok {
+			return
+		}
+		target := time.Date(now.Year(), now.Month(), now.Day(), hour, minute, 0, 0, now.Location())
+		if now.Before(target) || now.Sub(target) > 30*time.Minute {
+			return
+		}
+		key := now.Format("2006-01-02") + ":" + slot
+		if sent[key] {
+			return
+		}
+		sent[key] = true
+		a.mu.Lock()
+		db := a.db
+		a.mu.Unlock()
+		if db == nil {
+			return
+		}
+		due, err := scheduler.SelectDue(db, now, 500)
+		if err != nil || len(due) == 0 {
+			return
+		}
+		_ = notify.Send("今天有记忆要复习", fmt.Sprintf("有 %d 张卡片到期，点托盘「桌宠模式」开始复习。", len(due)))
+	}
+	for now := range ticker.C {
+		s := a.loadSettings()
+		if !s.ReminderEnabled {
+			continue
+		}
+		fire("morning", s.ReminderMorning, now)
+		fire("evening", s.ReminderEvening, now)
+	}
 }
 
 func (a *App) startScheduler() {
@@ -218,6 +280,20 @@ func (a *App) startTray() {
 		},
 		Nightly: func() {
 			_, _ = a.RunNightly("", false)
+		},
+		ToggleCapture: func() {
+			a.mu.Lock()
+			running := a.captureCancel != nil
+			a.mu.Unlock()
+			if running {
+				_ = a.StopCapture()
+				return
+			}
+			_, _ = a.StartCapture(CaptureOptions{Engine: "auto", Interval: 2})
+		},
+		OpenLog: func() {
+			path := filepath.Join(config.RootDir(), "data", "app.log")
+			_ = exec.Command("notepad.exe", path).Start()
 		},
 		Quit: func() {
 			a.Quit()
@@ -888,6 +964,7 @@ func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
 	if opt.Engine == "windows" || opt.Engine == "umi" {
 		a.captureStatus.Backend = opt.Engine
 	}
+	tray.SetTooltip("AI 记忆增强伙伴 · 正在采集（" + a.captureStatus.Backend + "）")
 	go func() {
 		_ = reader.Run(ctx, func(status string, result *capture.IngestResult) {
 			a.mu.Lock()
@@ -924,6 +1001,7 @@ func (a *App) StopCapture() CaptureStatus {
 		a.ocrEngine = nil
 	}
 	a.captureStatus.Running = false
+	tray.SetTooltip("AI 记忆增强伙伴 · 采集已暂停")
 	return a.captureStatus
 }
 

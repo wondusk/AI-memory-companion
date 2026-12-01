@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onMounted, reactive, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 
@@ -128,7 +128,39 @@ async function aiRewrite() {
   }
 }
 
+// 键盘操作：空格显示答案，1/2/3 反馈，Esc 跳过
+function onKey(e) {
+  const tag = (e.target && e.target.tagName) || ''
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(tag) || editing.value) return
+  if (!card.value) return
+  if (e.key === ' ' || e.code === 'Space' || e.key === 'Enter') {
+    if (!revealed.value) {
+      e.preventDefault()
+      revealed.value = true
+    }
+    return
+  }
+  if (e.key === 'Escape') {
+    e.preventDefault()
+    next()
+    return
+  }
+  if (!revealed.value) return
+  if (e.key === '1') {
+    e.preventDefault()
+    send('remembered')
+  } else if (e.key === '2') {
+    e.preventDefault()
+    send('fuzzy')
+  } else if (e.key === '3') {
+    e.preventDefault()
+    send('forgot')
+  }
+}
+
 onMounted(load)
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
 </script>
 
 <template>
@@ -178,6 +210,7 @@ onMounted(load)
             <button class="btn ghost skip" :disabled="busy" @click="next">跳过这张</button>
           </div>
         </template>
+        <p class="hint small muted">空格 显示答案 · 1 记得 / 2 模糊 / 3 不记得 · Esc 跳过</p>
 
         <div v-if="editing" class="col" style="border-top:1px solid var(--line);padding-top:14px">
           <div class="field"><label>标题</label><input v-model="form.title" /></div>
