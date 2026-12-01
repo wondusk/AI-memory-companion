@@ -96,6 +96,8 @@ amc stats / demo</pre>
           <span class="pill">Umi-OCR HTTP</span>
           <span class="pill">Windows 系统 OCR</span>
           <span class="pill">Vosk（内嵌模型）</span>
+          <span class="pill accent">llama.cpp（语义检索）</span>
+          <span class="pill">bge-small-zh-v1.5</span>
           <span class="pill">WebView2</span>
         </div>
         <p class="small muted" style="margin-top:12px;margin-bottom:0">

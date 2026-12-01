@@ -31,6 +31,7 @@ const updating = ref(false)
 const embedStatus = ref(null)
 const embedBusy = ref(false)
 const embedText = ref('')
+const embedReady = computed(() => !!(embedStatus.value?.runtime_ready && embedStatus.value?.model_ready))
 const settingsOpen = ref(false)
 const keyInput = ref(null)
 const captureInput = ref(null)
@@ -610,7 +611,7 @@ onMounted(() => {
           <span class="acc-icon"><AppIcon name="settings" :size="17" /></span>
           <span>
             <span class="acc-title">设置与数据</span>
-            <span class="acc-desc">API Key、定时任务、演示数据、日志与已导入文档</span>
+            <span class="acc-desc">API Key、定时任务、语义检索、演示数据、日志与已导入文档</span>
           </span>
           <span class="acc-arrow"><AppIcon name="chevron" :size="16" /></span>
         </button>
@@ -713,9 +714,11 @@ onMounted(() => {
                 <div class="divider"></div>
                 <div class="col" style="gap:8px">
                   <div class="small" style="font-weight:700">语义检索</div>
-                  <div class="small muted">
-                    {{ embedStatus?.running ? '运行中' : (embedStatus?.runtime_ready && embedStatus?.model_ready ? '已就绪' : '未安装') }}
-                    · 已生成 {{ embedStatus?.embedded ?? 0 }} 条 / 待生成 {{ embedStatus?.pending ?? 0 }} 条
+                  <div class="row small wrap" style="gap:8px;align-items:center">
+                    <span class="pill" :class="embedStatus?.running ? 'ok' : (embedReady ? '' : 'warn')">
+                      {{ embedStatus?.running ? '运行中' : (embedReady ? '已就绪' : '未安装') }}
+                    </span>
+                    <span class="muted">已生成 {{ embedStatus?.embedded ?? 0 }} 条 / 待生成 {{ embedStatus?.pending ?? 0 }} 条</span>
                   </div>
                   <p class="small muted" style="margin:0">本地向量模型（约 26 MB）按意思找回记忆；未安装时自动使用关键词检索。</p>
                   <div class="row wrap">

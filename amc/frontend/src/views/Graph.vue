@@ -13,6 +13,11 @@ const nodes = ref([])
 const edges = ref([])
 const typeFilter = ref('all')
 const selected = ref(null)
+const hovered = ref(null)
+const search = ref('')
+const scale = ref(1)
+const panX = ref(0)
+const panY = ref(0)
 const W = 960
 const H = 600
 
@@ -28,6 +33,13 @@ const typeFilters = [
 ]
 
 const selectedNode = computed(() => nodes.value.find(n => n.id === selected.value) || null)
+
+const legend = [
+  { key: 'related', label: '关联' },
+  { key: 'part_of', label: '从属' },
+  { key: 'causes', label: '因果' },
+  { key: 'similar', label: '语义相似' },
+]
 
 async function load() {
   loading.value = true
@@ -137,6 +149,87 @@ const visibleEdges = computed(() => {
   return edges.value.filter(l => ids.has(l.s.id) && ids.has(l.t.id))
 })
 
+const activeId = computed(() => hovered.value || selected.value)
+const transform = computed(() => `translate(${panX.value} ${panY.value}) scale(${scale.value})`)
+const searchMatches = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  if (!q) return new Set()
+  return new Set(nodes.value.filter(n => n.title.toLowerCase().includes(q)).map(n => n.id))
+})
+const neighborIDs = computed(() => {
+  const id = activeId.value
+  if (!id) return null
+  const set = new Set([id])
+  for (const l of visibleEdges.value) {
+    if (l.s.id === id) set.add(l.t.id)
+    if (l.t.id === id) set.add(l.s.id)
+  }
+  return set
+})
+
+function nodeState(n) {
+  const cls = { dim: false, match: false }
+  if (search.value.trim() && searchMatches.value.has(n.id)) cls.match = true
+  if (neighborIDs.value && !neighborIDs.value.has(n.id)) cls.dim = true
+  return cls
+}
+
+function edgeState(l) {
+  const id = activeId.value
+  return { dim: !!id && l.s.id !== id && l.t.id !== id }
+}
+
+function resetView() {
+  scale.value = 1
+  panX.value = 0
+  panY.value = 0
+}
+
+function focusMatch() {
+  const q = search.value.trim().toLowerCase()
+  if (!q) return
+  const hit = nodes.value.find(n => n.title.toLowerCase().includes(q))
+  if (!hit) return
+  selected.value = hit.id
+  scale.value = 1.8
+  panX.value = W / 2 - hit.x * scale.value
+  panY.value = H / 2 - hit.y * scale.value
+}
+
+let drag = null
+
+function onWheel(e) {
+  e.preventDefault()
+  const rect = e.currentTarget.getBoundingClientRect()
+  const mx = (e.clientX - rect.left) * (W / rect.width)
+  const my = (e.clientY - rect.top) * (H / rect.height)
+  const next = Math.min(4, Math.max(1, scale.value * (e.deltaY < 0 ? 1.15 : 0.87)))
+  panX.value = mx - (mx - panX.value) * (next / scale.value)
+  panY.value = my - (my - panY.value) * (next / scale.value)
+  scale.value = next
+}
+
+function onPanStart(e) {
+  if (e.target.closest('.graph-node')) return
+  drag = { x: e.clientX, y: e.clientY, panX: panX.value, panY: panY.value }
+  e.currentTarget.setPointerCapture?.(e.pointerId)
+}
+
+function onPanMove(e) {
+  if (!drag) return
+  const rect = e.currentTarget.getBoundingClientRect()
+  panX.value = drag.panX + (e.clientX - drag.x) * (W / rect.width)
+  panY.value = drag.panY + (e.clientY - drag.y) * (H / rect.height)
+}
+
+function onPanEnd(e) {
+  if (!drag) return
+  drag = null
+  try {
+    e.currentTarget.releasePointerCapture?.(e.pointerId)
+  } catch (_) {}
+}
+
 function radius(n) {
   return 6 + Number(n.importance || 0) * 7 + Math.min(n.degree || 0, 8) * 0.7
 }
@@ -164,12 +257,19 @@ onMounted(load)
         <div>
           <h3>记忆图谱</h3>
           <p class="panel-sub">
-            {{ raw.nodes.length }} 个节点 · {{ raw.edges.length }} 条边<template v-if="hasSimilar">（虚线为语义相似）</template><template v-if="raw.truncated">（只显示重要度最高的前 260 个）</template>
+            {{ raw.nodes.length }} 个节点 · {{ (raw.edges || []).length }} 条边<template v-if="hasSimilar">（虚线为语义相似）</template><template v-if="raw.truncated">（只显示重要度最高的前 260 个）</template>
           </p>
         </div>
         <button class="btn sm" :disabled="loading" @click="load">
           <AppIcon name="refresh" :size="13" /> {{ loading ? '加载中…' : '重排' }}
         </button>
+      </div>
+
+      <div class="graph-tools">
+        <input v-model="search" placeholder="搜索节点标题，回车定位" @keyup.enter="focusMatch" />
+        <button class="btn sm" :disabled="!search.trim()" @click="focusMatch">定位</button>
+        <span class="spacer"></span>
+        <button class="btn ghost sm" @click="resetView">重置视图</button>
       </div>
 
       <div class="type-chips">
@@ -188,26 +288,48 @@ onMounted(load)
         <div class="small">先在概览或采集页记录几条，跑一次夜间整合后再来看。</div>
       </div>
 
-      <svg v-else class="graph-svg" :viewBox="`0 0 ${W} ${H}`" role="img" aria-label="记忆关系图">
-        <line
-          v-for="(l, i) in visibleEdges"
-          :key="'e' + i"
-          :x1="l.s.x" :y1="l.s.y" :x2="l.t.x" :y2="l.t.y"
-          :class="['graph-edge', { similar: l.r === 'similar' }]"
-          :stroke-width="Math.max(0.8, Math.min(3, l.w))"
-        />
-        <g
-          v-for="n in visibleNodes"
-          :key="n.id"
-          class="graph-node"
-          :class="{ active: selected === n.id }"
-          @click="openNode(n)"
-        >
-          <circle :cx="n.x" :cy="n.y" :r="radius(n)" :fill="typeColor[n.type] || '#8e7b66'" :fill-opacity="selected === n.id ? 1 : 0.78" />
-          <text v-if="label(n)" :x="n.x" :y="n.y - radius(n) - 6" text-anchor="middle">{{ label(n) }}</text>
-          <title>{{ typeLabel[n.type] || n.type }} · {{ n.title }} · 重要度 {{ Number(n.importance).toFixed(2) }}</title>
+      <svg
+        v-else
+        class="graph-svg"
+        :viewBox="`0 0 ${W} ${H}`"
+        role="img"
+        aria-label="记忆关系图"
+        @wheel="onWheel"
+        @pointerdown="onPanStart"
+        @pointermove="onPanMove"
+        @pointerup="onPanEnd"
+        @pointerleave="onPanEnd"
+      >
+        <g :transform="transform">
+          <line
+            v-for="(l, i) in visibleEdges"
+            :key="'e' + i"
+            :x1="l.s.x" :y1="l.s.y" :x2="l.t.x" :y2="l.t.y"
+            :class="['graph-edge', 'rel-' + (l.r || 'related'), edgeState(l)]"
+            :stroke-width="Math.max(0.8, Math.min(3, l.w))"
+          />
+          <g
+            v-for="n in visibleNodes"
+            :key="n.id"
+            class="graph-node"
+            :class="[{ active: selected === n.id }, nodeState(n)]"
+            @click="openNode(n)"
+            @mouseenter="hovered = n.id"
+            @mouseleave="hovered = null"
+          >
+            <circle :cx="n.x" :cy="n.y" :r="radius(n)" :fill="typeColor[n.type] || '#8e7b66'" :fill-opacity="selected === n.id ? 1 : 0.78" />
+            <text v-if="label(n)" :x="n.x" :y="n.y - radius(n) - 6" text-anchor="middle">{{ label(n) }}</text>
+            <title>{{ typeLabel[n.type] || n.type }} · {{ n.title }} · 重要度 {{ Number(n.importance).toFixed(2) }}</title>
+          </g>
         </g>
       </svg>
+
+      <div class="edge-legend">
+        <span v-for="l in legend" :key="l.key">
+          <i :class="'rel-' + l.key"></i>{{ l.label }}
+        </span>
+        <span v-if="search.trim()" class="small muted">匹配 {{ searchMatches.size }} 个节点</span>
+      </div>
 
       <div v-if="selectedNode" class="row between small" style="margin-top:8px">
         <span>已选：{{ selectedNode.title }}（{{ typeLabel[selectedNode.type] || selectedNode.type }}，度数 {{ selectedNode.degree }}）</span>
@@ -218,21 +340,81 @@ onMounted(load)
 </template>
 
 <style scoped>
+.graph-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 8px 0 4px;
+}
+.graph-tools input {
+  flex: 1 1 220px;
+  max-width: 320px;
+}
 .graph-svg {
   width: 100%;
   height: auto;
   background: var(--surface-2);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg, 14px);
+  cursor: grab;
+  touch-action: none;
+}
+.graph-svg:active {
+  cursor: grabbing;
 }
 .graph-edge {
   stroke: var(--line-strong);
   stroke-opacity: 0.55;
+  transition: opacity 0.15s ease;
 }
-.graph-edge.similar {
+.graph-edge.rel-similar {
   stroke: var(--accent);
-  stroke-opacity: 0.32;
+  stroke-opacity: 0.42;
   stroke-dasharray: 4 4;
+}
+.graph-edge.rel-causes {
+  stroke: #b04c45;
+}
+.graph-edge.rel-part_of {
+  stroke: #4e8a6b;
+}
+.graph-edge.dim {
+  opacity: 0.08;
+}
+.graph-node.dim {
+  opacity: 0.12;
+}
+.graph-node.match circle {
+  stroke: var(--accent);
+  stroke-width: 2.5;
+}
+.edge-legend {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-soft);
+}
+.edge-legend i {
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  border-top: 2px solid var(--line-strong);
+  margin-right: 6px;
+  vertical-align: middle;
+}
+.edge-legend i.rel-similar {
+  border-top-color: var(--accent);
+  border-top-style: dashed;
+}
+.edge-legend i.rel-causes {
+  border-top-color: #b04c45;
+}
+.edge-legend i.rel-part_of {
+  border-top-color: #4e8a6b;
 }
 .graph-node circle {
   cursor: pointer;

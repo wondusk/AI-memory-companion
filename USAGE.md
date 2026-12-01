@@ -25,7 +25,7 @@
 
 - 更高准确率的 Whisper 后端（当前用 Vosk 小模型）
 - 对话模式 `memory.query`
-- 本地 embedding（当前相似检索用字符 bigram Jaccard）
+- 本地 embedding（Python 版仍用字符 bigram；Go 版已支持按需下载的语义检索）
 - 托盘/开机自启、自动夜间定时、屏幕采集指示灯/暂停快捷键
 - todo 截止提醒、节点编辑界面
 
