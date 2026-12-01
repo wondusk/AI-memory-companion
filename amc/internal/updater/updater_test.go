@@ -2,6 +2,8 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -93,7 +95,7 @@ func TestDownloadWritesVerifiedFile(t *testing.T) {
 	}()
 
 	dir := t.TempDir()
-	path, err := Download(context.Background(), server.Client(), server.URL+"/asset.exe", "0.4.0", dir)
+	path, err := Download(context.Background(), server.Client(), server.URL+"/asset.exe", "0.4.0", dir, "")
 	if err != nil {
 		t.Fatalf("Download: %v", err)
 	}
@@ -106,8 +108,35 @@ func TestDownloadWritesVerifiedFile(t *testing.T) {
 	}
 }
 
+func TestDownloadVerifiesDigest(t *testing.T) {
+	payload := append([]byte("MZ"), make([]byte, 2<<20)...)
+	sum := sha256.Sum256(payload)
+	digest := "sha256:" + hex.EncodeToString(sum[:])
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	oldHosts := allowedHosts
+	allowedHosts = append(append([]string{}, oldHosts...), "127.0.0.1")
+	oldHTTPS := requireHTTPS
+	requireHTTPS = false
+	defer func() {
+		allowedHosts = oldHosts
+		requireHTTPS = oldHTTPS
+	}()
+
+	dir := t.TempDir()
+	if _, err := Download(context.Background(), server.Client(), server.URL+"/asset.exe", "0.4.0", dir, digest); err != nil {
+		t.Fatalf("digest 匹配时应成功: %v", err)
+	}
+	if _, err := Download(context.Background(), server.Client(), server.URL+"/asset.exe", "0.4.0", dir, "sha256:0000"); err == nil {
+		t.Fatal("digest 不匹配时必须拒绝")
+	}
+}
+
 func TestDownloadRejectsForeignHost(t *testing.T) {
-	if _, err := Download(context.Background(), nil, "https://evil.example.com/app.exe", "0.4.0", t.TempDir()); err == nil {
+	if _, err := Download(context.Background(), nil, "https://evil.example.com/app.exe", "0.4.0", t.TempDir(), ""); err == nil {
 		t.Fatalf("应拒绝非 GitHub 域名")
 	}
 }

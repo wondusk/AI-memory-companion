@@ -1341,7 +1341,7 @@ func (a *App) DownloadAndInstallUpdate() (string, error) {
 	}
 	path, err := updater.Download(context.Background(),
 		&http.Client{Timeout: 10 * time.Minute}, release.AssetURL, release.Version,
-		filepath.Join(os.TempDir(), "amc-update"))
+		filepath.Join(os.TempDir(), "amc-update"), release.Digest)
 	if err != nil {
 		return "", err
 	}

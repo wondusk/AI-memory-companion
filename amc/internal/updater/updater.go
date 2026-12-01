@@ -3,6 +3,8 @@ package updater
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,6 +41,7 @@ type Release struct {
 	AssetName   string `json:"asset_name"`
 	AssetURL    string `json:"asset_url"`
 	AssetSize   int64  `json:"asset_size"`
+	Digest      string `json:"digest"`
 	PublishedAt string `json:"published_at"`
 }
 
@@ -83,6 +86,7 @@ func Check(ctx context.Context, client *http.Client, repo, current string) (*Rel
 			Name               string `json:"name"`
 			BrowserDownloadURL string `json:"browser_download_url"`
 			Size               int64  `json:"size"`
+			Digest             string `json:"digest"`
 		} `json:"assets"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&payload); err != nil {
@@ -104,6 +108,7 @@ func Check(ctx context.Context, client *http.Client, repo, current string) (*Rel
 			release.AssetName = asset.Name
 			release.AssetURL = asset.BrowserDownloadURL
 			release.AssetSize = asset.Size
+			release.Digest = asset.Digest
 			break
 		}
 	}
@@ -139,7 +144,8 @@ func parseVersion(raw string) [3]int {
 }
 
 // Download 下载安装包到 destDir，并校验是 Windows 可执行文件。
-func Download(ctx context.Context, client *http.Client, assetURL, version, destDir string) (string, error) {
+// expectedDigest 形如 "sha256:xxxx" 或裸 hex；非空时下载内容必须与之一致。
+func Download(ctx context.Context, client *http.Client, assetURL, version, destDir, expectedDigest string) (string, error) {
 	if err := validateAssetURL(assetURL); err != nil {
 		return "", err
 	}
@@ -168,7 +174,8 @@ func Download(ctx context.Context, client *http.Client, assetURL, version, destD
 	if err != nil {
 		return "", err
 	}
-	written, copyErr := io.Copy(file, io.LimitReader(resp.Body, maxDownload+1))
+	hasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(file, hasher), io.LimitReader(resp.Body, maxDownload+1))
 	closeErr := file.Close()
 	if copyErr != nil {
 		os.Remove(tmp)
@@ -185,6 +192,13 @@ func Download(ctx context.Context, client *http.Client, assetURL, version, destD
 	if err := verifyExecutable(tmp); err != nil {
 		os.Remove(tmp)
 		return "", err
+	}
+	if want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(expectedDigest)), "sha256:"); want != "" {
+		got := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(want, got) {
+			os.Remove(tmp)
+			return "", fmt.Errorf("安装包 sha256 不匹配：期望 %s，实际 %s", want, got)
+		}
 	}
 	if err := os.Rename(tmp, target); err != nil {
 		os.Remove(tmp)

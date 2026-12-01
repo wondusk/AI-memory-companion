@@ -1076,7 +1076,7 @@ func cmdHandwriting(args []string) error {
 	title := fs.String("title", "", "标题（默认取文内一级标题）")
 	date := fs.String("date", "", "日期（默认今天）")
 	font := fs.String("font", "", "指定手写体字体名")
-	// 允许 mc handwriting note.md --out x.html：先分离 flag 与位置参数
+	// 允许 amc handwriting note.md --out x.html：先分离 flag 与位置参数
 	flagArgs, rest := splitFlags(fs, args)
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
