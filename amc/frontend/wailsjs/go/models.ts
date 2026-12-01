@@ -461,6 +461,7 @@ export namespace main {
 	    bytes: number;
 	    removable: boolean;
 	    note: string;
+	    state: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ModelAsset(source);
@@ -478,6 +479,7 @@ export namespace main {
 	        this.bytes = source["bytes"];
 	        this.removable = source["removable"];
 	        this.note = source["note"];
+	        this.state = source["state"];
 	    }
 	}
 	export class NodeEditRequest {
