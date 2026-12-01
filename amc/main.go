@@ -92,15 +92,34 @@ func handleMetaArgs() {
 // attachConsole 让 GUI 子系统进程也能看到 CLI 输出。
 func attachConsole() {
 	kernel32 := syswin.NewLazySystemDLL("kernel32.dll")
-	if r, _, _ := kernel32.NewProc("AttachConsole").Call(uintptr(0xFFFFFFFF)); r != 0 {
-		// 已附加到父控制台：保留原有句柄，管道与重定向才能正常工作。
-		return
+	attached, _, _ := kernel32.NewProc("AttachConsole").Call(uintptr(0xFFFFFFFF))
+	if attached == 0 {
+		if r, _, _ := kernel32.NewProc("AllocConsole").Call(); r == 0 {
+			return
+		}
 	}
-	if r, _, _ := kernel32.NewProc("AllocConsole").Call(); r == 0 {
-		return
+	// GUI 子系统进程启动时没有有效的标准输出/错误句柄，必须按句柄重建，
+	// 否则 mc list、--version 在发布版里什么也打印不出来。
+	getStdHandle := kernel32.NewProc("GetStdHandle")
+	for _, spec := range []struct {
+		id   uintptr
+		file **os.File
+	}{
+		{0xFFFFFFF5, &os.Stdout}, // STD_OUTPUT_HANDLE
+		{0xFFFFFFF4, &os.Stderr}, // STD_ERROR_HANDLE
+	} {
+		h, _, _ := getStdHandle.Call(spec.id)
+		if h == 0 || h == 0xFFFFFFFFFFFFFFFF {
+			continue
+		}
+		if f := os.NewFile(h, "console"); f != nil {
+			*spec.file = f
+		}
 	}
-	if out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0); err == nil {
-		os.Stdout = out
-		os.Stderr = out
+	if os.Stdout == nil || os.Stdout.Fd() == 0 {
+		if out, err := os.OpenFile("CONOUT$", os.O_RDWR, 0); err == nil {
+			os.Stdout = out
+			os.Stderr = out
+		}
 	}
 }
