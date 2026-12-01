@@ -20,6 +20,7 @@ const docs = ref([])
 const reminders = ref([])
 const logs = ref([])
 const usage = ref(null)
+const autostart = ref(false)
 const settings = reactive({ nightly_enabled: true, nightly_time: '22:00' })
 const settingsOpen = ref(false)
 const keyInput = ref(null)
@@ -70,6 +71,8 @@ async function refresh() {
     }
     logs.value = (await api.logs(80)) || []
     usage.value = await api.usage().catch(() => null)
+    const boot = await api.autostart().catch(() => null)
+    if (boot) autostart.value = !!boot.enabled
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -174,6 +177,40 @@ async function handleNightlyReport(report) {
   notify(`夜间任务完成：整合 ${report.consolidations?.length || 0} 天、文档 ${report.documents?.length || 0} 个${prep}${errors}`,
     report.errors?.length ? 'error' : 'ok')
   await refresh()
+}
+
+async function doBackup() {
+  busy.value = 'backup'
+  try {
+    const path = await api.createBackup()
+    notify(`备份完成：${path}`, 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function doExportMarkdown() {
+  busy.value = 'export'
+  try {
+    const path = await api.exportAllMarkdown()
+    if (path) notify(`已导出：${path}`, 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function toggleAutostart(on) {
+  try {
+    const r = await api.setAutostart(!!on)
+    autostart.value = !!(r && r.enabled)
+    notify(autostart.value ? '已开启开机自启' : '已关闭开机自启', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
 }
 
 async function loadDemo() {
@@ -476,6 +513,19 @@ onMounted(refresh)
                   <button class="btn sm" @click="refresh"><AppIcon name="refresh" :size="13" /> 刷新</button>
                   <button class="btn sm" @click="openDataDir"><AppIcon name="folder" :size="13" /> 数据目录</button>
                   <button class="btn sm" @click="openLogFile"><AppIcon name="file" :size="13" /> 打开日志</button>
+                  <button class="btn sm" :disabled="!!busy" @click="doBackup">
+                    {{ busy === 'backup' ? '备份中…' : '备份数据' }}
+                  </button>
+                  <button class="btn sm" :disabled="!!busy" @click="doExportMarkdown">
+                    {{ busy === 'export' ? '导出中…' : '导出 Markdown' }}
+                  </button>
+                </div>
+                <div class="row between" style="margin-top:8px">
+                  <div>
+                    <div class="small" style="font-weight:700">开机自启</div>
+                    <div class="small muted">登录 Windows 后自动启动（写 HKCU，不需要管理员）</div>
+                  </div>
+                  <input type="checkbox" style="width:auto" :checked="autostart" @change="toggleAutostart($event.target.checked)" />
                 </div>
                 <div class="divider"></div>
                 <div class="row between">

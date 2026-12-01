@@ -32,6 +32,8 @@ function notify(message, kind = 'ok') {
 }
 provide('notify', notify)
 provide('navigate', (key) => { tab.value = key })
+const focusNode = ref(null)
+provide('focusNode', focusNode)
 
 async function setMode(next) {
   try {

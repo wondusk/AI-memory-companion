@@ -5,6 +5,13 @@ import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
+const navigate = inject('navigate', null)
+const focusNode = inject('focusNode', null)
+
+function openCitation(id) {
+  if (focusNode) focusNode.value = id
+  if (navigate) navigate('memory')
+}
 const messages = ref([])
 const input = ref('')
 const busy = ref(false)
@@ -99,7 +106,9 @@ onMounted(scrollBottom)
           <div class="chat-bubble" :style="m.error ? 'border-color:rgba(176,76,69,.5)' : ''">{{ m.content }}</div>
           <div v-if="m.citations && m.citations.length" class="chat-citations">
             <span>依据</span>
-            <span v-for="c in m.citations" :key="c.id" class="cite">#{{ c.id }} {{ c.title }}</span>
+            <button v-for="c in m.citations" :key="c.id" class="cite" title="在记忆库里打开" @click="openCitation(c.id)">
+            #{{ c.id }} {{ c.title }}
+          </button>
             <span v-if="m.mode === 'fast'">（快速模式）</span>
           </div>
           <div v-if="m.proposals && m.proposals.length" class="col" style="gap:8px;margin-top:4px">

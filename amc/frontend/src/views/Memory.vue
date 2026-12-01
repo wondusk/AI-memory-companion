@@ -1,10 +1,11 @@
 <script setup>
-import { computed, inject, onMounted, reactive, ref } from 'vue'
+import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
+const focusNode = inject('focusNode', null)
 const nodes = ref([])
 const query = ref('')
 const typeFilter = ref('all')
@@ -145,6 +146,16 @@ async function remove() {
 }
 
 onMounted(load)
+
+// 从记忆助手的引用跳转过来时，选中对应节点
+watch(focusNode, async (id) => {
+  if (!id) return
+  if (!nodes.value.length) await load()
+  const target = nodes.value.find(n => n.id === id)
+  if (target) select(target)
+  else notify(`没有找到节点 #${id}，可能已被删除`, 'error')
+  if (focusNode) focusNode.value = null
+})
 </script>
 
 <template>

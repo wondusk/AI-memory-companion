@@ -18,6 +18,8 @@ import (
 
 	"amc/internal/asr"
 	modelassets "amc/internal/assets"
+	"amc/internal/autostart"
+	"amc/internal/backup"
 	"amc/internal/capture"
 	"amc/internal/config"
 	"amc/internal/docgen"
@@ -54,6 +56,7 @@ type App struct {
 	captureStatus CaptureStatus
 	hotkey        *hotkey.Hotkey
 	nightlyRunner *schedule.Runner
+	windowMode    string
 	recorder      asr.Recording
 	audioStatus   AudioStatus
 	initErr       string
@@ -68,6 +71,8 @@ type Settings struct {
 	ReminderEnabled bool   `json:"reminder_enabled"`
 	ReminderMorning string `json:"reminder_morning"`
 	ReminderEvening string `json:"reminder_evening"`
+	PetX            int    `json:"pet_x,omitempty"`
+	PetY            int    `json:"pet_y,omitempty"`
 }
 
 // NewApp 创建应用。
@@ -1061,11 +1066,18 @@ func (a *App) SetWindowMode(mode string) error {
 	if a.ctx == nil {
 		return fmt.Errorf("应用尚未启动")
 	}
+	if a.windowMode == "pet" && mode != "pet" {
+		a.saveWindowPos()
+	}
 	switch mode {
 	case "pet":
 		runtime.WindowSetSize(a.ctx, 540, 620)
 		runtime.WindowSetAlwaysOnTop(a.ctx, true)
-		runtime.WindowCenter(a.ctx)
+		if s := a.loadSettings(); s.PetX != 0 || s.PetY != 0 {
+			runtime.WindowSetPosition(a.ctx, s.PetX, s.PetY)
+		} else {
+			runtime.WindowCenter(a.ctx)
+		}
 	case "center":
 		runtime.WindowSetSize(a.ctx, 1100, 760)
 		runtime.WindowSetAlwaysOnTop(a.ctx, false)
@@ -1073,7 +1085,29 @@ func (a *App) SetWindowMode(mode string) error {
 	default:
 		return fmt.Errorf("未知窗口模式：%s", mode)
 	}
+	a.windowMode = mode
 	return nil
+}
+
+// saveWindowPos 把当前窗口位置写进 settings.json，供下次进入桌宠时恢复。
+func (a *App) saveWindowPos() {
+	if a.ctx == nil {
+		return
+	}
+	x, y := runtime.WindowGetPosition(a.ctx)
+	if x <= -20000 || y <= -20000 {
+		return
+	}
+	s := a.loadSettings()
+	s.PetX, s.PetY = x, y
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(a.settingsPath()), 0o755); err != nil {
+		return
+	}
+	_ = os.WriteFile(a.settingsPath(), b, 0o644)
 }
 
 // Minimise 最小化窗口。
@@ -1279,6 +1313,70 @@ func (a *App) TestLLM() (map[string]any, error) {
 		"model":      a.client.Config.Model,
 		"base_url":   a.client.Config.BaseURL,
 	}, nil
+}
+
+// ===== 备份 / 导出 / 开机自启 =====
+
+// CreateBackup 把数据库与配置打成一个 zip，返回路径。
+func (a *App) CreateBackup() (string, error) {
+	if err := a.ensureDB(); err != nil {
+		return "", err
+	}
+	path, err := backup.Create(a.db, config.RootDir(), config.DBPath())
+	if err != nil {
+		return "", err
+	}
+	logging.Info("备份完成：%s", path)
+	return path, nil
+}
+
+// ExportAllMarkdown 把全部活跃记忆导出成一个 Markdown 文件。
+func (a *App) ExportAllMarkdown() (string, error) {
+	if err := a.ensureDB(); err != nil {
+		return "", err
+	}
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用尚未启动")
+	}
+	md, err := backup.ExportMarkdown(a.db, time.Now())
+	if err != nil {
+		return "", err
+	}
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "导出记忆库",
+		DefaultFilename: "amc-memories-" + time.Now().Format("20060102") + ".md",
+		Filters:         []runtime.FileFilter{{DisplayName: "Markdown (*.md)", Pattern: "*.md"}},
+	})
+	if err != nil || strings.TrimSpace(path) == "" {
+		return "", err
+	}
+	if filepath.Ext(path) == "" {
+		path += ".md"
+	}
+	if err := os.WriteFile(path, []byte(md), 0o644); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// GetAutostart 返回开机自启状态。
+func (a *App) GetAutostart() map[string]any {
+	return map[string]any{"enabled": autostart.Enabled(), "exe": os.Args[0]}
+}
+
+// SetAutostart 打开/关闭开机自启。
+func (a *App) SetAutostart(on bool) (map[string]any, error) {
+	var err error
+	if on {
+		err = autostart.Enable()
+	} else {
+		err = autostart.Disable()
+	}
+	if err != nil {
+		return nil, err
+	}
+	logging.Info("开机自启已设置为：%v", on)
+	return a.GetAutostart(), nil
 }
 
 // ===== 写作：按需求生成文档 / 手写笔记导出 =====
