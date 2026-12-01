@@ -188,6 +188,12 @@ amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标
 - **采集排除规则**：采集页可直接忽略当前前台窗口（按进程或标题），规则写回 `data/screen_exclusions.json`
 - **开机自启**：「设置 → 自动化与提醒」开关，写 HKCU Run 键，不需要管理员
 
+## 性能
+
+- 检索：BM25 预分词倒排索引 + 30 秒缓存（节点写入主动失效）。实测 5,000 节点搜索约 1.6ms，20,000 节点约 6.8ms（首次构建索引约 215ms）。
+- 图谱：只加载当前展示节点的向量、只查询节点之间的边，不再随库大小解码全部 embedding。
+- 数据库：WAL + 4 个连接（`foreign_keys` / `busy_timeout` 通过 DSN 对每个连接生效），夜间整合时界面查询不再长时间排队。
+
 ## 架构
 
 ```

@@ -136,22 +136,18 @@ func Connect(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	db, err := sql.Open("sqlite", path)
+	// busy_timeout / foreign_keys 必须对每个连接生效，写在 DSN 里。
+	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
-	// SQLite 写入串行化，避免多进程/多协程写锁竞争。
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	for _, pragma := range []string{
-		"PRAGMA foreign_keys = ON",
-		"PRAGMA journal_mode = WAL",
-		"PRAGMA busy_timeout = 5000",
-	} {
-		if _, err := db.Exec(pragma); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("%s: %w", pragma, err)
-		}
+	// WAL 下读写可以并发：少量连接即可避免夜间整合阻塞界面查询。
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
+	if _, err := db.Exec("PRAGMA journal_mode = WAL"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("PRAGMA journal_mode = WAL: %w", err)
 	}
 	if err := InitDB(db); err != nil {
 		db.Close()

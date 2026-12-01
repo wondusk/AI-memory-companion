@@ -930,7 +930,9 @@ func (a *App) DeleteNode(id int64) (bool, error) {
 	if err := a.ensureDB(); err != nil {
 		return false, err
 	}
-	return scheduler.DeleteNode(a.db, id)
+	ok, err := scheduler.DeleteNode(a.db, id)
+	memory.InvalidateSearchCache()
+	return ok, err
 }
 
 // SetImportance 设置重要度（very_high/high/normal/low）。
@@ -1001,6 +1003,7 @@ func (a *App) IngestText(text, dateStr string, names []string) (IngestResponse, 
 		return resp, nil
 	}
 	report, err := pipeline.ConsolidateDay(a.db, client.WithTask("ingest"), date.Format("2006-01-02"), 1)
+	memory.InvalidateSearchCache()
 	if err != nil {
 		resp.Warning = "整合失败：" + err.Error()
 		return resp, nil
@@ -1072,9 +1075,11 @@ func (a *App) ImportDocument(path, dateStr string, deferIt, force bool) (importd
 	if err != nil {
 		return importdoc.Report{}, err
 	}
-	return importdoc.Import(a.db, client.WithTask("import"), importdoc.Options{
+	report, err := importdoc.Import(a.db, client.WithTask("import"), importdoc.Options{
 		Path: path, DateStr: date.Format("2006-01-02"), Defer: deferIt, Force: force,
 	})
+	memory.InvalidateSearchCache()
+	return report, err
 }
 
 // RunNightly 执行夜间任务。
@@ -1099,7 +1104,9 @@ func (a *App) runNightlyMode(dateStr string, offline bool, mode string) (nightly
 	if !offline {
 		client = a.llmClient().WithTask("nightly")
 	}
-	return nightly.Run(a.db, client, date, scheduler.DefaultDailyLimit, mode)
+	report, err := nightly.Run(a.db, client, date, scheduler.DefaultDailyLimit, mode)
+	memory.InvalidateSearchCache()
+	return report, err
 }
 
 // ===== 对话 =====
@@ -1709,7 +1716,9 @@ func (a *App) LoadDemo() (int, error) {
 	if err := a.ensureDB(); err != nil {
 		return 0, err
 	}
-	return seedDemo(a.db)
+	n, err := seedDemo(a.db)
+	memory.InvalidateSearchCache()
+	return n, err
 }
 
 // BackfillSummaries 回填节点摘要。
@@ -1721,7 +1730,9 @@ func (a *App) BackfillSummaries(limit int, force bool) (pipeline.BackfillResult,
 	if client == nil {
 		return pipeline.BackfillResult{}, fmt.Errorf("未配置 API key")
 	}
-	return pipeline.BackfillSummaries(a.db, client.WithTask("summary"), limit, force, 6)
+	res, err := pipeline.BackfillSummaries(a.db, client.WithTask("summary"), limit, force, 6)
+	memory.InvalidateSearchCache()
+	return res, err
 }
 
 // ReviewLevels 返回重要度选项。
@@ -2114,11 +2125,21 @@ func (a *App) GraphData(limit int) (memory.GraphData, error) {
 	if err := a.ensureDB(); err != nil {
 		return memory.GraphData{}, err
 	}
-	var vectors map[int64][]float32
-	if a.semanticReady() {
-		vectors = a.loadVectors()
+	data, err := memory.GraphWithVectors(a.db, limit, nil)
+	if err != nil || !a.semanticReady() || len(data.Nodes) == 0 {
+		return data, err
 	}
-	return memory.GraphWithVectors(a.db, limit, vectors)
+	ids := make([]int64, 0, len(data.Nodes))
+	for _, n := range data.Nodes {
+		ids = append(ids, n.ID)
+	}
+	vectors, err := embed.LoadVectorsFor(a.db, embed.ModelName, ids)
+	if err != nil {
+		logging.Warn("加载图谱向量失败：%v", err)
+		return data, nil
+	}
+	memory.AddSimilarEdges(&data, vectors)
+	return data, nil
 }
 
 // ===== 屏幕采集的排除规则 =====
@@ -2372,6 +2393,7 @@ func (a *App) restoreFromBackup(path string) (RestoreResult, error) {
 	}
 	a.rebuildLLM()
 	a.invalidateVectorCache()
+	memory.InvalidateSearchCache()
 	var nodes int
 	_ = a.db.QueryRow("SELECT COUNT(*) FROM node").Scan(&nodes)
 	logging.Info("已从备份恢复：%s（节点 %d）", path, nodes)

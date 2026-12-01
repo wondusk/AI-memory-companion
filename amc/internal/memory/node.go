@@ -200,6 +200,7 @@ func dueAfterEdit(nodeType string, importance float64, status string, current sq
 
 // UpdateNode 直接修改节点字段；文本先本地脱敏。
 func UpdateNode(db *sql.DB, nodeID int64, opt UpdateOptions) (NodeEditResult, error) {
+	defer InvalidateSearchCache()
 	row, err := getRow(db, nodeID)
 	if err != nil {
 		return NodeEditResult{}, err
@@ -424,39 +425,18 @@ func SearchNodes(db *sql.DB, query string, limit int) ([]NodeView, error) {
 
 // SearchNodesWithVectors 在 BM25 之上加入语义向量混合排序。
 func SearchNodesWithVectors(db *sql.DB, query string, limit int, vectors map[int64][]float32, queryVector []float32) ([]NodeView, error) {
-	rows, err := db.Query(`
-		SELECT id, type, title, summary, content, importance, status, due_at, updated_at
-		FROM node WHERE status='active' AND type!='day'`)
+	index, docs, byID, err := loadSearchData(db)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	byID := make(map[int64]NodeView)
-	var docs []retrieval.Doc
-	for rows.Next() {
-		var n NodeView
-		var content string
-		var due sql.NullString
-		if err := rows.Scan(&n.ID, &n.Type, &n.Title, &n.Summary, &content,
-			&n.Importance, &n.Status, &due, &n.UpdatedAt); err != nil {
-			return nil, err
-		}
-		n.DueAt = due.String
-		byID[n.ID] = n
-		docs = append(docs, retrieval.Doc{
-			ID:         n.ID,
-			Title:      n.Title,
-			Summary:    n.Summary,
-			Content:    content,
-			Importance: n.Importance,
-			UpdatedAt:  n.UpdatedAt,
-		})
+	var ranked []retrieval.Doc
+	if index != nil {
+		ranked = index.RankHybrid(query, queryVector, vectors, limit)
+	} else {
+		ranked = retrieval.RankHybrid(query, docs, queryVector, vectors, limit)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]NodeView, 0, len(docs))
-	for _, d := range retrieval.RankHybrid(query, docs, queryVector, vectors, limit) {
+	out := make([]NodeView, 0, len(ranked))
+	for _, d := range ranked {
 		out = append(out, byID[d.ID])
 	}
 	return out, nil
@@ -547,6 +527,7 @@ const reviewMinImportance = 0.3
 
 // ArchiveNode 把节点移入回收站：status=archived 并移出复习队列。
 func ArchiveNode(db *sql.DB, nodeID int64, now time.Time) (bool, error) {
+	defer InvalidateSearchCache()
 	res, err := db.Exec(`UPDATE node SET status='archived', due_at=NULL, updated_at=?
 		WHERE id=? AND type!='day' AND status!='archived'`,
 		now.Format("2006-01-02T15:04:05"), nodeID)
@@ -559,6 +540,7 @@ func ArchiveNode(db *sql.DB, nodeID int64, now time.Time) (bool, error) {
 
 // RestoreNode 从回收站恢复节点；可复习的节点次日重新到期。
 func RestoreNode(db *sql.DB, nodeID int64, today time.Time) (bool, error) {
+	defer InvalidateSearchCache()
 	var typ string
 	var importance float64
 	err := db.QueryRow("SELECT type, importance FROM node WHERE id=?", nodeID).Scan(&typ, &importance)

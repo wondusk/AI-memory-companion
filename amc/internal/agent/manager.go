@@ -97,6 +97,14 @@ type EdgeView struct {
 	Weight     float64 `json:"weight"`
 }
 
+// InvalidateBriefCache 在节点写入后清空简略索引缓存。
+func InvalidateBriefCache() {
+	briefCache.mu.Lock()
+	briefCache.briefs = nil
+	briefCache.at = time.Time{}
+	briefCache.mu.Unlock()
+}
+
 // NodeDetail 是完整节点详情。
 type NodeDetail struct {
 	ID         int64      `json:"id"`
@@ -127,7 +135,7 @@ var briefCache struct {
 func loadActiveBriefs(db *sql.DB) ([]NodeBrief, error) {
 	briefCache.mu.Lock()
 	defer briefCache.mu.Unlock()
-	if briefCache.briefs != nil && time.Since(briefCache.at) < 2*time.Second {
+	if briefCache.briefs != nil && time.Since(briefCache.at) < 60*time.Second {
 		return append([]NodeBrief(nil), briefCache.briefs...), nil
 	}
 	rows, err := db.Query(

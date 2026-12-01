@@ -71,7 +71,16 @@ func GraphWithVectors(db *sql.DB, limit int, vectors map[int64][]float32) (Graph
 		return GraphData{}, err
 	}
 
-	edgeRows, err := db.Query(`SELECT src, dst, relation, weight FROM edge`)
+	if len(data.Nodes) == 0 {
+		finalizeGraph(&data)
+		return data, nil
+	}
+	edgeRows, err := db.Query(`SELECT src, dst, relation, weight FROM edge
+		WHERE src IN (SELECT id FROM node WHERE status='active' AND type!='day'
+		              ORDER BY importance DESC, updated_at DESC LIMIT ?)
+		  AND dst IN (SELECT id FROM node WHERE status='active' AND type!='day'
+		              ORDER BY importance DESC, updated_at DESC LIMIT ?)
+		LIMIT 4000`, limit, limit)
 	if err != nil {
 		return GraphData{}, err
 	}
@@ -98,6 +107,20 @@ func GraphWithVectors(db *sql.DB, limit int, vectors map[int64][]float32) (Graph
 	if len(vectors) > 0 {
 		data.Edges = append(data.Edges, SimilarEdges(data.Nodes, data.Edges, vectors)...)
 	}
+	finalizeGraph(&data)
+	return data, nil
+}
+
+// AddSimilarEdges 在已构建的图上追加语义相似边并重新计算度数排序。
+func AddSimilarEdges(data *GraphData, vectors map[int64][]float32) {
+	if data == nil || len(vectors) == 0 {
+		return
+	}
+	data.Edges = append(data.Edges, SimilarEdges(data.Nodes, data.Edges, vectors)...)
+	finalizeGraph(data)
+}
+
+func finalizeGraph(data *GraphData) {
 	degree := map[int64]int{}
 	for _, e := range data.Edges {
 		degree[e.Src]++
@@ -112,7 +135,6 @@ func GraphWithVectors(db *sql.DB, limit int, vectors map[int64][]float32) (Graph
 		}
 		return data.Nodes[i].Importance > data.Nodes[j].Importance
 	})
-	return data, nil
 }
 
 // SimilarEdges 按余弦相似度为每个节点取前 3 个近邻，跳过已有关系的节点对。

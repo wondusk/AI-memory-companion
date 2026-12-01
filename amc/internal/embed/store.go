@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
+	"strings"
 
 	"amc/internal/textutil"
 )
@@ -125,6 +126,40 @@ func LoadVectors(db *sql.DB, model string) (map[int64][]float32, error) {
 	}
 	defer rows.Close()
 	out := make(map[int64][]float32)
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			return nil, err
+		}
+		vec, err := DecodeVector(raw)
+		if err != nil || len(vec) != Dim {
+			continue
+		}
+		out[id] = vec
+	}
+	return out, rows.Err()
+}
+
+// LoadVectorsFor 只加载指定节点的向量，供图谱等只需少量节点的场景使用。
+func LoadVectorsFor(db *sql.DB, model string, ids []int64) (map[int64][]float32, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids)+1)
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	args = append(args, model)
+	rows, err := db.Query(`SELECT id, embedding FROM node
+		WHERE id IN (`+placeholders+`) AND status='active' AND type!='day'
+		  AND embedding_model=? AND embedding IS NOT NULL`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[int64][]float32, len(ids))
 	for rows.Next() {
 		var id int64
 		var raw []byte

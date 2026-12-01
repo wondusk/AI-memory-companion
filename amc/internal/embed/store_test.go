@@ -81,3 +81,34 @@ func TestDocumentTextIncludesFields(t *testing.T) {
 		t.Fatalf("DocumentText = %q", text)
 	}
 }
+
+func TestLoadVectorsForSubset(t *testing.T) {
+	db := openDB(t)
+	ts := "2026-12-01T10:00:00"
+	insert := func(title string) int64 {
+		var id int64
+		if err := db.QueryRow(`INSERT INTO node(type,title,content,summary,importance,status,
+			source_segment_ids,created_at,updated_at,embedding,embedding_model)
+			VALUES ('fact',?,'内容','',0.5,'active','[]',?,?,NULL,'') RETURNING id`,
+			title, ts, ts).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	a, b, c := insert("A"), insert("B"), insert("C")
+	vec := make([]float32, Dim)
+	vec[0] = 1
+	if err := SaveVectors(db, ModelName, map[int64][]float32{a: vec, b: vec, c: vec}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadVectorsFor(db, ModelName, []int64{a, c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || len(got[a]) != Dim || len(got[c]) != Dim {
+		t.Fatalf("subset = %+v", got)
+	}
+	if _, ok := got[b]; ok {
+		t.Fatal("不应加载未请求的节点")
+	}
+}
