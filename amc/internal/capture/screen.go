@@ -2,6 +2,7 @@
 package capture
 
 import (
+	"amc/internal/config"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -55,13 +56,13 @@ var (
 )
 
 const (
-	srcCopy            = 0x00CC0020
-	dibRGBColors       = 0
+	srcCopy             = 0x00CC0020
+	dibRGBColors        = 0
 	processQueryLimited = 0x1000
-	signatureThreshold = 10
-	dedupThreshold     = 0.9
-	minChars           = 20
-	maxChars           = 4000
+	signatureThreshold  = 10
+	dedupThreshold      = 0.9
+	minChars            = 20
+	maxChars            = 4000
 )
 
 type rect struct{ Left, Top, Right, Bottom int32 }
@@ -346,15 +347,7 @@ func LoadExclusions(path string, extraTitles, extraProcesses []string) Exclusion
 }
 
 func rootDir() string {
-	if _, err := os.Stat("go.mod"); err == nil {
-		if wd, err := os.Getwd(); err == nil {
-			return wd
-		}
-	}
-	if exe, err := os.Executable(); err == nil {
-		return filepath.Dir(exe)
-	}
-	return "."
+	return config.RootDir()
 }
 
 // IsExcluded 返回命中的排除原因。
@@ -517,19 +510,19 @@ func loadPlaceholders(db *sql.DB) (map[string]string, []string, error) {
 
 // Reader 是屏幕采集循环。
 type Reader struct {
-	DB         *sql.DB
-	OCREngine  interface {
+	DB        *sql.DB
+	OCREngine interface {
 		RecognizePNG([]byte) (string, error)
 	}
-	Exclusions    ExclusionRules
-	KnownNames    []string
-	FullScreen    bool
-	DryRun        bool
-	Interval      time.Duration
+	Exclusions ExclusionRules
+	KnownNames []string
+	FullScreen bool
+	DryRun     bool
+	Interval   time.Duration
 
-	hasLast   bool
-	lastSig   uint64
-	lastCtx   string
+	hasLast bool
+	lastSig uint64
+	lastCtx string
 }
 
 // CaptureOnce 执行一次采集。

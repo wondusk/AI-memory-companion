@@ -5,6 +5,54 @@ import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
+const exclusions = ref(null)
+const exclKind = ref('process')
+const exclValue = ref('')
+
+async function loadExclusions() {
+  try {
+    exclusions.value = await api.screenExclusions()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function addExclusion() {
+  const value = exclValue.value.trim()
+  if (!value) return
+  try {
+    exclusions.value = await api.addScreenExclusion(exclKind.value, value)
+    exclValue.value = ''
+    notify('已加入排除规则', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function addForeground(kind) {
+  const info = exclusions.value?.foreground
+  if (!info) return
+  const value = kind === 'process' ? info.process : info.title
+  if (!value) {
+    notify('当前窗口没有可用的进程名/标题', 'error')
+    return
+  }
+  try {
+    exclusions.value = await api.addScreenExclusion(kind, value)
+    notify('已忽略当前窗口', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function removeExclusion(kind, value) {
+  try {
+    exclusions.value = await api.removeScreenExclusion(kind, value)
+    notify('已删除规则', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
 const config = ref(null)
 const status = ref(null)
 const busy = ref('')
@@ -272,6 +320,42 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
           <button class="btn ghost" :disabled="!!busy" @click="checkOCR">检查 OCR</button>
         </div>
         <p class="small muted" style="margin:12px 0 0">默认排除密码管理器 / 网银 / 登录页；敏感行整行丢弃。</p>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3>窗口排除规则</h3>
+            <p class="panel-sub">这些窗口不会被截图读取；内置默认规则之外还可以自己加。</p>
+          </div>
+          <button class="btn sm" @click="loadExclusions">刷新</button>
+        </div>
+        <div v-if="exclusions" class="col">
+          <div v-if="exclusions.foreground" class="row wrap small muted">
+            <span>当前前台：{{ exclusions.foreground.title || '（无标题）' }} · {{ exclusions.foreground.process || '未知进程' }}</span>
+            <button class="btn sm" :disabled="!exclusions.foreground.process" @click="addForeground('process')">忽略此进程</button>
+            <button class="btn sm" :disabled="!exclusions.foreground.title" @click="addForeground('title')">忽略此标题</button>
+          </div>
+          <div class="row wrap">
+            <input v-model="exclValue" class="grow" placeholder="关键字或进程名，例如 chrome / 银行" @keyup.enter="addExclusion" />
+            <select v-model="exclKind" style="width:104px">
+              <option value="process">进程</option>
+              <option value="title">标题</option>
+            </select>
+            <button class="btn primary" :disabled="!exclValue.trim()" @click="addExclusion">添加</button>
+          </div>
+          <div v-if="(exclusions.custom.processes || []).length" class="row wrap">
+            <span class="small muted">进程：</span>
+            <button v-for="p in (exclusions.custom.processes || [])" :key="p" class="chip" title="点击删除" @click="removeExclusion('process', p)">{{ p }} ×</button>
+          </div>
+          <div v-if="(exclusions.custom.title_keywords || []).length" class="row wrap">
+            <span class="small muted">标题：</span>
+            <button v-for="t in (exclusions.custom.title_keywords || [])" :key="t" class="chip" title="点击删除" @click="removeExclusion('title', t)">{{ t }} ×</button>
+          </div>
+          <p class="small muted">
+            配置文件：{{ exclusions.path }}；内置默认 {{ exclusions.defaults.title_keywords.length + exclusions.defaults.processes.length }} 条。
+          </p>
+        </div>
       </div>
 
       <div class="panel">

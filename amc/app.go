@@ -1315,6 +1315,52 @@ func (a *App) TestLLM() (map[string]any, error) {
 	}, nil
 }
 
+// ===== 屏幕采集的排除规则 =====
+
+// exclusionsView 是排除规则的返回结构。
+type exclusionsView struct {
+	Path       string                 `json:"path"`
+	Custom     capture.ExclusionRules `json:"custom"`
+	Defaults   capture.ExclusionRules `json:"defaults"`
+	Foreground *capture.WindowInfo    `json:"foreground,omitempty"`
+}
+
+func (a *App) buildExclusionsView() exclusionsView {
+	path := capture.ExclusionsPath()
+	view := exclusionsView{
+		Path:     path,
+		Custom:   capture.CustomExclusions(path),
+		Defaults: capture.DefaultExclusions(),
+	}
+	if info, err := capture.ForegroundWindowInfo(); err == nil {
+		view.Foreground = info
+	}
+	return view
+}
+
+// GetScreenExclusions 返回当前排除规则与前台窗口信息。
+func (a *App) GetScreenExclusions() exclusionsView {
+	return a.buildExclusionsView()
+}
+
+// AddScreenExclusion 追加一条排除规则（kind: title / process）。
+func (a *App) AddScreenExclusion(kind, value string) (exclusionsView, error) {
+	if _, err := capture.AddExclusion(capture.ExclusionsPath(), kind, value); err != nil {
+		return a.buildExclusionsView(), err
+	}
+	logging.Info("新增采集排除规则：%s=%s", kind, value)
+	return a.buildExclusionsView(), nil
+}
+
+// RemoveScreenExclusion 删除一条排除规则。
+func (a *App) RemoveScreenExclusion(kind, value string) (exclusionsView, error) {
+	if _, err := capture.RemoveExclusion(capture.ExclusionsPath(), kind, value); err != nil {
+		return a.buildExclusionsView(), err
+	}
+	logging.Info("删除采集排除规则：%s=%s", kind, value)
+	return a.buildExclusionsView(), nil
+}
+
 // ===== 回收站 =====
 
 // ArchiveNode 把节点移入回收站（可在记忆库的「回收站」里恢复）。
