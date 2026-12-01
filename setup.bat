@@ -69,13 +69,43 @@ if errorlevel 1 (
 
 echo.
 echo [1/2] Installing Python dependencies...
-echo Using Tsinghua PyPI mirror.
-%PY% -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --disable-pip-version-check
-if errorlevel 1 (
+rem Prefer an explicitly configured index; otherwise try mirrors in order and
+rem fall back to the next one when a mirror is blocked or unreachable.
+set "PIP_OK="
+if defined AMC_PIP_INDEX_URL (
+    echo Using PyPI index from AMC_PIP_INDEX_URL.
+    %PY% -m pip install -r requirements.txt -i "%AMC_PIP_INDEX_URL%" --disable-pip-version-check --retries 2 --timeout 20
+    if not errorlevel 1 set "PIP_OK=%AMC_PIP_INDEX_URL%"
+) else if defined PIP_INDEX_URL (
+    echo Using PyPI index from PIP_INDEX_URL.
+    %PY% -m pip install -r requirements.txt --disable-pip-version-check --retries 2 --timeout 20
+    if not errorlevel 1 set "PIP_OK=%PIP_INDEX_URL%"
+) else (
+    for %%M in (
+        https://pypi.tuna.tsinghua.edu.cn/simple
+        https://mirrors.aliyun.com/pypi/simple/
+        https://mirrors.cloud.tencent.com/pypi/simple/
+        https://pypi.org/simple
+    ) do (
+        if not defined PIP_OK (
+            echo Trying PyPI mirror: %%M
+            %PY% -m pip install -r requirements.txt -i "%%M" --disable-pip-version-check --retries 2 --timeout 20
+            if not errorlevel 1 (
+                set "PIP_OK=%%M"
+            ) else (
+                echo [WARN] Mirror unavailable: %%M
+            )
+        )
+    )
+)
+if not defined PIP_OK (
     echo.
-    echo [WARN] Dependency install failed. You can retry later with:
-    echo   python -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+    echo [WARN] Dependency install failed on all mirrors. You can retry later with:
+    echo   python -m pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
+    echo   set AMC_PIP_INDEX_URL=https://your-mirror/simple ^&^& setup.bat
     echo.
+) else (
+    echo Dependencies installed via %PIP_OK%.
 )
 
 echo.
