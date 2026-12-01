@@ -1851,6 +1851,7 @@ type ModelAsset struct {
 	Bytes     int64  `json:"bytes"`
 	Removable bool   `json:"removable"`
 	Note      string `json:"note"`
+	State     string `json:"state"`
 }
 
 // ModelCenter 汇总本地模型的安装状态、路径与占用空间。
@@ -1866,6 +1867,7 @@ func (a *App) ModelCenter() []ModelAsset {
 		Bytes:     semanticBytes,
 		Removable: semanticBytes > 0 || st.RuntimeReady || st.ModelReady,
 		Note:      "卸载会停止向量服务并清空已生成的记忆向量；之后可在设置页重新下载。",
+		State:     readyState(st.RuntimeReady && st.ModelReady),
 	}}
 	for _, e := range ocr.EngineAssets() {
 		label := "RapidOCR"
@@ -1882,9 +1884,16 @@ func (a *App) ModelCenter() []ModelAsset {
 			Bytes:     e.Bytes,
 			Removable: e.Installed,
 			Note:      "未部署时自动回退 Windows 系统 OCR。",
+			State:     readyState(e.Ready),
 		})
 	}
 	speechBytes := modelassets.VoskModelSize() + modelassets.VoskRuntimeCacheSize()
+	a.mu.Lock()
+	speechState := a.modelState
+	a.mu.Unlock()
+	if speechState == "" {
+		speechState = "unknown"
+	}
 	out = append(out, ModelAsset{
 		Kind:      "speech",
 		Name:      "语音转写（Vosk）",
@@ -1895,8 +1904,16 @@ func (a *App) ModelCenter() []ModelAsset {
 		Bytes:     speechBytes,
 		Removable: speechBytes > 0,
 		Note:      "内嵌资源：释放空间后，下次启动会自动重新解压。",
+		State:     speechState,
 	})
 	return out
+}
+
+func readyState(ready bool) string {
+	if ready {
+		return "ready"
+	}
+	return "missing"
 }
 
 // UninstallModel 卸载本地模型；kind 为 semantic / speech / ocr:rapid / ocr:paddle。

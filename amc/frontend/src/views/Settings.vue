@@ -21,6 +21,7 @@ const active = ref('appearance')
 const models = ref([])
 const modelsLoading = ref(false)
 const modelBusy = ref('')
+let modelTimer = null
 const embedStatus = ref(null)
 const deploy = reactive({ busy: false, engine: '', stage: '', percent: 0 })
 
@@ -69,6 +70,10 @@ async function refreshModels() {
   modelsLoading.value = true
   try {
     models.value = (await api.modelCenter()) || []
+    if (modelTimer) { clearTimeout(modelTimer); modelTimer = null }
+    if (models.value.some(m => m.state === 'extracting')) {
+      modelTimer = setTimeout(refreshModels, 2500)
+    }
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -389,6 +394,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   if (window.runtime?.EventsOff) window.runtime.EventsOff('ocr-progress')
+  if (modelTimer) clearTimeout(modelTimer)
 })
 </script>
 
@@ -474,14 +480,14 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
                 <div class="row" style="gap:6px">
-                  <span class="pill" :class="m.ready ? 'ok' : (m.bytes ? 'warn' : '')">{{ m.ready ? '已就绪' : (m.bytes ? '未完成' : '未安装') }}</span>
+                  <span class="pill" :class="m.ready ? 'ok' : (m.state === 'extracting' ? 'warn' : (m.bytes ? 'warn' : ''))">{{ m.ready ? '已就绪' : (m.state === 'extracting' ? '解压中' : (m.bytes ? '未完成' : '未安装')) }}</span>
                   <span v-if="m.embedded" class="pill">内嵌</span>
                   <span class="pill mono">{{ fmtBytes(m.bytes) }}</span>
                 </div>
               </div>
               <div class="model-path mono" :title="m.path">{{ m.path }}</div>
               <div class="row between wrap model-foot">
-                <span class="small muted">{{ m.note }}</span>
+                <span class="small muted">{{ m.state === 'extracting' ? '正在解压内嵌语音模型，请稍候…' : m.note }}</span>
                 <div class="row wrap" style="gap:6px">
                   <template v-if="m.kind === 'semantic'">
                     <button v-if="!m.ready" class="btn primary sm" :disabled="modelBusy === 'semantic'" @click="installEmbed">
@@ -493,10 +499,10 @@ onBeforeUnmount(() => {
                     <button v-if="m.removable" class="btn danger sm" :disabled="!!modelBusy" @click="uninstall(m)">卸载</button>
                   </template>
                   <template v-else-if="m.kind === 'speech'">
-                    <button v-if="!m.ready" class="btn primary sm" :disabled="modelBusy === 'speech'" @click="downloadSpeech">
+                    <button v-if="!m.ready && m.state !== 'extracting'" class="btn primary sm" :disabled="modelBusy === 'speech'" @click="downloadSpeech">
                       {{ modelBusy === 'speech' ? '下载中…' : '下载模型' }}
                     </button>
-                    <button v-if="m.removable" class="btn danger sm" :disabled="!!modelBusy" @click="uninstall(m)">释放空间</button>
+                    <button v-if="m.removable && m.state !== 'extracting'" class="btn danger sm" :disabled="!!modelBusy" @click="uninstall(m)">释放空间</button>
                   </template>
                   <template v-else>
                     <button v-if="!m.installed" class="btn primary sm" :disabled="deploy.busy" @click="deployEngine(m.kind === 'ocr:paddle' ? 'paddle' : 'rapid')">下载并部署</button>
