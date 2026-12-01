@@ -1,6 +1,8 @@
 <script setup>
 import { inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { api, formatError } from '../api'
+import AppIcon from '../components/AppIcon.vue'
+import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
 const config = ref(null)
@@ -223,145 +225,179 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 </script>
 
 <template>
-  <div>
-    <div class="page-title">
-      <h1>采集</h1>
-      <span class="sub">本地 OCR · 截图只在内存</span>
-    </div>
+  <div class="page">
+    <PageHeader title="采集" subtitle="屏幕、录音与文档都在本机处理；截图与音频不落盘">
+      <span class="pill" :class="status?.running ? 'ok' : ''">
+        <span class="badge-dot" :class="{ on: status?.running }"></span>
+        {{ status?.running ? '屏幕读取中' : '屏幕读取已停止' }}
+      </span>
+    </PageHeader>
 
-    <div class="grid cols-2">
-      <div class="card">
-        <h3>屏幕读取</h3>
-        <div class="row wrap" style="margin-bottom:10px">
+    <div class="capture-grid">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3><AppIcon name="monitor" :size="15" /> 屏幕读取</h3>
+            <p class="panel-sub">只读当前前台窗口，画面变化时才 OCR。</p>
+          </div>
           <span class="pill" :class="status?.running ? 'ok' : ''">{{ status?.running ? '运行中' : '已停止' }}</span>
+        </div>
+        <div class="status-line">
           <span v-if="status?.engine" class="pill">{{ status.engine }}</span>
           <span v-if="status?.last_captured" class="pill">最近 {{ status.last_captured }}</span>
         </div>
-        <div class="row">
+        <div class="row" style="align-items:flex-end">
           <div class="field grow">
             <label>OCR 引擎</label>
             <select v-model="opts.engine">
-              <option value="auto">自动</option><option value="paddle">Paddle</option><option value="rapid">Rapid</option><option value="windows">Windows 系统 OCR</option><option value="umi">Umi HTTP</option>
+              <option value="auto">自动</option>
+              <option value="paddle">Paddle</option>
+              <option value="rapid">Rapid</option>
+              <option value="windows">Windows 系统 OCR</option>
+              <option value="umi">Umi HTTP</option>
             </select>
           </div>
-          <div class="field" style="width:100px"><label>间隔（秒）</label><input v-model.number="opts.interval" type="number" min="1" /></div>
+          <div class="field" style="width:110px"><label>间隔（秒）</label><input v-model.number="opts.interval" type="number" min="1" /></div>
         </div>
-        <div class="row wrap small" style="margin:8px 0">
-          <label class="row" style="gap:5px"><input type="checkbox" v-model="opts.dry_run" style="width:auto" /> 只识别不写库</label>
-          <label class="row" style="gap:5px"><input type="checkbox" v-model="opts.no_mkldnn" style="width:auto" /> 禁用 mkldnn</label>
+        <div class="row wrap small" style="margin:10px 0">
+          <label class="row" style="gap:5px"><input type="checkbox" v-model="opts.dry_run" /> 只识别不写库</label>
+          <label class="row" style="gap:5px"><input type="checkbox" v-model="opts.no_mkldnn" /> 禁用 mkldnn</label>
         </div>
         <div class="row wrap">
-          <button class="primary" :disabled="!!busy || status?.running" @click="start">启动</button>
-          <button :disabled="!!busy || !status?.running" @click="stop">停止</button>
-          <button :disabled="!!busy" @click="shot">手动截图</button>
-          <button class="ghost" :disabled="!!busy" @click="checkOCR">检查 OCR</button>
+          <button class="btn primary" :disabled="!!busy || status?.running" @click="start">
+            <AppIcon name="play" :size="14" /> 启动
+          </button>
+          <button class="btn" :disabled="!!busy || !status?.running" @click="stop">停止</button>
+          <button class="btn" :disabled="!!busy" @click="shot">手动截图</button>
+          <button class="btn ghost" :disabled="!!busy" @click="checkOCR">检查 OCR</button>
         </div>
-        <p class="small muted" style="margin-bottom:0">默认只读当前前台窗口，排除密码管理器 / 网银 / 登录页；敏感行整行丢弃。</p>
+        <p class="small muted" style="margin:12px 0 0">默认排除密码管理器 / 网银 / 登录页；敏感行整行丢弃。</p>
       </div>
 
-      <div class="card">
-        <h3>采集状态</h3>
-        <div class="col">
-          <div class="row between small"><span class="muted">最后状态</span><span class="mono">{{ status?.last_status || '—' }}</span></div>
-          <div class="row between small"><span class="muted">最后片段</span><span class="mono">{{ status?.last_segment || '—' }}</span></div>
-          <div v-if="status?.error" class="small" style="color:var(--danger)">{{ status.error }}</div>
-          <div v-if="status?.last_text" class="pet-answer" style="max-height:180px;overflow:auto">{{ status.last_text }}</div>
-          <div v-else class="small muted">采集到的脱敏文本会显示在这里。</div>
+      <div class="panel">
+        <div class="panel-head">
+          <div><h3>采集状态</h3><p class="panel-sub">最近一次识别的结果与脱敏文本。</p></div>
+        </div>
+        <div class="config-list">
+          <div class="config-row"><span class="config-key">最后状态</span><span class="config-value mono">{{ status?.last_status || '—' }}</span></div>
+          <div class="config-row"><span class="config-key">最后片段</span><span class="config-value mono">{{ status?.last_segment || '—' }}</span></div>
+        </div>
+        <div v-if="status?.error" class="small" style="color:var(--danger);margin-top:8px">{{ status.error }}</div>
+        <div v-if="status?.last_text" class="transcript" style="margin-top:10px">{{ status.last_text }}</div>
+        <div v-else class="empty" style="padding:24px 10px">
+          <span class="empty-icon"><AppIcon name="scan" :size="20" /></span>
+          <div class="small">采集到的脱敏文本会显示在这里。</div>
         </div>
       </div>
-    </div>
 
-    <div class="section">
-      <div class="card">
-        <h3>录音（麦克风）</h3>
-        <div class="row wrap">
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3><AppIcon name="mic" :size="15" /> 录音</h3>
+            <p class="panel-sub">麦克风或系统回环，本地 Vosk 转写。</p>
+          </div>
           <span class="pill" :class="audio.running ? 'ok' : ''">{{ audio.running ? '录音中' : '已停止' }}</span>
+        </div>
+        <div class="status-line">
           <span v-if="!audio.available" class="pill warn">当前构建未启用 ASR</span>
           <span v-if="audio.last_segment" class="pill">片段 #{{ audio.last_segment }}</span>
         </div>
-        <div class="row wrap" style="margin-top:10px">
-          <select v-model="audioSource" style="width:150px" :disabled="audio.running">
-            <option value="microphone">麦克风</option>
-            <option value="system">系统声音</option>
-            <option value="both">麦克风 + 系统</option>
-          </select>
-          <button class="primary" :disabled="!!busy || !audio.available || audio.running" @click="startAudio">启动录音</button>
-          <button :disabled="!!busy || !audio.running" @click="stopAudio">停止</button>
-          <button class="ghost" :disabled="!!busy" @click="listDevices">查看音频设备</button>
+        <div class="row wrap" style="align-items:flex-end">
+          <div class="field grow">
+            <label>声音来源</label>
+            <select v-model="audioSource" :disabled="audio.running">
+              <option value="microphone">麦克风</option>
+              <option value="system">系统声音</option>
+              <option value="both">麦克风 + 系统</option>
+            </select>
+          </div>
+          <button class="btn primary" :disabled="!!busy || !audio.available || audio.running" @click="startAudio">启动录音</button>
+          <button class="btn" :disabled="!!busy || !audio.running" @click="stopAudio">停止</button>
+          <button class="btn ghost" :disabled="!!busy" @click="listDevices">设备</button>
         </div>
-        <div v-if="devices.length" class="small muted" style="margin-top:8px">
-          设备：{{ devices.join(' · ') }}
-        </div>
+        <div v-if="devices.length" class="small muted" style="margin-top:8px">设备：{{ devices.join(' · ') }}</div>
         <div v-else-if="deviceError" class="small" style="color:var(--danger);margin-top:8px">{{ deviceError }}</div>
         <div v-if="audio.error" class="small" style="color:var(--danger);margin-top:8px">{{ audio.error }}</div>
-        <div v-if="audio.last_text" class="pet-answer" style="max-height:140px;overflow:auto;margin-top:8px">{{ audio.last_text }}</div>
-        <p class="small muted" style="margin-bottom:0">Vosk 本地转写，音频只在内存；需以 <span class="mono">-tags vosk</span> 构建并准备模型。</p>
-        <div class="row small" style="margin-top:8px">
+        <div v-if="audio.last_text" class="transcript" style="margin-top:10px;max-height:130px">{{ audio.last_text }}</div>
+        <div class="row small wrap" style="margin-top:10px">
           <span class="muted">模型：{{ model.state === 'extracting' ? '内嵌解压中…' : model.available ? '已就绪' : model.state === 'error' ? '不可用' : '未下载' }}</span>
-          <button v-if="!model.available && model.state !== 'extracting'" :disabled="busy === 'model'" @click="downloadModel">
+          <button v-if="!model.available && model.state !== 'extracting'" class="btn sm" :disabled="busy === 'model'" @click="downloadModel">
             {{ busy === 'model' ? '下载中…' : '下载模型（约 42 MB）' }}
           </button>
         </div>
       </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div>
+            <h3><AppIcon name="file" :size="15" /> 文档导入</h3>
+            <p class="panel-sub">PDF / DOCX / TXT / Markdown，交给文档阅读 agent。</p>
+          </div>
+        </div>
+        <div class="field">
+          <label>文件路径</label>
+          <div class="row">
+            <input v-model="docPath" class="grow" placeholder="选择 PDF / DOCX / TXT / Markdown" />
+            <button class="btn" @click="pick">选择文件</button>
+          </div>
+        </div>
+        <div class="field" style="margin-top:10px;max-width:200px">
+          <label>归入日期</label>
+          <input v-model="docDate" type="date" />
+        </div>
+        <div class="row wrap" style="margin-top:12px">
+          <button class="btn primary" :disabled="!!busy" @click="importDoc(false, false)">立即导入并整合</button>
+          <button class="btn" :disabled="!!busy" @click="importDoc(true, false)">留给夜间任务</button>
+          <button class="btn ghost" :disabled="!!busy" @click="importDoc(false, true)">强制重跑</button>
+        </div>
+        <p class="small muted" style="margin:10px 0 0">按脱敏文本 sha256 去重；失败文档会由夜间任务自动重试。</p>
+      </div>
     </div>
 
-    <div class="section">
-      <div class="card">
-        <h3>文档导入</h3>
+    <section class="section panel">
+      <div class="panel-head">
+        <div>
+          <h3><AppIcon name="settings" :size="15" /> 当前配置</h3>
+          <p class="panel-sub">数据库、LLM、语音模型与 OCR 引擎的就绪状态。</p>
+        </div>
+        <button class="btn ghost sm" @click="openEngineDir"><AppIcon name="folder" :size="13" /> 引擎目录</button>
+      </div>
+      <div class="config-list">
+        <div class="config-row"><span class="config-key">数据库</span><span class="config-value mono">{{ config?.db_path }}</span></div>
+        <div class="config-row">
+          <span class="config-key">云端 LLM</span>
+          <span class="config-value mono">{{ config?.has_key ? config.model : '未配置（在「概览 → 设置与数据」填写）' }}</span>
+        </div>
+        <div class="config-row">
+          <span class="config-key">语音模型</span>
+          <span class="config-value mono">{{ model.state === 'extracting' ? '解压中…' : model.available ? (model.embedded ? '已就绪（内嵌）' : '已就绪') : model.state === 'error' ? '不可用' : '未下载' }}</span>
+        </div>
+        <div class="config-row">
+          <span class="config-key">OCR</span>
+          <span class="config-value mono">{{ config?.ocr_ready ? (config.ocr.engine === 'windows' ? 'Windows 系统 OCR' : config.ocr.engine) : config?.windows_ready ? 'Windows 系统 OCR 可用' : '未就绪' }}</span>
+        </div>
+      </div>
+
+      <div v-if="!config?.ocr_ready" class="deploy-box" style="margin-top:12px">
+        <div class="small" style="color:#7d5a1f">
+          <template v-if="config?.windows_ready">未部署本地引擎；已自动改用 Windows 系统 OCR，可直接采集。需要更高精度时，把引擎放入：</template>
+          <template v-else>未部署本地引擎，系统 OCR 也不可用。请放入引擎目录，或运行 <span class="mono">amc ocr --install</span>：</template>
+        </div>
+        <div class="mono small" style="margin:6px 0;word-break:break-all">{{ config?.engines_dir }}</div>
         <div class="row wrap">
-          <input v-model="docPath" class="grow" placeholder="选择 PDF / DOCX / TXT / Markdown" />
-          <button @click="pick">选择文件</button>
-          <input v-model="docDate" type="date" style="width:150px" />
+          <button class="btn primary sm" :disabled="deploy.busy" @click="deployEngine('rapid')">下载并部署 Rapid（约 70 MB）</button>
+          <button class="btn sm" :disabled="deploy.busy" @click="deployEngine('paddle')">Paddle（约 88 MB）</button>
+          <button class="btn sm" :disabled="deploy.busy" @click="deployFromFile('rapid')">从本地包安装</button>
+          <button class="btn ghost sm" :disabled="!!busy || deploy.busy" @click="checkOCR">重新检查</button>
         </div>
-        <div class="row wrap" style="margin-top:10px">
-          <button class="primary" :disabled="!!busy" @click="importDoc(false, false)">立即导入并整合</button>
-          <button :disabled="!!busy" @click="importDoc(true, false)">留给夜间任务</button>
-          <button :disabled="!!busy" @click="importDoc(false, true)">强制重跑</button>
+        <div v-if="deploy.busy" class="small" style="margin-top:6px">
+          部署 {{ deploy.engine }}：{{ deploy.stage === 'extract' ? '解压中…' : '下载 ' + deploy.percent + '%' }}
         </div>
-        <p class="small muted" style="margin-bottom:0">文档按脱敏文本 sha256 去重；超过 3 次失败的文档可强制重跑。</p>
+        <p class="small muted" style="margin:6px 0 0">
+          下载默认走 GitHub 加速镜像，失败自动回退官方源；直连慢时可用
+          <span class="mono">amc ocr --install --rapid-from &lt;Umi-OCR 插件目录&gt;</span>。
+        </p>
       </div>
-    </div>
-
-    <div class="section">
-      <div class="card">
-        <h3>当前配置</h3>
-        <div class="col small">
-          <div class="row between"><span class="muted">数据库</span><span class="mono">{{ config?.db_path }}</span></div>
-          <div class="row between">
-            <span class="muted">云端 LLM</span>
-            <span class="mono">{{ config?.has_key ? config.model : '未配置（在「概览 → API Key」填写）' }}</span>
-          </div>
-          <div class="row between">
-            <span class="muted">语音模型</span>
-            <span class="mono">{{ model.state === 'extracting' ? '解压中…' : model.available ? (model.embedded ? '已就绪（内嵌）' : '已就绪') : model.state === 'error' ? '不可用' : '未下载' }}</span>
-          </div>
-          <div class="row between">
-            <span class="muted">OCR</span>
-            <span class="mono">{{ config?.ocr_ready ? (config.ocr.engine === 'windows' ? 'Windows 系统 OCR' : config.ocr.engine) : config?.windows_ready ? 'Windows 系统 OCR 可用' : '未就绪' }}</span>
-          </div>
-          <div v-if="!config?.ocr_ready" class="small" style="color:var(--warn)">
-            <div v-if="config?.windows_ready">
-              未部署本地引擎；已自动改用 Windows 系统 OCR，可直接采集。需要更高精度时，把 PaddleOCR-json / RapidOCR-json 放入：
-            </div>
-            <div v-else>未部署本地引擎，系统 OCR 也不可用。请放入引擎目录，或运行 amc ocr --install：</div>
-            <div class="mono" style="margin:6px 0;word-break:break-all">{{ config?.engines_dir }}</div>
-            <div class="row wrap">
-              <button class="primary" :disabled="deploy.busy" @click="deployEngine('rapid')">下载并部署 Rapid（约 70 MB）</button>
-              <button :disabled="deploy.busy" @click="deployEngine('paddle')">Paddle（约 88 MB）</button>
-              <button class="ghost" :disabled="deploy.busy" @click="deployFromFile('rapid')">从本地包安装</button>
-              <button class="ghost" @click="openEngineDir">打开引擎目录</button>
-              <button class="ghost" :disabled="!!busy || deploy.busy" @click="checkOCR">重新检查</button>
-            </div>
-            <div v-if="deploy.busy" class="small" style="margin-top:4px">
-              部署 {{ deploy.engine }}：{{ deploy.stage === 'extract' ? '解压中…' : '下载 ' + deploy.percent + '%' }}
-            </div>
-            <p class="small muted" style="margin:4px 0 0">
-              下载默认走 GitHub 加速镜像（gh-proxy / ghfast），失败自动回退官方源；直连慢时也可用
-              <span class="mono">amc ocr --install --rapid-from &lt;Umi-OCR 插件目录&gt;</span> 从本地复制。
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
+    </section>
   </div>
 </template>
