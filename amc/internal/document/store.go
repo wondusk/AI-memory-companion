@@ -251,7 +251,7 @@ func DocumentSegmentIDs(db *sql.DB, documentID int64) ([]int64, error) {
 // PendingDocumentIDs 返回可重试的待处理文档。
 func PendingDocumentIDs(db *sql.DB, maxAttempts int) ([]int64, error) {
 	rows, err := db.Query(
-		"SELECT id FROM document WHERE status='pending' AND attempts < ? ORDER BY id", maxAttempts)
+		"SELECT id FROM document WHERE status='pending' AND archived=0 AND attempts < ? ORDER BY id", maxAttempts)
 	if err != nil {
 		return nil, err
 	}
@@ -292,9 +292,12 @@ func ResetDocumentForForce(db *sql.DB, documentID int64) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`
-		UPDATE document SET status='pending', attempts=0, last_error='',
+		UPDATE document SET status='pending', archived=0, attempts=0, last_error='',
 			processed_at=NULL, report_json='', overview='', part_count=0, parts_json='[]'
 		WHERE id=?`, documentID); err != nil {
+		return err
+	}
+	if err := deleteDocumentNodes(tx, documentID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec("UPDATE segment SET processed=0 WHERE document_id=?", documentID); err != nil {
@@ -303,10 +306,94 @@ func ResetDocumentForForce(db *sql.DB, documentID int64) error {
 	return tx.Commit()
 }
 
+// deleteDocumentNodes 删除文档生成的旧节点，并从 daily_summary 里摘掉它们的 id。
+// 边的级联删除依赖 PRAGMA foreign_keys=ON（store.Connect 已开启）。
+func deleteDocumentNodes(tx *sql.Tx, documentID int64) error {
+	rows, err := tx.Query("SELECT id FROM node WHERE document_id=?", documentID)
+	if err != nil {
+		return err
+	}
+	ids := map[int64]struct{}{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids[id] = struct{}{}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if _, err := tx.Exec("DELETE FROM node WHERE document_id=?", documentID); err != nil {
+		return err
+	}
+
+	sumRows, err := tx.Query("SELECT date, node_ids FROM daily_summary")
+	if err != nil {
+		return err
+	}
+	type summaryRow struct{ date, ids string }
+	var summaries []summaryRow
+	for sumRows.Next() {
+		var s summaryRow
+		if err := sumRows.Scan(&s.date, &s.ids); err != nil {
+			sumRows.Close()
+			return err
+		}
+		summaries = append(summaries, s)
+	}
+	sumRows.Close()
+	for _, s := range summaries {
+		var nodeIDs []int64
+		if err := json.Unmarshal([]byte(s.ids), &nodeIDs); err != nil {
+			continue
+		}
+		kept := make([]int64, 0, len(nodeIDs))
+		changed := false
+		for _, id := range nodeIDs {
+			if _, removed := ids[id]; removed {
+				changed = true
+				continue
+			}
+			kept = append(kept, id)
+		}
+		if !changed {
+			continue
+		}
+		payload, _ := json.Marshal(kept)
+		if _, err := tx.Exec("UPDATE daily_summary SET node_ids=? WHERE date=?", string(payload), s.date); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetArchived 归档或恢复文档；归档后不再参与夜间重试。
+func SetArchived(db *sql.DB, documentID int64, archived bool) (bool, error) {
+	flag := 0
+	if archived {
+		flag = 1
+	}
+	res, err := db.Exec("UPDATE document SET archived=? WHERE id=?", flag, documentID)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected > 0, nil
+}
+
 // ExhaustedPendingCount 返回失败次数达到上限的文档数。
 func ExhaustedPendingCount(db *sql.DB, maxAttempts int) (int, error) {
 	var count int
 	err := db.QueryRow(
-		"SELECT COUNT(*) FROM document WHERE status='pending' AND attempts >= ?", maxAttempts).Scan(&count)
+		"SELECT COUNT(*) FROM document WHERE status='pending' AND archived=0 AND attempts >= ?", maxAttempts).Scan(&count)
 	return count, err
 }

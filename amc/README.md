@@ -100,6 +100,8 @@ $env:GOPROXY="https://goproxy.cn,direct"
 
 exe 为 **windowsgui 子系统**：双击只开界面，不会弹黑色控制台；带子命令（如 `amc.exe stats`）时才会附加/新建控制台输出。
 
+关闭窗口只会隐藏到托盘，后台采集、录音和每日定时整合继续运行；托盘菜单可开关屏幕采集 / 录音、手动截图、运行 nightly，退出走托盘「退出」或概览页「退出应用」。单实例运行，重复双击只唤起已有窗口。开机自启可在「概览 → 设置与数据」开启（注册 `amc.exe --background`，静默到托盘）；待办到期和夜间整合完成都会发系统通知。安装版可在「关于与更新」检查并安装新版本，便携版会跳转 Releases 下载页。
+
 首次使用在「概览 → API Key」填入 DeepSeek key（写入同目录 `.env`）。不填也能用本地模板出题、手动入库与演示数据。
 
 Base URL 支持两种写法，客户端会自动补全：
@@ -210,7 +212,10 @@ amc/
 │   ├── asr/                  Vosk cgo 转写与录音（-tags vosk）
 │   ├── memory/               节点编辑、详情、记忆助手（含提议修改）
 │   ├── hotkey/               全局热键 Ctrl+Alt+E
-│   ├── tray/                 系统托盘菜单
+│   ├── tray/                 系统托盘菜单（采集/录音状态与开关）
+│   ├── reminder/             待办到期提醒去重
+│   ├── retrieval/            BM25 检索排序
+│   ├── updater/              GitHub Release 检查与安装包下载
 │   └── demo/                 演示数据
 └── frontend/                 Vue 3 + Vite
 ```
@@ -233,7 +238,9 @@ amc/
 | 间隔复习 / 卡片缓存 | `review` / `scheduler` | ✅ |
 | 夜间任务 | `nightly` | ✅ |
 | 自动 nightly（每日定时） | `schedule` + 设置页 | ✅ |
-| todo 截止提醒 | 编辑截止日期 + 概览提醒 | ✅ |
+| 记忆检索 | `retrieval`（BM25） | ✅ |
+| 文档归档 / 恢复 | `document.archived` + 设置页 | ✅ |
+| todo 截止提醒 | 概览提醒 + 每日系统通知（`reminder`） | ✅ |
 | PDF/DOCX/TXT/MD 导入（PDF 逐页保留 `[[p.N]]`） | `importdoc` | ✅ |
 | 屏幕 OCR（前台窗口 + aHash） | `capture` + `ocr` | ✅ |
 | Windows 系统 OCR 后端 | `ocr.WindowsEngine` | ✅ |
@@ -242,7 +249,11 @@ amc/
 | 系统回环录音（WASAPI loopback） | `malgo.Loopback` | ✅ |
 | 模型按需下载 / 内嵌 | `assets`（`-tags embedded`） | ✅ |
 | 全局热键 Ctrl+Alt+E | `hotkey` | ✅ |
-| 系统托盘菜单 | `tray` | ✅ |
+| 系统托盘菜单 | `tray`（含采集/录音状态与开关） | ✅ |
+| 关窗隐藏到托盘 / 单实例 | `HideWindowOnClose` + `SingleInstanceLock` | ✅ |
+| nightly / 待办系统通知 | `notify` + `reminder` | ✅ |
+| 原生 tool calling | `llm.CallTools` + 自动回退 | ✅ |
+| 自动更新 | `updater` + 设置页 | ✅ |
 | 节点编辑 / AI 改写 | `memory` | ✅ |
 | MemoryCopilot（提议修改/删除） | `memory.ChatAgent` + `ApplyProposal` | ✅ |
 | 桌宠 / 控制中心 | Vue 单页 + 窗口模式切换 | ✅ |
@@ -262,8 +273,8 @@ amc/
 
 - **录音需要 cgo 构建**：默认 exe 不含 ASR；`-tags vosk` 或 `vosk,embedded` 才带录音。发布版已自带运行时，无需外部 DLL。
 - 系统回环录音依赖 WASAPI，需要系统有可用的回环设备；失败时“两者”模式会自动降级为仅麦克风。
-- 相似检索使用混合 bigram + 词项评分，尚未接本地 embedding。
-- 未使用原生 tool/function calling，仍为显式 JSON 工具循环。
+- 检索使用 BM25 词项匹配，尚未接本地 embedding，同义词 / 跨语言召回有限。
+- 原生 tool calling 依赖网关支持；HTTP 400 或模型不按协议调用时自动回退旧 JSON 路径。
 - 依赖系统 WebView2（Win11 自带；Win10 多数已安装）。
 - 单窗口通过运行时切换「桌宠 / 控制中心」，没有多窗口。
 - 升级/重装：安装包只覆盖 `amc.exe`、`README.md`、`.env.example`，不碰 `data/`、`models/`、`.env`；卸载默认也保留它们（`/PURGEDATA` 才删）。

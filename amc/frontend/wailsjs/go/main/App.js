@@ -6,8 +6,16 @@ export function AddScreenExclusion(arg1, arg2) {
   return window['go']['main']['App']['AddScreenExclusion'](arg1, arg2);
 }
 
+export function AppVersion() {
+  return window['go']['main']['App']['AppVersion']();
+}
+
 export function ApplyProposal(arg1) {
   return window['go']['main']['App']['ApplyProposal'](arg1);
+}
+
+export function ArchiveDocument(arg1, arg2) {
+  return window['go']['main']['App']['ArchiveDocument'](arg1, arg2);
 }
 
 export function ArchiveNode(arg1) {
@@ -34,6 +42,10 @@ export function CheckOCR(arg1, arg2) {
   return window['go']['main']['App']['CheckOCR'](arg1, arg2);
 }
 
+export function CheckUpdate() {
+  return window['go']['main']['App']['CheckUpdate']();
+}
+
 export function CreateBackup() {
   return window['go']['main']['App']['CreateBackup']();
 }
@@ -48,6 +60,10 @@ export function DeleteNode(arg1) {
 
 export function DeployOCREngine(arg1, arg2, arg3) {
   return window['go']['main']['App']['DeployOCREngine'](arg1, arg2, arg3);
+}
+
+export function DownloadAndInstallUpdate() {
+  return window['go']['main']['App']['DownloadAndInstallUpdate']();
 }
 
 export function DownloadModel() {
@@ -110,12 +126,20 @@ export function GraphData(arg1) {
   return window['go']['main']['App']['GraphData'](arg1);
 }
 
+export function HideWindow() {
+  return window['go']['main']['App']['HideWindow']();
+}
+
 export function ImportDocument(arg1, arg2, arg3, arg4) {
   return window['go']['main']['App']['ImportDocument'](arg1, arg2, arg3, arg4);
 }
 
 export function IngestText(arg1, arg2, arg3) {
   return window['go']['main']['App']['IngestText'](arg1, arg2, arg3);
+}
+
+export function IsInstalled() {
+  return window['go']['main']['App']['IsInstalled']();
 }
 
 export function ListArchivedNodes() {
@@ -160,6 +184,10 @@ export function OpenEngineDir() {
 
 export function OpenLogFile() {
   return window['go']['main']['App']['OpenLogFile']();
+}
+
+export function OpenReleases() {
+  return window['go']['main']['App']['OpenReleases']();
 }
 
 export function PickDocument() {
@@ -210,6 +238,10 @@ export function SaveSettings(arg1) {
   return window['go']['main']['App']['SaveSettings'](arg1);
 }
 
+export function SearchNodes(arg1, arg2) {
+  return window['go']['main']['App']['SearchNodes'](arg1, arg2);
+}
+
 export function SetAutostart(arg1) {
   return window['go']['main']['App']['SetAutostart'](arg1);
 }
@@ -220,6 +252,10 @@ export function SetImportance(arg1, arg2) {
 
 export function SetWindowMode(arg1) {
   return window['go']['main']['App']['SetWindowMode'](arg1);
+}
+
+export function ShowFromSecondInstance() {
+  return window['go']['main']['App']['ShowFromSecondInstance']();
 }
 
 export function StartAudio(arg1, arg2) {

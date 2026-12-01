@@ -324,3 +324,152 @@ func messagesEndpoint(base string) string {
 		return b + "/v1/messages"
 	}
 }
+
+// Tool 描述 Anthropic tools 协议中的一个工具。
+type Tool struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	InputSchema any    `json:"input_schema"`
+}
+
+// ToolMessage 是带内容块的消息；Content 可以是字符串或内容块数组。
+type ToolMessage struct {
+	Role    string `json:"role"`
+	Content any    `json:"content"`
+}
+
+// ToolUse 是模型发起的一次工具调用。
+type ToolUse struct {
+	ID    string
+	Name  string
+	Input json.RawMessage
+}
+
+// ToolResponse 是一轮工具对话的结果。
+type ToolResponse struct {
+	Text       string
+	ToolUses   []ToolUse
+	StopReason string
+}
+
+// ErrToolsUnsupported 表示当前网关或模型不接受 tools 参数。
+var ErrToolsUnsupported = errors.New("当前模型或网关不支持 tools 协议")
+
+type toolRequestBody struct {
+	Model       string         `json:"model"`
+	MaxTokens   int            `json:"max_tokens"`
+	System      string         `json:"system"`
+	Messages    []ToolMessage  `json:"messages"`
+	Tools       []Tool         `json:"tools"`
+	ToolChoice  map[string]any `json:"tool_choice,omitempty"`
+	Temperature float64        `json:"temperature,omitempty"`
+}
+
+type toolResponseBody struct {
+	Content []struct {
+		Type  string          `json:"type"`
+		Text  string          `json:"text"`
+		ID    string          `json:"id"`
+		Name  string          `json:"name"`
+		Input json.RawMessage `json:"input"`
+	} `json:"content"`
+	StopReason string `json:"stop_reason"`
+	Usage      struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+	} `json:"usage"`
+	Error *struct {
+		Type    string `json:"type"`
+		Message string `json:"message"`
+	} `json:"error"`
+}
+
+// CallTools 发起一轮原生 tools 对话。
+// HTTP 400 视为网关不支持 tools，返回 ErrToolsUnsupported 供调用方回退。
+func (c *Client) CallTools(system string, messages []ToolMessage, tools []Tool, maxTokens int) (*ToolResponse, error) {
+	if maxTokens <= 0 {
+		maxTokens = c.Config.MaxTokens
+	}
+	if maxTokens <= 0 {
+		maxTokens = 16384
+	}
+	body := toolRequestBody{
+		Model:       c.Config.Model,
+		MaxTokens:   maxTokens,
+		System:      system,
+		Messages:    messages,
+		Tools:       tools,
+		Temperature: 0.2,
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := messagesEndpoint(c.Config.BaseURL)
+	var lastErr error
+	for attempt := 0; attempt <= c.Retries; attempt++ {
+		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("content-type", "application/json")
+		req.Header.Set("x-api-key", c.Config.APIKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
+		resp, err := c.HTTP.Do(req)
+		if err != nil {
+			lastErr = err
+			if attempt < c.Retries {
+				time.Sleep(c.Backoff * time.Duration(1<<attempt))
+				continue
+			}
+			return nil, &LLMError{Message: "调用云端 LLM tools 失败", Cause: err}
+		}
+		raw, readErr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			if attempt < c.Retries {
+				time.Sleep(c.Backoff * time.Duration(1<<attempt))
+				continue
+			}
+			return nil, &LLMError{Message: "读取云端响应失败", Cause: readErr}
+		}
+		if resp.StatusCode == http.StatusBadRequest {
+			return nil, fmt.Errorf("%w: %s", ErrToolsUnsupported, snippet(raw, 300))
+		}
+		if resp.StatusCode == 429 || resp.StatusCode >= 500 {
+			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			if attempt < c.Retries {
+				time.Sleep(c.Backoff * time.Duration(1<<attempt))
+				continue
+			}
+			return nil, &LLMError{Message: fmt.Sprintf("云端 LLM 返回 HTTP %d: %s", resp.StatusCode, snippet(raw, 500))}
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return nil, &LLMError{Message: fmt.Sprintf("云端 LLM 返回 HTTP %d: %s", resp.StatusCode, snippet(raw, 500))}
+		}
+		var parsed toolResponseBody
+		if err := json.Unmarshal(raw, &parsed); err != nil {
+			return nil, &LLMError{Message: "云端 LLM tools 返回内容不是 JSON", Cause: err}
+		}
+		out := &ToolResponse{StopReason: parsed.StopReason}
+		var texts []string
+		for _, block := range parsed.Content {
+			switch block.Type {
+			case "text":
+				if block.Text != "" {
+					texts = append(texts, block.Text)
+				}
+			case "tool_use":
+				out.ToolUses = append(out.ToolUses, ToolUse{ID: block.ID, Name: block.Name, Input: block.Input})
+			}
+		}
+		out.Text = strings.TrimSpace(strings.Join(texts, ""))
+		if out.Text == "" && len(out.ToolUses) == 0 {
+			return nil, &LLMError{Message: ErrEmpty.Error()}
+		}
+		c.recordUsage(parsed.Usage.InputTokens, parsed.Usage.OutputTokens)
+		return out, nil
+	}
+	return nil, &LLMError{Message: "调用云端 LLM tools 失败", Cause: lastErr}
+}

@@ -11,6 +11,7 @@ import (
 	"amc/internal/agent"
 	"amc/internal/llm"
 	"amc/internal/privacy"
+	"amc/internal/retrieval"
 	"amc/internal/textutil"
 )
 
@@ -414,6 +415,46 @@ func QueryNodes(db *sql.DB, query string, limit int) ([]NodeView, error) {
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+// SearchNodes 用 BM25 检索活跃记忆；query 为空时按更新时间倒序。
+func SearchNodes(db *sql.DB, query string, limit int) ([]NodeView, error) {
+	rows, err := db.Query(`
+		SELECT id, type, title, summary, content, importance, status, due_at, updated_at
+		FROM node WHERE status='active' AND type!='day'`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	byID := make(map[int64]NodeView)
+	var docs []retrieval.Doc
+	for rows.Next() {
+		var n NodeView
+		var content string
+		var due sql.NullString
+		if err := rows.Scan(&n.ID, &n.Type, &n.Title, &n.Summary, &content,
+			&n.Importance, &n.Status, &due, &n.UpdatedAt); err != nil {
+			return nil, err
+		}
+		n.DueAt = due.String
+		byID[n.ID] = n
+		docs = append(docs, retrieval.Doc{
+			ID:         n.ID,
+			Title:      n.Title,
+			Summary:    n.Summary,
+			Content:    content,
+			Importance: n.Importance,
+			UpdatedAt:  n.UpdatedAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]NodeView, 0, len(docs))
+	for _, d := range retrieval.Rank(query, docs, limit) {
+		out = append(out, byID[d.ID])
+	}
+	return out, nil
 }
 
 // Detail 返回节点详情与出入边。

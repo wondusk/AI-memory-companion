@@ -100,7 +100,7 @@ async function openCenter() {
           <AppIcon name="moon" :size="15" />
         </button>
         <button title="最小化" aria-label="最小化" @click="api.minimise()">—</button>
-        <button class="close" title="退出" aria-label="退出" @click="api.quit()">×</button>
+        <button class="close" title="隐藏到托盘（托盘菜单可退出）" aria-label="隐藏到托盘" @click="api.hide()">×</button>
       </div>
     </header>
 

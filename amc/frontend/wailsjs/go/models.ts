@@ -394,6 +394,7 @@ export namespace main {
 	    chars: number;
 	    part_count: number;
 	    status: string;
+	    archived: boolean;
 	    attempts: number;
 	    last_error: string;
 	
@@ -410,6 +411,7 @@ export namespace main {
 	        this.chars = source["chars"];
 	        this.part_count = source["part_count"];
 	        this.status = source["status"];
+	        this.archived = source["archived"];
 	        this.attempts = source["attempts"];
 	        this.last_error = source["last_error"];
 	    }
@@ -498,6 +500,9 @@ export namespace main {
 	    reminder_evening: string;
 	    pet_x?: number;
 	    pet_y?: number;
+	    todo_notify: boolean;
+	    update_check: boolean;
+	    last_update_check: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -512,6 +517,9 @@ export namespace main {
 	        this.reminder_evening = source["reminder_evening"];
 	        this.pet_x = source["pet_x"];
 	        this.pet_y = source["pet_y"];
+	        this.todo_notify = source["todo_notify"];
+	        this.update_check = source["update_check"];
+	        this.last_update_check = source["last_update_check"];
 	    }
 	}
 	export class Stats {
@@ -1099,6 +1107,37 @@ export namespace scheduler {
 	        this.due_at = source["due_at"];
 	        this.reps = source["reps"];
 	        this.lapses = source["lapses"];
+	    }
+	}
+
+}
+
+export namespace updater {
+	
+	export class Release {
+	    version: string;
+	    tag: string;
+	    notes: string;
+	    page_url: string;
+	    asset_name: string;
+	    asset_url: string;
+	    asset_size: number;
+	    published_at: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Release(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.version = source["version"];
+	        this.tag = source["tag"];
+	        this.notes = source["notes"];
+	        this.page_url = source["page_url"];
+	        this.asset_name = source["asset_name"];
+	        this.asset_url = source["asset_url"];
+	        this.asset_size = source["asset_size"];
+	        this.published_at = source["published_at"];
 	    }
 	}
 

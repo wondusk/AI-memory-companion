@@ -11,6 +11,8 @@ import (
 const (
 	runKey    = `Software\Microsoft\Windows\CurrentVersion\Run`
 	valueName = "AIMemoryCompanion"
+	// BackgroundFlag 让自启时静默启动到托盘。
+	BackgroundFlag = "--background"
 )
 
 // Enabled 返回是否已设置开机自启。
@@ -35,7 +37,7 @@ func Enable() error {
 		return fmt.Errorf("打开注册表失败：%w", err)
 	}
 	defer k.Close()
-	return k.SetStringValue(valueName, `"`+exe+`"`)
+	return k.SetStringValue(valueName, `"`+exe+`" `+BackgroundFlag)
 }
 
 // Disable 取消开机自启。

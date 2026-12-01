@@ -29,6 +29,7 @@ type fakeLLM struct {
 
 func newFakeLLM(t *testing.T, respond func(system, user string) string) *fakeLLM {
 	t.Helper()
+	t.Setenv("AMC_NATIVE_TOOLS", "0")
 	f := &fakeLLM{}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {

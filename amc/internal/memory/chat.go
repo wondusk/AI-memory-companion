@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"sort"
 	"strings"
 	"time"
 
 	"amc/internal/agent"
 	"amc/internal/llm"
+	"amc/internal/retrieval"
 	"amc/internal/textutil"
 )
 
@@ -143,11 +143,8 @@ func (a *ChatAgent) searchNodes(query string, limit int) (map[string]any, error)
 		return nil, err
 	}
 	defer rows.Close()
-	type scored struct {
-		score float64
-		b     brief
-	}
-	var items []scored
+	byID := make(map[int64]brief)
+	var docs []retrieval.Doc
 	for rows.Next() {
 		var id int64
 		var nodeType, title, summary, content, updatedAt string
@@ -157,24 +154,22 @@ func (a *ChatAgent) searchNodes(query string, limit int) (map[string]any, error)
 			return nil, err
 		}
 		b := briefFromRow(a.DB, id, nodeType, title, summary, content, importance, due.String, updatedAt)
-		score := 0.0
-		if strings.TrimSpace(query) != "" {
-			score = textutil.Score(query, title, b.Summary)
-		}
-		items = append(items, scored{score, b})
+		byID[id] = b
+		docs = append(docs, retrieval.Doc{
+			ID:         id,
+			Title:      title,
+			Summary:    summary,
+			Content:    content,
+			Importance: importance,
+			UpdatedAt:  updatedAt,
+		})
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].score != items[j].score {
-			return items[i].score > items[j].score
-		}
-		if items[i].b.UpdatedAt != items[j].b.UpdatedAt {
-			return items[i].b.UpdatedAt > items[j].b.UpdatedAt
-		}
-		return items[i].b.ID > items[j].b.ID
-	})
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	var nodes []brief
-	for i := 0; i < limit && i < len(items); i++ {
-		nodes = append(nodes, items[i].b)
+	for _, d := range retrieval.Rank(query, docs, limit) {
+		nodes = append(nodes, byID[d.ID])
 	}
 	return map[string]any{"query": query, "nodes": nodes}, nil
 }

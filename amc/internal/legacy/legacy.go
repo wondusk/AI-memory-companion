@@ -5,13 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
 	"amc/internal/config"
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/retrieval"
 	"amc/internal/textutil"
 )
 
@@ -193,28 +193,28 @@ func similarNodes(db *sql.DB, text string) ([]SimilarNode, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	type scored struct {
-		score float64
-		node  SimilarNode
-	}
-	var items []scored
+	byID := make(map[int64]SimilarNode)
+	var docs []retrieval.Doc
 	for rows.Next() {
 		var n SimilarNode
 		if err := rows.Scan(&n.ID, &n.Type, &n.Title, &n.Content, &n.Importance); err != nil {
 			return nil, err
 		}
-		items = append(items, scored{
-			score: textutil.Score(text, n.Title, n.Content),
-			node:  n,
+		byID[n.ID] = n
+		docs = append(docs, retrieval.Doc{
+			ID:         n.ID,
+			Title:      n.Title,
+			Content:    n.Content,
+			Importance: n.Importance,
 		})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].score > items[j].score })
-	out := make([]SimilarNode, 0, similarLimit)
-	for i := 0; i < similarLimit && i < len(items); i++ {
-		out = append(out, items[i].node)
+	ranked := retrieval.Rank(text, docs, similarLimit)
+	out := make([]SimilarNode, 0, len(ranked))
+	for _, d := range ranked {
+		out = append(out, byID[d.ID])
 	}
 	return out, nil
 }

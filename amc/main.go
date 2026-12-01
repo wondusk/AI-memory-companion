@@ -31,12 +31,18 @@ func main() {
 	app := NewApp()
 
 	err := wails.Run(&options.App{
-		Title:     "AI 记忆增强伙伴",
-		Width:     1100,
-		Height:    760,
-		MinWidth:  420,
-		MinHeight: 480,
-		Frameless: true,
+		Title:             "AI 记忆增强伙伴",
+		Width:             1100,
+		Height:            760,
+		MinWidth:          420,
+		MinHeight:         480,
+		Frameless:         true,
+		StartHidden:       hasBackgroundFlag(os.Args[1:]),
+		HideWindowOnClose: true,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId:               "ai-memory-companion-6f2d3c1a",
+			OnSecondInstanceLaunch: func(options.SecondInstanceData) { app.ShowFromSecondInstance() },
+		},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
@@ -54,6 +60,16 @@ func main() {
 	if err != nil {
 		println("Error:", err.Error())
 	}
+}
+
+// hasBackgroundFlag 判断是否由开机自启拉起，需要静默启动到托盘。
+func hasBackgroundFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--background" {
+			return true
+		}
+	}
+	return false
 }
 
 // handleMetaArgs 处理 --help / --version，避免落到 GUI 分支。
