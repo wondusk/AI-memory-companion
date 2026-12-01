@@ -1332,6 +1332,14 @@ func (a *App) FlagCard(nodeID int64, reason string) (bool, error) {
 	return true, nil
 }
 
+// GraphData 返回记忆关系图（节点按重要度取前 limit 个）。
+func (a *App) GraphData(limit int) (memory.GraphData, error) {
+	if err := a.ensureDB(); err != nil {
+		return memory.GraphData{}, err
+	}
+	return memory.Graph(a.db, limit)
+}
+
 // ===== 屏幕采集的排除规则 =====
 
 // exclusionsView 是排除规则的返回结构。

@@ -31,6 +31,7 @@ export const api = {
   archiveNode: (id) => call('ArchiveNode', id),
   restoreNode: (id) => call('RestoreNode', id),
   listArchived: () => call('ListArchivedNodes'),
+  graphData: (limit) => call('GraphData', limit || 260),
   screenExclusions: () => call('GetScreenExclusions'),
   addScreenExclusion: (kind, value) => call('AddScreenExclusion', kind, value),
   removeScreenExclusion: (kind, value) => call('RemoveScreenExclusion', kind, value),
