@@ -13,10 +13,12 @@ import (
 	"strings"
 	"time"
 
-	"amc/internal/capture"
 	"amc/internal/asr"
+	"amc/internal/capture"
 	"amc/internal/config"
 	"amc/internal/demo"
+	"amc/internal/docgen"
+	"amc/internal/handwriting"
 	"amc/internal/importdoc"
 	legacypkg "amc/internal/legacy"
 	"amc/internal/llm"
@@ -80,6 +82,10 @@ func Run(argv []string) int {
 		err = cmdIndex(args)
 	case "audio":
 		err = cmdAudio(args)
+	case "doc":
+		err = cmdDoc(args)
+	case "handwriting":
+		err = cmdHandwriting(args)
 	case "logs":
 		err = cmdLogs(args)
 	case "demo":
@@ -104,11 +110,15 @@ func IsCommand(name string) bool {
 	switch name {
 	case "ingest", "list", "show", "edit", "delete", "import",
 		"nightly", "review", "chat", "ocr", "screen", "stats",
-		"demo", "transcribe", "record", "index", "audio", "logs":
+		"demo", "transcribe", "record", "index", "audio", "logs",
+		"doc", "handwriting":
 		return true
 	}
 	return false
 }
+
+// Usage 打印命令行帮助（供 amc --help 使用）。
+func Usage() { usage() }
 
 func usage() {
 	fmt.Println(`AI 记忆增强伙伴 CLI
@@ -124,6 +134,9 @@ func usage() {
   amc index [--date 2026-11-30] [--backfill]
   amc audio --list-devices
   amc logs [--lines 60]
+  amc doc --prompt "把最近的线性代数整理成总结" [--kind summary|report|outline|blog|faq]
+          [--query 关键词] [--ids 1,2] [--from 2026-11-01] [--to 2026-11-30] [--out notes.md]
+  amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标题]
   amc nightly [--date 2026-11-30] [--offline]
   amc review [--offline] [--list]
   amc chat --question "..."
@@ -811,6 +824,7 @@ func cmdDemo(args []string) error {
 	fmt.Printf("演示数据已写入 %s（%d 个节点）\n", *dbPath, count)
 	return nil
 }
+
 // cmdIndex 展示某日的摘要索引与当日卡片；--backfill 回填缺失的 node_ids。
 func cmdIndex(args []string) error {
 	fs := flag.NewFlagSet("index", flag.ContinueOnError)
@@ -992,4 +1006,101 @@ func splitFlags(fs *flag.FlagSet, args []string) (flagArgs, positional []string)
 		}
 	}
 	return flagArgs, positional
+}
+
+func cmdDoc(args []string) error {
+	fs := flag.NewFlagSet("doc", flag.ContinueOnError)
+	prompt := fs.String("prompt", "", "写作需求")
+	kind := fs.String("kind", docgen.KindSummary, "文档类型：summary/report/outline/blog/faq")
+	query := fs.String("query", "", "按关键词挑记忆")
+	ids := fs.String("ids", "", "指定节点 id，逗号分隔")
+	from := fs.String("from", "", "起始日期 YYYY-MM-DD")
+	to := fs.String("to", "", "结束日期 YYYY-MM-DD")
+	out := fs.String("out", "", "输出文件（不给就打印到终端）")
+	maxNodes := fs.Int("max-nodes", 30, "最多使用多少个节点")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*prompt) == "" {
+		return fmt.Errorf("请用 --prompt 描述你要什么文档")
+	}
+	db, client, err := connect()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if client == nil {
+		return fmt.Errorf("未配置 API key")
+	}
+	req := docgen.Request{
+		Kind: *kind, Requirement: *prompt, Query: *query,
+		DateFrom: *from, DateTo: *to, MaxNodes: *maxNodes,
+		Today: time.Now().Format("2006-01-02"),
+	}
+	for _, part := range strings.Split(*ids, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		var id int64
+		if _, err := fmt.Sscanf(part, "%d", &id); err == nil {
+			req.NodeIDs = append(req.NodeIDs, id)
+		}
+	}
+	result, err := docgen.Generate(db, client, req)
+	if err != nil {
+		return err
+	}
+	if *out == "" {
+		fmt.Println(result.Markdown)
+		return nil
+	}
+	content := result.Markdown
+	if strings.HasSuffix(strings.ToLower(*out), ".html") {
+		content = handwriting.RenderHTML(handwriting.Options{
+			Title: result.Title, Markdown: result.Markdown,
+			Date: time.Now().Format("2006-01-02"),
+		})
+	}
+	if err := os.WriteFile(*out, []byte(content), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("已保存：%s（%d 个节点，上下文 %d 字）\n", *out, len(result.NodeIDs), result.ContextChars)
+	return nil
+}
+
+func cmdHandwriting(args []string) error {
+	fs := flag.NewFlagSet("handwriting", flag.ContinueOnError)
+	out := fs.String("out", "", "输出 HTML 路径（默认打印到终端）")
+	paper := fs.String("paper", "lined", "纸张：lined/grid/plain")
+	title := fs.String("title", "", "标题（默认取文内一级标题）")
+	date := fs.String("date", "", "日期（默认今天）")
+	font := fs.String("font", "", "指定手写体字体名")
+	// 允许 mc handwriting note.md --out x.html：先分离 flag 与位置参数
+	flagArgs, rest := splitFlags(fs, args)
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if len(rest) == 0 {
+		return fmt.Errorf("用法：amc handwriting <notes.md> [--out note.html]")
+	}
+	data, err := os.ReadFile(rest[0])
+	if err != nil {
+		return err
+	}
+	if *date == "" {
+		*date = time.Now().Format("2006-01-02")
+	}
+	html := handwriting.RenderHTML(handwriting.Options{
+		Title: *title, Markdown: string(data), Paper: *paper, Font: *font, Date: *date,
+	})
+	if *out == "" {
+		fmt.Println(html)
+		return nil
+	}
+	if err := os.WriteFile(*out, []byte(html), 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("手写笔记已导出：%s\n", *out)
+	return nil
 }

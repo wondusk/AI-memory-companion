@@ -25,6 +25,59 @@ export namespace capture {
 
 }
 
+export namespace docgen {
+	
+	export class Request {
+	    kind: string;
+	    requirement: string;
+	    query: string;
+	    node_ids: number[];
+	    date_from: string;
+	    date_to: string;
+	    max_nodes: number;
+	    max_tokens: number;
+	    today: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Request(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.requirement = source["requirement"];
+	        this.query = source["query"];
+	        this.node_ids = source["node_ids"];
+	        this.date_from = source["date_from"];
+	        this.date_to = source["date_to"];
+	        this.max_nodes = source["max_nodes"];
+	        this.max_tokens = source["max_tokens"];
+	        this.today = source["today"];
+	    }
+	}
+	export class Result {
+	    title: string;
+	    markdown: string;
+	    kind: string;
+	    node_ids: number[];
+	    context_chars: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.markdown = source["markdown"];
+	        this.kind = source["kind"];
+	        this.node_ids = source["node_ids"];
+	        this.context_chars = source["context_chars"];
+	    }
+	}
+
+}
+
 export namespace graph {
 	
 	export class ConsolidationReport {
@@ -65,6 +118,33 @@ export namespace graph {
 	        this.document_id = source["document_id"];
 	        this.overview_node_id = source["overview_node_id"];
 	        this.warnings = source["warnings"];
+	    }
+	}
+
+}
+
+export namespace handwriting {
+	
+	export class Options {
+	    title: string;
+	    markdown: string;
+	    paper: string;
+	    font: string;
+	    date: string;
+	    note: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new Options(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.title = source["title"];
+	        this.markdown = source["markdown"];
+	        this.paper = source["paper"];
+	        this.font = source["font"];
+	        this.date = source["date"];
+	        this.note = source["note"];
 	    }
 	}
 
@@ -119,6 +199,31 @@ export namespace importdoc {
 		    }
 		    return a;
 		}
+	}
+
+}
+
+export namespace llm {
+	
+	export class UsageStats {
+	    calls: number;
+	    input_tokens: number;
+	    output_tokens: number;
+	    total_tokens: number;
+	    model: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new UsageStats(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.calls = source["calls"];
+	        this.input_tokens = source["input_tokens"];
+	        this.output_tokens = source["output_tokens"];
+	        this.total_tokens = source["total_tokens"];
+	        this.model = source["model"];
+	    }
 	}
 
 }

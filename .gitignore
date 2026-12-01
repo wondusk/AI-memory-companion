@@ -28,3 +28,6 @@ vendor/
 # 构建产物
 /dist/
 /build/
+.env.bak
+.env.preinstall
+.env.*

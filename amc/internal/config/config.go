@@ -192,17 +192,18 @@ func looksLikeValidEnv(data []byte) bool {
 	if strings.TrimSpace(text) == "" {
 		return false
 	}
-	lower := strings.ToLower(text)
-	if strings.Contains(lower, "example.com") || strings.Contains(lower, "localhost") {
-		return false
-	}
 	for _, line := range strings.Split(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		for _, prefix := range []string{"ANTHROPIC_AUTH_TOKEN=", "ANTHROPIC_API_KEY="} {
 			if strings.HasPrefix(trimmed, prefix) {
-				if len(strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))) >= 8 {
-					return true
+				value := strings.TrimSpace(strings.TrimPrefix(trimmed, prefix))
+				lowerValue := strings.ToLower(value)
+				if len(value) < 8 || strings.Contains(lowerValue, "your") ||
+					strings.Contains(lowerValue, "example") || strings.HasPrefix(value, "<") ||
+					strings.Contains(lowerValue, "xxx") {
+					continue
 				}
+				return true
 			}
 		}
 	}

@@ -10,6 +10,7 @@ Unicode true
 ; 版本号唯一来源是 amc/wails.json 的 info.productVersion。
 ; 构建脚本用 makensis /DAPP_VERSION=x.y.z 传入；手动编译时才用下面的占位值。
 !ifndef APP_VERSION
+!warning "APP_VERSION 未定义：将回落到 0.0.0。请用 makensis /DAPP_VERSION=x.y.z 编译，或直接用 build-installer.ps1。"
 !define APP_VERSION    "0.0.0"
 !endif
 !define APP_PUBLISHER  "AI Memory Companion"

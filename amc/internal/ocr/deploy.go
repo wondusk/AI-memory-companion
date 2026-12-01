@@ -47,7 +47,7 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 		return DeployReport{}, &Error{"engine 只能是 rapid 或 paddle"}
 	}
 	if strings.TrimSpace(opt.Dir) != "" {
-		// ????? .7z/.zip ??????????/??????????????
+		// 传入的是 .7z/.zip 压缩包：先解压，再从解压目录里找可执行文件
 		if isArchiveFile(opt.Dir) {
 			tmpDir, err := os.MkdirTemp("", "amc-ocr-*")
 			if err != nil {
@@ -75,7 +75,7 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 			}
 			exe := engineExePath(opt.Engine, dest)
 			if exe == "" {
-				return DeployReport{}, &Error{"???????? " + opt.Engine + " ?????"}
+				return DeployReport{}, &Error{"解压后没有找到 " + opt.Engine + " 引擎可执行文件"}
 			}
 			return DeployReport{
 				Engine: opt.Engine, Source: "archive:" + opt.Dir, Dest: dest,
@@ -119,7 +119,7 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 		}
 	}
 	if usedSource == "" {
-		return DeployReport{}, fmt.Errorf("????????????????????%v", lastErr)
+		return DeployReport{}, fmt.Errorf("所有下载源都失败了：%v", lastErr)
 	}
 	if opt.Progress != nil {
 		opt.Progress("extract", 0, 0)
@@ -154,14 +154,14 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 	}, nil
 }
 
-// ProxyPrefixes ? GitHub Release ??????????? github.com ??????
+// ProxyPrefixes 是 GitHub Release 的加速镜像前缀，只对 github.com 链接追加。
 var ProxyPrefixes = []string{
 	"https://ghfast.top/",
 	"https://ghproxy.net/",
 	"https://gh-proxy.com/",
 }
 
-// downloadCandidates ??????????????????????
+// downloadCandidates 返回候选地址：先试加速镜像，最后回落到原始地址。
 func downloadCandidates(source string, allowProxy bool) []string {
 	out := make([]string, 0, len(ProxyPrefixes)+1)
 	if allowProxy && strings.HasPrefix(source, "https://github.com/") {
@@ -172,7 +172,10 @@ func downloadCandidates(source string, allowProxy bool) []string {
 	return append(out, source)
 }
 
-// download ???????? Range ?? + 4 ????????????
+// errRangeUnsupported 表示服务端不支持 Range（返回 200 或 Content-Range 不匹配）。
+var errRangeUnsupported = errors.New("服务端不支持 Range 下载")
+
+// download 下载文件：服务端支持 Range 时用 4 个分片并发下载，否则单流下载。
 func download(url, target string, progress func(stage string, done, total int64)) error {
 	total, rangeOK := probeRange(url)
 	if !rangeOK || total <= 0 {
@@ -211,6 +214,10 @@ func download(url, target string, progress func(stage string, done, total int64)
 		for _, part := range partFiles {
 			_ = os.Remove(part)
 		}
+		if errors.Is(err, errRangeUnsupported) {
+			// 服务端忽略 Range：回退到单流下载，避免把多份完整文件拼成坏包
+			return downloadRange(url, target, 0, -1, nil, 0, progress)
+		}
 		return err
 	}
 
@@ -241,7 +248,7 @@ func download(url, target string, progress func(stage string, done, total int64)
 	return nil
 }
 
-// probeRange ?????????? Range?
+// probeRange 探测服务端是否支持 Range，并返回文件总大小。
 func probeRange(url string) (int64, bool) {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -267,7 +274,7 @@ func probeRange(url string) (int64, bool) {
 	return 0, false
 }
 
-// downloadRange ?? [from,to] ???to<0 ???????downloaded ???????
+// downloadRange 下载 [from,to] 区间；to<0 表示下载剩余全部；downloaded 用于累加进度。
 func downloadRange(url, target string, from, to int64, downloaded *atomic.Int64, total int64, progress func(stage string, done, total int64)) error {
 	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -279,13 +286,21 @@ func downloadRange(url, target string, from, to int64, downloaded *atomic.Int64,
 	} else if from > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
 	}
-	resp, err := (&http.Client{Timeout: 0}).Do(req)
+	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
 	if err != nil {
-		return fmt.Errorf("???????%w", err)
+		return fmt.Errorf("下载失败：%w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return fmt.Errorf("???????HTTP %d???? --from ???????? --url ?????", resp.StatusCode)
+	wantRange := to >= 0 || from > 0
+	if wantRange {
+		if resp.StatusCode != http.StatusPartialContent {
+			return errRangeUnsupported
+		}
+		if cr := resp.Header.Get("Content-Range"); !strings.HasPrefix(cr, fmt.Sprintf("bytes %d-", from)) {
+			return errRangeUnsupported
+		}
+	} else if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("下载失败：HTTP %d（可以用 --from 指定本地包，或 --url 指定镜像）", resp.StatusCode)
 	}
 	out, err := os.Create(target)
 	if err != nil {
@@ -317,7 +332,7 @@ func downloadRange(url, target string, from, to int64, downloaded *atomic.Int64,
 			break
 		}
 		if readErr != nil {
-			return fmt.Errorf("???????%w", readErr)
+			return fmt.Errorf("读取下载内容失败：%w", readErr)
 		}
 	}
 	return nil
@@ -467,7 +482,7 @@ func safeJoin(dest, name string) (string, bool) {
 	return target, true
 }
 
-// isArchiveFile ??????????????
+// isArchiveFile 判断是否是可解压的引擎包（.7z/.zip）。
 func isArchiveFile(path string) bool {
 	ext := strings.ToLower(filepath.Ext(path))
 	return ext == ".7z" || ext == ".zip"

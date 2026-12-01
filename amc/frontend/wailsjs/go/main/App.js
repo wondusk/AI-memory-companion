@@ -46,6 +46,14 @@ export function EditNodeWithLLM(arg1, arg2) {
   return window['go']['main']['App']['EditNodeWithLLM'](arg1, arg2);
 }
 
+export function ExportHandwriting(arg1) {
+  return window['go']['main']['App']['ExportHandwriting'](arg1);
+}
+
+export function GenerateDocument(arg1) {
+  return window['go']['main']['App']['GenerateDocument'](arg1);
+}
+
 export function GetConfig() {
   return window['go']['main']['App']['GetConfig']();
 }
@@ -64,6 +72,10 @@ export function GetSettings() {
 
 export function GetStats() {
   return window['go']['main']['App']['GetStats']();
+}
+
+export function GetUsage() {
+  return window['go']['main']['App']['GetUsage']();
 }
 
 export function ImportDocument(arg1, arg2, arg3, arg4) {
@@ -144,6 +156,10 @@ export function RunNightlyLegacy(arg1, arg2) {
 
 export function SaveAPIKey(arg1) {
   return window['go']['main']['App']['SaveAPIKey'](arg1);
+}
+
+export function SaveDocument(arg1, arg2) {
+  return window['go']['main']['App']['SaveDocument'](arg1, arg2);
 }
 
 export function SaveSettings(arg1) {

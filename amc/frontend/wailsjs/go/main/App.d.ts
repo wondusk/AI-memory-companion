@@ -4,6 +4,9 @@ import {memory} from '../models';
 import {main} from '../models';
 import {pipeline} from '../models';
 import {ocr} from '../models';
+import {handwriting} from '../models';
+import {docgen} from '../models';
+import {llm} from '../models';
 import {importdoc} from '../models';
 import {capture} from '../models';
 import {nightly} from '../models';
@@ -31,6 +34,10 @@ export function DownloadModel():Promise<boolean>;
 
 export function EditNodeWithLLM(arg1:number,arg2:string):Promise<memory.NodeEditResult>;
 
+export function ExportHandwriting(arg1:handwriting.Options):Promise<string>;
+
+export function GenerateDocument(arg1:docgen.Request):Promise<docgen.Result>;
+
 export function GetConfig():Promise<main.ConfigView>;
 
 export function GetLogs(arg1:number):Promise<Array<string>>;
@@ -40,6 +47,8 @@ export function GetNode(arg1:number):Promise<memory.NodeDetailView>;
 export function GetSettings():Promise<main.Settings>;
 
 export function GetStats():Promise<main.Stats>;
+
+export function GetUsage():Promise<llm.UsageStats>;
 
 export function ImportDocument(arg1:string,arg2:string,arg3:boolean,arg4:boolean):Promise<importdoc.Report>;
 
@@ -80,6 +89,8 @@ export function RunNightly(arg1:string,arg2:boolean):Promise<nightly.Report>;
 export function RunNightlyLegacy(arg1:string,arg2:boolean):Promise<nightly.Report>;
 
 export function SaveAPIKey(arg1:main.SaveKeyRequest):Promise<boolean>;
+
+export function SaveDocument(arg1:string,arg2:string):Promise<string>;
 
 export function SaveSettings(arg1:main.Settings):Promise<main.Settings>;
 

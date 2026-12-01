@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"amc/internal/config"
+	"amc/internal/logging"
 )
 
 // ErrEmpty 表示云端返回空内容。
@@ -33,6 +35,27 @@ type Client struct {
 	HTTP    *http.Client
 	Retries int
 	Backoff time.Duration
+
+	usageCalls  atomic.Int64
+	usageInput  atomic.Int64
+	usageOutput atomic.Int64
+}
+
+// UsageStats 是本次进程生命周期内的累计用量。
+type UsageStats struct {
+	Calls        int64  `json:"calls"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+	TotalTokens  int64  `json:"total_tokens"`
+	Model        string `json:"model"`
+}
+
+// Usage 返回累计用量，供界面展示“今日/本次消耗”。
+func (c *Client) Usage() UsageStats {
+	calls := c.usageCalls.Load()
+	in := c.usageInput.Load()
+	out := c.usageOutput.Load()
+	return UsageStats{Calls: calls, InputTokens: in, OutputTokens: out, TotalTokens: in + out, Model: c.Config.Model}
 }
 
 // New 创建客户端。
@@ -59,8 +82,8 @@ type requestBody struct {
 	MaxTokens   int            `json:"max_tokens"`
 	Temperature float64        `json:"temperature,omitempty"`
 	System      string         `json:"system"`
-	Messages  []message      `json:"messages"`
-	Thinking  map[string]any `json:"thinking,omitempty"`
+	Messages    []message      `json:"messages"`
+	Thinking    map[string]any `json:"thinking,omitempty"`
 }
 
 type responseBody struct {
@@ -68,6 +91,10 @@ type responseBody struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
+	Usage struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+	} `json:"usage"`
 }
 
 // Complete 发起一次文本补全。
@@ -79,12 +106,12 @@ func (c *Client) Complete(system, user string, maxTokens int, thinking map[strin
 		maxTokens = 4096
 	}
 	body := requestBody{
-		Model:     c.Config.Model,
-		MaxTokens: maxTokens,
-		System:    system,
-		Messages:  []message{{Role: "user", Content: user}},
+		Model:       c.Config.Model,
+		MaxTokens:   maxTokens,
+		System:      system,
+		Messages:    []message{{Role: "user", Content: user}},
 		Temperature: 0.2,
-		Thinking:  thinking,
+		Thinking:    thinking,
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {
@@ -146,9 +173,20 @@ func (c *Client) Complete(system, user string, maxTokens int, thinking map[strin
 		if text == "" {
 			return "", &LLMError{Message: ErrEmpty.Error()}
 		}
+		c.recordUsage(parsed.Usage.InputTokens, parsed.Usage.OutputTokens)
 		return text, nil
 	}
 	return "", &LLMError{Message: "调用云端 LLM 失败", Cause: lastErr}
+}
+
+// recordUsage 累计 token 用量，并写一行日志方便对账。
+func (c *Client) recordUsage(in, out int) {
+	if in > 0 || out > 0 {
+		c.usageCalls.Add(1)
+		c.usageInput.Add(int64(in))
+		c.usageOutput.Add(int64(out))
+	}
+	logging.Info("[LLM] model=%s in=%d out=%d", c.Config.Model, in, out)
 }
 
 func snippet(b []byte, n int) string {
@@ -162,13 +200,13 @@ func snippet(b []byte, n int) string {
 			}
 		}
 		if title != "" {
-			return fmt.Sprintf("<HTML ???%s??????? API ?????? Base URL>", title)
+			return fmt.Sprintf("<HTML 页面：%s（看起来不是 API 接口，请检查 Base URL）>", title)
 		}
-		return "<HTML ???????? API ?????? Base URL>"
+		return "<HTML 页面：请检查 API 地址 / Base URL 配置>"
 	}
 	runes := []rune(s)
 	if len(runes) > n {
-		return string(runes[:n]) + "?"
+		return string(runes[:n]) + "…"
 	}
 	return s
 }

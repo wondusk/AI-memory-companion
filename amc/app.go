@@ -20,8 +20,10 @@ import (
 	modelassets "amc/internal/assets"
 	"amc/internal/capture"
 	"amc/internal/config"
+	"amc/internal/docgen"
 	"amc/internal/document"
 	"amc/internal/graph"
+	"amc/internal/handwriting"
 	"amc/internal/hotkey"
 	"amc/internal/importdoc"
 	"amc/internal/llm"
@@ -32,8 +34,8 @@ import (
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
 	"amc/internal/review"
-	"amc/internal/scheduler"
 	"amc/internal/schedule"
+	"amc/internal/scheduler"
 	"amc/internal/store"
 	"amc/internal/tray"
 )
@@ -297,9 +299,9 @@ type ConfigView struct {
 
 // IngestResponse 手动文本入库结果。
 type IngestResponse struct {
-	Masked   string                    `json:"masked"`
-	Report   *graph.ConsolidationReport `json:"report"`
-	Warning  string                    `json:"warning"`
+	Masked  string                     `json:"masked"`
+	Report  *graph.ConsolidationReport `json:"report"`
+	Warning string                     `json:"warning"`
 }
 
 // CaptureStatus 采集状态。
@@ -317,11 +319,11 @@ type CaptureStatus struct {
 
 // CaptureOptions 启动采集参数。
 type CaptureOptions struct {
-	Engine     string `json:"engine"`
-	EngineDir  string `json:"engine_dir"`
-	Interval   int    `json:"interval"`
-	DryRun     bool   `json:"dry_run"`
-	NoMkldnn   bool   `json:"no_mkldnn"`
+	Engine    string `json:"engine"`
+	EngineDir string `json:"engine_dir"`
+	Interval  int    `json:"interval"`
+	DryRun    bool   `json:"dry_run"`
+	NoMkldnn  bool   `json:"no_mkldnn"`
 }
 
 // AudioStatus 录音状态。
@@ -413,8 +415,8 @@ type NodeEditRequest struct {
 
 // SaveKeyRequest API Key 保存请求。
 type SaveKeyRequest struct {
-	Key   string `json:"key"`
-	Model string `json:"model"`
+	Key     string `json:"key"`
+	Model   string `json:"model"`
 	BaseURL string `json:"base_url"`
 }
 
@@ -559,6 +561,7 @@ func (a *App) SaveAPIKey(req SaveKeyRequest) (bool, error) {
 	a.rebuildLLM()
 	return true, nil
 }
+
 // ===== 记忆库 =====
 
 // ListNodes 列出节点。
@@ -996,7 +999,11 @@ func (a *App) SetWindowMode(mode string) error {
 }
 
 // Minimise 最小化窗口。
-func (a *App) Minimise() { if a.ctx != nil { runtime.WindowMinimise(a.ctx) } }
+func (a *App) Minimise() {
+	if a.ctx != nil {
+		runtime.WindowMinimise(a.ctx)
+	}
+}
 
 // Quit 退出应用。
 func (a *App) Quit() {
@@ -1194,6 +1201,113 @@ func (a *App) TestLLM() (map[string]any, error) {
 		"model":      a.client.Config.Model,
 		"base_url":   a.client.Config.BaseURL,
 	}, nil
+}
+
+// ===== 写作：按需求生成文档 / 手写笔记导出 =====
+
+// GenerateDocument 根据用户需求，把记忆库里的节点写成一份 Markdown 文档。
+func (a *App) GenerateDocument(req docgen.Request) (docgen.Result, error) {
+	if err := a.ensureDB(); err != nil {
+		return docgen.Result{}, err
+	}
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return docgen.Result{}, fmt.Errorf("未配置 API key，无法生成文档")
+	}
+	req.Today = today().Format("2006-01-02")
+	return docgen.Generate(a.db, client, req)
+}
+
+// SaveDocument 弹出保存对话框，把文档写到用户选择的位置。
+func (a *App) SaveDocument(suggested, content string) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用尚未启动")
+	}
+	if strings.TrimSpace(content) == "" {
+		return "", fmt.Errorf("文档内容为空")
+	}
+	name := safeFileName(suggested, "amc-document")
+	if filepath.Ext(name) == "" {
+		name += ".md"
+	}
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "保存文档",
+		DefaultFilename: name,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "Markdown (*.md)", Pattern: "*.md"},
+			{DisplayName: "HTML (*.html)", Pattern: "*.html"},
+		},
+	})
+	if err != nil || strings.TrimSpace(path) == "" {
+		return "", err
+	}
+	if filepath.Ext(path) == "" {
+		path += ".md"
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	logging.Info("文档已保存：%s", path)
+	return path, nil
+}
+
+// ExportHandwriting 把 Markdown 渲染成手写笔记风格的 HTML 并保存。
+func (a *App) ExportHandwriting(opt handwriting.Options) (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用尚未启动")
+	}
+	if strings.TrimSpace(opt.Markdown) == "" {
+		return "", fmt.Errorf("没有可导出的内容")
+	}
+	html := handwriting.RenderHTML(opt)
+	name := safeFileName(opt.Title, "handwriting") + ".html"
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "导出手写笔记",
+		DefaultFilename: name,
+		Filters:         []runtime.FileFilter{{DisplayName: "HTML (*.html)", Pattern: "*.html"}},
+	})
+	if err != nil || strings.TrimSpace(path) == "" {
+		return "", err
+	}
+	if filepath.Ext(path) == "" {
+		path += ".html"
+	}
+	if err := os.WriteFile(path, []byte(html), 0o644); err != nil {
+		return "", err
+	}
+	logging.Info("手写笔记已导出：%s", path)
+	return path, nil
+}
+
+// GetUsage 返回本次运行累计的 LLM token 用量。
+func (a *App) GetUsage() llm.UsageStats {
+	a.mu.Lock()
+	client := a.client
+	a.mu.Unlock()
+	if client == nil {
+		return llm.UsageStats{}
+	}
+	return client.Usage()
+}
+
+// safeFileName 去掉 Windows 不允许的文件名字符。
+func safeFileName(name, fallback string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fallback
+	}
+	replacer := strings.NewReplacer("\\", "-", "/", "-", ":", "-", "*", "-", "?", "-", "\"", "-", "<", "-", ">", "-", "|", "-")
+	name = replacer.Replace(name)
+	name = strings.Trim(name, " .")
+	if name == "" {
+		return fallback
+	}
+	if r := []rune(name); len(r) > 60 {
+		name = string(r[:60])
+	}
+	return name
 }
 
 // PickEnginePackage 选择本地 OCR 引擎包（.7z / .zip），供弱网环境离线安装。

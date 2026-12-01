@@ -2,7 +2,9 @@ package main
 
 import (
 	"embed"
+	"fmt"
 	"os"
+	"strings"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -11,12 +13,15 @@ import (
 	syswin "golang.org/x/sys/windows"
 
 	"amc/internal/cli"
+	"amc/internal/version"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
 func main() {
+	handleMetaArgs()
+
 	// 同一 exe 兼顾 CLI：amc list / import / nightly …
 	if len(os.Args) > 1 && cli.IsCommand(os.Args[1]) {
 		attachConsole()
@@ -48,6 +53,23 @@ func main() {
 	})
 	if err != nil {
 		println("Error:", err.Error())
+	}
+}
+
+// handleMetaArgs 处理 --help / --version，避免落到 GUI 分支。
+func handleMetaArgs() {
+	if len(os.Args) < 2 {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Args[1])) {
+	case "help", "-h", "--help", "/?", "?":
+		attachConsole()
+		cli.Usage()
+		os.Exit(0)
+	case "version", "-v", "--version":
+		attachConsole()
+		fmt.Println("AI 记忆增强伙伴 amc " + version.Version)
+		os.Exit(0)
 	}
 }
 

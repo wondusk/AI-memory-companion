@@ -5,6 +5,7 @@ import AppIcon from './components/AppIcon.vue'
 import Dashboard from './views/Dashboard.vue'
 import Memory from './views/Memory.vue'
 import Chat from './views/Chat.vue'
+import DocGen from './views/DocGen.vue'
 import Capture from './views/Capture.vue'
 import Guide from './views/Guide.vue'
 import Pet from './views/Pet.vue'
@@ -43,13 +44,14 @@ async function setMode(next) {
 }
 provide('setMode', setMode)
 
-const views = { dashboard: Dashboard, memory: Memory, chat: Chat, capture: Capture, guide: Guide }
+const views = { dashboard: Dashboard, memory: Memory, chat: Chat, doc: DocGen, capture: Capture, guide: Guide }
 const currentView = computed(() => views[tab.value] || Dashboard)
 
 const navItems = [
   { key: 'dashboard', icon: 'home', label: '概览' },
   { key: 'memory', icon: 'library', label: '记忆库' },
   { key: 'chat', icon: 'chat', label: '记忆助手' },
+  { key: 'doc', icon: 'pen', label: '写作' },
   { key: 'capture', icon: 'scan', label: '采集' },
   { key: 'guide', icon: 'book', label: '功能说明' },
 ]

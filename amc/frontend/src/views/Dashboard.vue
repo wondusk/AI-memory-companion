@@ -19,6 +19,7 @@ const keyTouched = reactive({ model: false, base_url: false })
 const docs = ref([])
 const reminders = ref([])
 const logs = ref([])
+const usage = ref(null)
 const settings = reactive({ nightly_enabled: true, nightly_time: '22:00' })
 const settingsOpen = ref(false)
 const keyInput = ref(null)
@@ -68,6 +69,7 @@ async function refresh() {
       if (!keyTouched.base_url && !keyForm.base_url) keyForm.base_url = config.value.base_url || ''
     }
     logs.value = (await api.logs(80)) || []
+    usage.value = await api.usage().catch(() => null)
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -461,6 +463,7 @@ onMounted(refresh)
                   </button>
                 </div>
                 <p class="small muted">当前：{{ config?.model || '未配置模型' }}<span v-if="config?.base_url"> @ {{ config.base_url }}</span>；Key 只写入本机 .env。</p>
+                <p v-if="usage" class="small muted">本次运行已用：{{ usage.calls }} 次调用 / 输入 {{ usage.input_tokens }} + 输出 {{ usage.output_tokens }} = {{ usage.total_tokens }} tokens</p>
               </div>
             </div>
 
