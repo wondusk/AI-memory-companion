@@ -297,7 +297,7 @@ func UpdateNode(db *sql.DB, nodeID int64, opt UpdateOptions) (NodeEditResult, er
 	defer tx.Rollback()
 	if _, err := tx.Exec(`
 		UPDATE node SET title=?, content=?, summary=?, type=?, importance=?,
-			status=?, due_at=?, updated_at=? WHERE id=?`,
+			status=?, due_at=?, updated_at=?, embedding=NULL, embedding_model='' WHERE id=?`,
 		newTitle, newContent, newSummary, newType, newImportance,
 		newStatus, due, now, nodeID); err != nil {
 		return NodeEditResult{}, err
@@ -419,6 +419,11 @@ func QueryNodes(db *sql.DB, query string, limit int) ([]NodeView, error) {
 
 // SearchNodes 用 BM25 检索活跃记忆；query 为空时按更新时间倒序。
 func SearchNodes(db *sql.DB, query string, limit int) ([]NodeView, error) {
+	return SearchNodesWithVectors(db, query, limit, nil, nil)
+}
+
+// SearchNodesWithVectors 在 BM25 之上加入语义向量混合排序。
+func SearchNodesWithVectors(db *sql.DB, query string, limit int, vectors map[int64][]float32, queryVector []float32) ([]NodeView, error) {
 	rows, err := db.Query(`
 		SELECT id, type, title, summary, content, importance, status, due_at, updated_at
 		FROM node WHERE status='active' AND type!='day'`)
@@ -451,7 +456,7 @@ func SearchNodes(db *sql.DB, query string, limit int) ([]NodeView, error) {
 		return nil, err
 	}
 	out := make([]NodeView, 0, len(docs))
-	for _, d := range retrieval.Rank(query, docs, limit) {
+	for _, d := range retrieval.RankHybrid(query, docs, queryVector, vectors, limit) {
 		out = append(out, byID[d.ID])
 	}
 	return out, nil

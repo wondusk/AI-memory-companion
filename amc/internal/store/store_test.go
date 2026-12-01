@@ -24,8 +24,8 @@ func TestSchemaVersion(t *testing.T) {
 	if err := db.QueryRow("SELECT value FROM schema_meta WHERE key='version'").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "3" {
-		t.Fatalf("schema 版本应为 3，实际 %s", version)
+	if version != "4" {
+		t.Fatalf("schema 版本应为 4，实际 %s", version)
 	}
 }
 

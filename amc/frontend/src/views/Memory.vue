@@ -27,6 +27,7 @@ const typeFilters = [
   { key: 'todo', label: '待办' },
 ]
 
+const searched = ref(false)
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
   const wantArchived = statusFilter.value === 'archived'
@@ -34,7 +35,8 @@ const filtered = computed(() => {
     const archived = n.status === 'archived'
     if (wantArchived !== archived) return false
     if (typeFilter.value !== 'all' && n.type !== typeFilter.value) return false
-    if (!q) return true
+    // 深搜结果已经由后端按相关度筛过，别再按关键词二次过滤掉语义命中
+    if (searched.value || !q) return true
     return n.title.toLowerCase().includes(q) || (n.summary || '').toLowerCase().includes(q) || n.type.includes(q)
   })
 })
@@ -47,6 +49,7 @@ async function load() {
   try {
     // day 节点是自动生成的时间锚点，不可编辑，不放进记忆列表
     nodes.value = ((await api.listNodes()) || []).filter(n => n.type !== 'day')
+    searched.value = false
     if (!selected.value && nodes.value.length) select(nodes.value[0])
   } catch (err) {
     notify(formatError(err), 'error')
@@ -59,6 +62,7 @@ async function deepSearch() {
   loading.value = true
   try {
     nodes.value = ((await api.searchNodes(query.value.trim(), 200)) || []).filter(n => n.type !== 'day')
+    searched.value = true
     selected.value = null
     detail.value = null
   } catch (err) {

@@ -26,6 +26,7 @@ import (
 	"amc/internal/config"
 	"amc/internal/docgen"
 	"amc/internal/document"
+	"amc/internal/embed"
 	"amc/internal/graph"
 	"amc/internal/handwriting"
 	"amc/internal/hotkey"
@@ -66,6 +67,7 @@ type App struct {
 	hotkey        *hotkey.Hotkey
 	nightlyRunner *schedule.Runner
 	windowMode    string
+	embedder      *embed.Manager
 	recorder      asr.Recording
 	audioStatus   AudioStatus
 	initErr       string
@@ -85,12 +87,14 @@ type Settings struct {
 	TodoNotify      bool   `json:"todo_notify"`
 	UpdateCheck     bool   `json:"update_check"`
 	LastUpdateCheck string `json:"last_update_check"`
+	SemanticSearch  bool   `json:"semantic_search"`
 }
 
 // NewApp 创建应用。
 func NewApp() *App {
 	return &App{
 		ctxReady:      make(chan struct{}),
+		embedder:      embed.NewManager(),
 		captureStatus: CaptureStatus{Backend: "local"},
 	}
 }
@@ -111,6 +115,7 @@ func (a *App) startup(ctx context.Context) {
 	a.startScheduler()
 	a.startTodoReminderLoop()
 	a.startUpdateCheck()
+	a.startEmbedBackfill()
 	go a.ensureModels()
 }
 
@@ -180,7 +185,7 @@ func (a *App) settingsPath() string {
 func (a *App) loadSettings() Settings {
 	s := Settings{NightlyEnabled: true, NightlyTime: "22:00", ReminderEnabled: true,
 		ReminderMorning: "09:00", ReminderEvening: "20:00",
-		TodoNotify: true, UpdateCheck: true}
+		TodoNotify: true, UpdateCheck: true, SemanticSearch: true}
 	if data, err := os.ReadFile(a.settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
 	}
@@ -403,6 +408,7 @@ func (a *App) rebuildLLM() {
 	cfg.Timeout = config.AgentTimeout
 	a.client = llm.New(cfg)
 	a.chat = memory.NewChatAgent(a.db, a.client)
+	a.chat.SetEmbeddings(a.queryVector, a.loadVectors)
 }
 
 // ===== 数据结构 =====
@@ -794,7 +800,7 @@ func (a *App) SearchNodes(query string, limit int) ([]memory.NodeView, error) {
 	if err := a.ensureDB(); err != nil {
 		return nil, err
 	}
-	return memory.SearchNodes(a.db, query, limit)
+	return memory.SearchNodesWithVectors(a.db, query, limit, a.loadVectors(), a.queryVector(query))
 }
 
 // GetNode 节点详情。
@@ -1502,6 +1508,9 @@ func (a *App) Quit() {
 		a.recorder.Stop()
 		a.recorder = nil
 	}
+	if a.embedder != nil {
+		a.embedder.Stop()
+	}
 	tray.Quit()
 	if a.ctx != nil {
 		runtime.Quit(a.ctx)
@@ -1713,12 +1722,130 @@ func (a *App) FlagCard(nodeID int64, reason string) (bool, error) {
 	return true, nil
 }
 
+// ===== 语义检索 =====
+
+func (a *App) semanticReady() bool {
+	return a.embedder != nil && embed.RuntimeReady() && embed.ModelReady() && a.loadSettings().SemanticSearch
+}
+
+func (a *App) queryVector(text string) []float32 {
+	if !a.semanticReady() {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	vecs, err := a.embedder.Embed(ctx, []string{text})
+	if err != nil || len(vecs) != 1 {
+		return nil
+	}
+	return vecs[0]
+}
+
+func (a *App) loadVectors() map[int64][]float32 {
+	if !a.semanticReady() || a.db == nil {
+		return nil
+	}
+	vectors, err := embed.LoadVectors(a.db, embed.ModelName)
+	if err != nil {
+		return nil
+	}
+	return vectors
+}
+
+func (a *App) startEmbedBackfill() {
+	go func() {
+		time.Sleep(90 * time.Second)
+		for {
+			if n := a.BackfillEmbeddings(32); n > 0 {
+				logging.Info("语义向量回填：%d 条", n)
+			}
+			time.Sleep(5 * time.Minute)
+		}
+	}()
+}
+
+// BackfillEmbeddings 为待处理节点生成向量，返回本次处理数量。
+func (a *App) BackfillEmbeddings(limit int) int {
+	if !a.semanticReady() || a.db == nil {
+		return 0
+	}
+	if limit <= 0 {
+		limit = 32
+	}
+	pending, err := embed.Pending(a.db, embed.ModelName, limit)
+	if err != nil {
+		logging.Warn("读取待生成向量的节点失败：%v", err)
+		return 0
+	}
+	if len(pending) == 0 {
+		return 0
+	}
+	texts := make([]string, len(pending))
+	for i, n := range pending {
+		texts[i] = embed.DocumentText(embed.NodeText{
+			ID: n.ID, Title: n.Title, Summary: n.Summary, Content: n.Content,
+		})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	vecs, err := a.embedder.Embed(ctx, texts)
+	if err != nil {
+		logging.Warn("生成语义向量失败：%v", err)
+		return 0
+	}
+	if len(vecs) != len(pending) {
+		logging.Warn("语义向量数量不匹配：%d/%d", len(vecs), len(pending))
+		return 0
+	}
+	saved := make(map[int64][]float32, len(pending))
+	for i, n := range pending {
+		saved[n.ID] = vecs[i]
+	}
+	if err := embed.SaveVectors(a.db, embed.ModelName, saved); err != nil {
+		logging.Warn("保存语义向量失败：%v", err)
+		return 0
+	}
+	return len(saved)
+}
+
+// EmbedStatus 返回语义检索状态与向量进度。
+func (a *App) EmbedStatus() map[string]any {
+	st := a.embedder.Status()
+	embedded, pending := 0, 0
+	if a.db != nil {
+		embedded, pending, _ = embed.Counts(a.db, embed.ModelName)
+	}
+	return map[string]any{
+		"runtime_ready": st.RuntimeReady,
+		"model_ready":   st.ModelReady,
+		"running":       st.Running,
+		"model":         st.Model,
+		"dim":           st.Dim,
+		"error":         st.Error,
+		"embedded":      embedded,
+		"pending":       pending,
+		"enabled":       a.loadSettings().SemanticSearch,
+	}
+}
+
+// InstallEmbedAssets 下载语义运行时与模型；首次启用时调用。
+func (a *App) InstallEmbedAssets() (map[string]any, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+	defer cancel()
+	err := a.embedder.Install(ctx, func(step string) { logging.Info("[语义] %s", step) })
+	return a.EmbedStatus(), err
+}
+
 // GraphData 返回记忆关系图（节点按重要度取前 limit 个）。
 func (a *App) GraphData(limit int) (memory.GraphData, error) {
 	if err := a.ensureDB(); err != nil {
 		return memory.GraphData{}, err
 	}
-	return memory.Graph(a.db, limit)
+	var vectors map[int64][]float32
+	if a.semanticReady() {
+		vectors = a.loadVectors()
+	}
+	return memory.GraphWithVectors(a.db, limit, vectors)
 }
 
 // ===== 屏幕采集的排除规则 =====

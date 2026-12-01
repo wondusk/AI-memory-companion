@@ -18,6 +18,7 @@ import (
 	"amc/internal/config"
 	"amc/internal/demo"
 	"amc/internal/docgen"
+	"amc/internal/embed"
 	"amc/internal/handwriting"
 	"amc/internal/importdoc"
 	legacypkg "amc/internal/legacy"
@@ -86,6 +87,8 @@ func Run(argv []string) int {
 		err = cmdDoc(args)
 	case "handwriting":
 		err = cmdHandwriting(args)
+	case "embed":
+		err = cmdEmbed(args)
 	case "logs":
 		err = cmdLogs(args)
 	case "demo":
@@ -111,7 +114,7 @@ func IsCommand(name string) bool {
 	case "ingest", "list", "show", "edit", "delete", "import",
 		"nightly", "review", "chat", "ocr", "screen", "stats",
 		"demo", "transcribe", "record", "index", "audio", "logs",
-		"doc", "handwriting":
+		"doc", "handwriting", "embed":
 		return true
 	}
 	return false
@@ -148,6 +151,7 @@ func usage() {
   amc transcribe --wav data/asr_test.wav
   amc record [--model models/...]
   amc stats
+  amc embed [--status] [--download] [--backfill] [--limit 64]
   amc demo [--db data/demo.db]
 
 环境变量：MEMORY_DB、ANTHROPIC_AUTH_TOKEN、DEEPSEEK_MODEL`)
@@ -958,6 +962,84 @@ func cmdAudio(args []string) error {
 }
 
 // cmdLogs 打印运行日志尾部，便于无界面排障。
+
+// cmdEmbed 管理本地语义向量：查看状态、下载运行时/模型、回填向量。
+func cmdEmbed(args []string) error {
+	fs := flag.NewFlagSet("embed", flag.ContinueOnError)
+	download := fs.Bool("download", false, "下载 llama.cpp 运行时与中文语义模型")
+	_ = fs.Bool("status", false, "查看语义检索状态（默认行为）")
+	backfill := fs.Bool("backfill", false, "为待处理节点生成向量")
+	limit := fs.Int("limit", 64, "单次回填上限")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	mgr := embed.NewManager()
+	defer mgr.Stop()
+
+	if *download {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)
+		defer cancel()
+		if err := mgr.Install(ctx, func(step string) { fmt.Fprintln(os.Stderr, step) }); err != nil {
+			return err
+		}
+	}
+
+	db, _, err := connect()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	result := map[string]any{
+		"runtime_ready": embed.RuntimeReady(),
+		"model_ready":   embed.ModelReady(),
+		"runtime_dir":   embed.RuntimeDir(),
+		"model_path":    embed.ModelPath(),
+	}
+	embedded, pending, err := embed.Counts(db, embed.ModelName)
+	if err != nil {
+		return err
+	}
+	result["embedded"] = embedded
+	result["pending"] = pending
+
+	if *backfill {
+		if !embed.RuntimeReady() || !embed.ModelReady() {
+			return embed.ErrNotReady
+		}
+		nodes, err := embed.Pending(db, embed.ModelName, *limit)
+		if err != nil {
+			return err
+		}
+		if len(nodes) > 0 {
+			texts := make([]string, len(nodes))
+			for i, n := range nodes {
+				texts[i] = embed.DocumentText(embed.NodeText{
+					ID: n.ID, Title: n.Title, Summary: n.Summary, Content: n.Content,
+				})
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			vecs, err := mgr.Embed(ctx, texts)
+			if err != nil {
+				return err
+			}
+			saved := make(map[int64][]float32, len(nodes))
+			for i, n := range nodes {
+				saved[n.ID] = vecs[i]
+			}
+			if err := embed.SaveVectors(db, embed.ModelName, saved); err != nil {
+				return err
+			}
+		}
+		embedded, pending, _ = embed.Counts(db, embed.ModelName)
+		result["backfilled"] = len(nodes)
+		result["embedded"] = embedded
+		result["pending"] = pending
+	}
+	return printJSON(result)
+}
+
 func cmdLogs(args []string) error {
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
 	lines := fs.Int("lines", 60, "行数")

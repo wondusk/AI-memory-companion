@@ -45,6 +45,7 @@ var schemaStatements = []string{
 	    document_id        INTEGER,
 	    part_index         INTEGER,
 	    embedding          BLOB,
+	    embedding_model    TEXT NOT NULL DEFAULT '',
 	    created_at         TEXT NOT NULL,
 	    updated_at         TEXT NOT NULL,
 	    step               INTEGER NOT NULL DEFAULT 0 CHECK (step >= 0),
@@ -194,6 +195,14 @@ func InitDB(db *sql.DB) error {
 			return err
 		}
 		if err := writeVersion(db, 3); err != nil {
+			return err
+		}
+	}
+	if *version < 4 {
+		if err := addColumnIfMissing(db, "node", "embedding_model", "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+		if err := writeVersion(db, 4); err != nil {
 			return err
 		}
 	}

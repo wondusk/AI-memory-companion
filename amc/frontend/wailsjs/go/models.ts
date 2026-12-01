@@ -503,6 +503,7 @@ export namespace main {
 	    todo_notify: boolean;
 	    update_check: boolean;
 	    last_update_check: string;
+	    semantic_search: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -520,6 +521,7 @@ export namespace main {
 	        this.todo_notify = source["todo_notify"];
 	        this.update_check = source["update_check"];
 	        this.last_update_check = source["last_update_check"];
+	        this.semantic_search = source["semantic_search"];
 	    }
 	}
 	export class Stats {
@@ -589,6 +591,22 @@ export namespace main {
 		    }
 		    return a;
 		}
+	}
+	export class keyStorageView {
+	    encrypted: boolean;
+	    path: string;
+	    env_has_token: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new keyStorageView(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.encrypted = source["encrypted"];
+	        this.path = source["path"];
+	        this.env_has_token = source["env_has_token"];
+	    }
 	}
 
 }

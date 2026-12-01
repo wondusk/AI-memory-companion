@@ -64,7 +64,7 @@ function buildLayout() {
     n.vy = 0
   })
 
-  const links = es.map(e => ({ s: list[index.get(e.src)], t: list[index.get(e.dst)], w: e.weight || 1 }))
+  const links = es.map(e => ({ s: list[index.get(e.src)], t: list[index.get(e.dst)], w: e.weight || 1, r: e.relation || 'related' }))
   const iterations = list.length > 160 ? 90 : 150
 
   for (let it = 0; it < iterations; it++) {
@@ -125,6 +125,8 @@ function buildLayout() {
   edges.value = links
 }
 
+const hasSimilar = computed(() => (raw.value.edges || []).some(e => e.relation === 'similar'))
+
 const visibleNodes = computed(() => {
   const q = ''
   return nodes.value.filter(n => typeFilter.value === 'all' || n.type === typeFilter.value)
@@ -162,7 +164,7 @@ onMounted(load)
         <div>
           <h3>记忆图谱</h3>
           <p class="panel-sub">
-            {{ raw.nodes.length }} 个节点 · {{ raw.edges.length }} 条边<template v-if="raw.truncated">（只显示重要度最高的前 260 个）</template>
+            {{ raw.nodes.length }} 个节点 · {{ raw.edges.length }} 条边<template v-if="hasSimilar">（虚线为语义相似）</template><template v-if="raw.truncated">（只显示重要度最高的前 260 个）</template>
           </p>
         </div>
         <button class="btn sm" :disabled="loading" @click="load">
@@ -191,7 +193,7 @@ onMounted(load)
           v-for="(l, i) in visibleEdges"
           :key="'e' + i"
           :x1="l.s.x" :y1="l.s.y" :x2="l.t.x" :y2="l.t.y"
-          class="graph-edge"
+          :class="['graph-edge', { similar: l.r === 'similar' }]"
           :stroke-width="Math.max(0.8, Math.min(3, l.w))"
         />
         <g
@@ -226,6 +228,11 @@ onMounted(load)
 .graph-edge {
   stroke: var(--line-strong);
   stroke-opacity: 0.55;
+}
+.graph-edge.similar {
+  stroke: var(--accent);
+  stroke-opacity: 0.32;
+  stroke-dasharray: 4 4;
 }
 .graph-node circle {
   cursor: pointer;

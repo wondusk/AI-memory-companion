@@ -50,3 +50,35 @@ func TestGraphReturnsNodesAndEdges(t *testing.T) {
 		t.Fatal("节点被截断时应标记 Truncated")
 	}
 }
+
+func TestSimilarEdgesSkipsExistingPairs(t *testing.T) {
+	nodes := []memory.GraphNode{{ID: 1}, {ID: 2}, {ID: 3}}
+	vectors := map[int64][]float32{
+		1: {1, 0},
+		2: {0.95, 0.31},
+		3: {0.7, 0.7},
+	}
+	existing := []memory.GraphEdge{{Src: 1, Dst: 2, Relation: "related", Weight: 1}}
+	edges := memory.SimilarEdges(nodes, existing, vectors)
+	if len(edges) == 0 {
+		t.Fatalf("应生成语义相似边")
+	}
+	for _, e := range edges {
+		if e.Relation != "similar" {
+			t.Fatalf("关系应为 similar: %+v", e)
+		}
+		a, b := e.Src, e.Dst
+		if a > b {
+			a, b = b, a
+		}
+		if a == 1 && b == 2 {
+			t.Fatalf("已有关系的节点对不应重复连线")
+		}
+		if e.Weight < 0.62 || e.Weight > 1 {
+			t.Fatalf("权重异常: %+v", e)
+		}
+	}
+	if got := memory.SimilarEdges(nodes, existing, nil); got != nil {
+		t.Fatalf("没有向量时不应生成相似边")
+	}
+}
