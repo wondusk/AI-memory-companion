@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号（要与 amc/packaging/installer.nsi 的 APP_VERSION 一致，例如 0.2.1）"
-        required: true
-        default: "0.2.1"
+        description: "可选：与 amc/wails.json 的 info.productVersion 一致（留空则自动读取）"
+        required: false
+        default: ""
   push:
     tags:
       - "v*"
@@ -23,6 +23,22 @@ jobs:
       AMC_SKIP_FRONTEND: "1"
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verify version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $v = (Get-Content amc/wails.json -Raw | ConvertFrom-Json).info.productVersion
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "invalid info.productVersion in wails.json: '$v'" }
+          if ($env:INPUT_VERSION -and $env:INPUT_VERSION -ne $v) {
+            throw "input version '$($env:INPUT_VERSION)' != wails.json '$v'"
+          }
+          if ($env:REF_NAME -like "v*" -and $env:REF_NAME.Substring(1) -ne $v) {
+            throw "tag '$($env:REF_NAME)' != wails.json '$v'"
+          }
+          Write-Host "version: $v"
 
       - uses: actions/setup-go@v5
         with:
@@ -115,9 +131,10 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VERSION: ${{ github.event.inputs.version }}
         run: |
-          $version = "${{ github.event.inputs.version }}"
-          if (-not $version) { $version = "${{ github.ref_name }}".TrimStart("v") }
+          $version = $env:INPUT_VERSION
+          if (-not $version) { $version = (Get-Content amc/wails.json -Raw | ConvertFrom-Json).info.productVersion }
           $tag = "v$version"
           gh release view $tag
           if ($LASTEXITCODE -ne 0) {

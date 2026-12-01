@@ -70,6 +70,11 @@ go test ./...
 
 依赖：Go 1.26+、Node 18+、Wails CLI v2；cgo 构建额外需要 Zig（`winget install -e --id zig.zig`）与 `third_party/vosk/` 下的运行时 DLL（`libvosk.lib` 已不再链接）。
 
+版本号唯一来源是 `wails.json` 的 `info.productVersion`：`package.ps1` 与
+`build-installer.ps1` 会自动读取并校验；手动运行 `makensis` 时需传
+`/DAPP_VERSION=x.y.z`，否则使用 `0.0.0` 占位值。Release 工作流会校验
+tag / 手动输入与 `wails.json` 一致。
+
 Go 代理不可用时：
 
 ```powershell

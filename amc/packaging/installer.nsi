@@ -7,7 +7,11 @@ Unicode true
 
 !define APP_NAME       "AI 记忆增强伙伴"
 !define APP_EXE        "amc.exe"
-!define APP_VERSION    "0.2.1"
+; 版本号唯一来源是 amc/wails.json 的 info.productVersion。
+; 构建脚本用 makensis /DAPP_VERSION=x.y.z 传入；手动编译时才用下面的占位值。
+!ifndef APP_VERSION
+!define APP_VERSION    "0.0.0"
+!endif
 !define APP_PUBLISHER  "AI Memory Companion"
 !define APP_ID         "AIMemoryCompanion"
 !define APP_REG_UNINST "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_ID}"

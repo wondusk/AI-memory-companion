@@ -38,6 +38,12 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test ./...
+      - name: Check version source
+        shell: pwsh
+        run: |
+          $v = (Get-Content wails.json -Raw | ConvertFrom-Json).info.productVersion
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "invalid info.productVersion in wails.json: '$v'" }
+          Write-Host "version: $v"
 
   frontend:
     name: Frontend build (amc/frontend)
@@ -58,6 +64,5 @@ jobs:
         run: npm run build
       - name: Check committed dist is up to date
         working-directory: amc
-        continue-on-error: true
         run: |
-          git diff --exit-code -- frontend/dist
+          git diff --exit-code --ignore-space-at-eol -- frontend/dist
