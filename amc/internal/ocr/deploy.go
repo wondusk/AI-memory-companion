@@ -2,6 +2,8 @@ package ocr
 
 import (
 	"archive/zip"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +23,10 @@ import (
 const (
 	RapidOCRURL  = "https://github.com/hiroi-sora/RapidOCR-json/releases/download/v0.2.0/RapidOCR-json_v0.2.0.7z"
 	PaddleOCRURL = "https://github.com/hiroi-sora/PaddleOCR-json/releases/download/v1.4.1/PaddleOCR-json_v1.4.1_windows_x64.7z"
+
+	// 官方发布说明里公布的 SHA256；用于校验加速镜像，防止中间人替换安装包。
+	RapidOCRSHA256  = "7ad9b283d03436c6cd0296723188699299cb4e5cf9140b410c59543aa5793c40"
+	PaddleOCRSHA256 = "c0912a70acb1f8f18fafe1f438a2935292a6ec7e2859156fa48a33e91358d71d"
 )
 
 // DeployOptions 描述一次引擎部署。
@@ -110,13 +116,28 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 	archive := filepath.Join(tmpDir, filepath.Base(source))
 	usedSource := ""
 	var lastErr error
-	for _, candidate := range downloadCandidates(source, opt.URL == "") {
-		if err := download(candidate, archive, opt.Progress); err == nil {
-			usedSource = candidate
-			break
+	wantSHA := ""
+	if opt.URL == "" {
+		if opt.Engine == "rapid" {
+			wantSHA = RapidOCRSHA256
 		} else {
-			lastErr = err
+			wantSHA = PaddleOCRSHA256
 		}
+	}
+	for _, candidate := range downloadCandidates(source, opt.URL == "") {
+		if err := download(candidate, archive, opt.Progress); err != nil {
+			lastErr = err
+			continue
+		}
+		if wantSHA != "" {
+			if err := verifySHA256(archive, wantSHA); err != nil {
+				_ = os.Remove(archive)
+				lastErr = fmt.Errorf("下载源校验失败（%s）：%w", candidate, err)
+				continue
+			}
+		}
+		usedSource = candidate
+		break
 	}
 	if usedSource == "" {
 		return DeployReport{}, fmt.Errorf("所有下载源都失败了：%v", lastErr)
@@ -159,6 +180,24 @@ var ProxyPrefixes = []string{
 	"https://ghfast.top/",
 	"https://ghproxy.net/",
 	"https://gh-proxy.com/",
+}
+
+// verifySHA256 校验文件摘要，防止第三方加速镜像返回被替换的安装包。
+func verifySHA256(path, want string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(got, want) {
+		return fmt.Errorf("SHA256 不匹配：得到 %s", got)
+	}
+	return nil
 }
 
 // downloadCandidates 返回候选地址：先试加速镜像，最后回落到原始地址。
