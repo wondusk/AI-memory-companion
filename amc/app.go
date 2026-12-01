@@ -2243,6 +2243,11 @@ func (a *App) startAutoBackup() {
 	go func() {
 		time.Sleep(25 * time.Second)
 		a.autoBackupDaily()
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			a.autoBackupDaily()
+		}
 	}()
 }
 
