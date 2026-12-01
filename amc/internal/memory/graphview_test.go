@@ -82,3 +82,19 @@ func TestSimilarEdgesSkipsExistingPairs(t *testing.T) {
 		t.Fatalf("没有向量时不应生成相似边")
 	}
 }
+
+func TestGraphHasNonNilEdgesWithoutRelations(t *testing.T) {
+	db := recycleTestDB(t)
+	insertRecycleNode(t, db, "孤立记忆甲", 0.6)
+	insertRecycleNode(t, db, "孤立记忆乙", 0.4)
+	data, err := memory.Graph(db, 50)
+	if err != nil {
+		t.Fatalf("Graph: %v", err)
+	}
+	if data.Edges == nil {
+		t.Fatalf("没有边时也应返回空数组而不是 null")
+	}
+	if len(data.Edges) != 0 {
+		t.Fatalf("不应凭空生成边: %+v", data.Edges)
+	}
+}

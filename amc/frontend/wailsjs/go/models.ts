@@ -1140,6 +1140,7 @@ export namespace updater {
 	    asset_name: string;
 	    asset_url: string;
 	    asset_size: number;
+	    digest: string;
 	    published_at: string;
 	
 	    static createFrom(source: any = {}) {
@@ -1155,6 +1156,7 @@ export namespace updater {
 	        this.asset_name = source["asset_name"];
 	        this.asset_url = source["asset_url"];
 	        this.asset_size = source["asset_size"];
+	        this.digest = source["digest"];
 	        this.published_at = source["published_at"];
 	    }
 	}

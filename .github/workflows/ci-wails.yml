@@ -1,0 +1,39 @@
+name: Wails build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  wails:
+    name: Wails build (amc/)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: amc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          cache-dependency-path: amc/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: amc/frontend/package-lock.json
+      - name: Build frontend
+        working-directory: amc/frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Install Wails CLI
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+          echo "$(go env GOPATH)/bin" >> $env:GITHUB_PATH
+      - name: wails build
+        run: wails build -s
+      - name: Check generated bindings are current
+        run: git diff --exit-code --ignore-space-at-eol -- frontend/wailsjs

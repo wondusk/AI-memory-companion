@@ -57,7 +57,7 @@ func GraphWithVectors(db *sql.DB, limit int, vectors map[int64][]float32) (Graph
 	}
 	defer rows.Close()
 
-	data := GraphData{Nodes: make([]GraphNode, 0, limit), Truncated: total > limit}
+	data := GraphData{Nodes: make([]GraphNode, 0, limit), Edges: make([]GraphEdge, 0), Truncated: total > limit}
 	index := map[int64]int{}
 	for rows.Next() {
 		var n GraphNode
