@@ -1032,10 +1032,18 @@ a:hover { text-decoration: underline; }
 .theme-dark .theme-preview-bar { background: #201e1b; }
 .theme-dark .theme-preview-body span { background: #26231f; border: 1px solid #35302a; }
 .theme-dark .theme-preview-body span:first-child { background: #3a2a21; }
-.theme-system { background: linear-gradient(90deg, #f6f1e8 0 50%, #171614 50% 100%); }
-.theme-system .theme-preview-bar { background: linear-gradient(90deg, rgba(255, 250, 243, 0.92) 0 50%, rgba(32, 30, 27, 0.92) 50% 100%); }
-.theme-system .theme-preview-body span { background: transparent; border: 1px solid rgba(150, 140, 128, 0.35); }
-.theme-system .theme-preview-body span:first-child { background: rgba(196, 99, 63, 0.18); }
+.theme-system { background: linear-gradient(90deg, #f6f1e8 0 50%, #171614 50% 100%); position: relative; }
+.theme-system .theme-preview-bar,
+.theme-system .theme-preview-body { visibility: hidden; }
+.theme-system::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: rgba(140, 128, 116, 0.45);
+}
 .theme-copy { display: flex; flex-direction: column; gap: 1px; }
 .theme-copy b { font-size: 13px; }
 .theme-copy small { font-size: 11px; color: var(--muted); }
