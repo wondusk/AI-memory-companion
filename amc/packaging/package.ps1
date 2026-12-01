@@ -1,4 +1,4 @@
-# Package the self-contained release (single exe, no external files)
+﻿# Package the self-contained release (single exe, no external files)
 # Usage: powershell -ExecutionPolicy Bypass -File packaging/package.ps1
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)

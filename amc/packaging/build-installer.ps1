@@ -1,4 +1,4 @@
-# Build the NSIS installer (single self-contained exe inside)
+﻿# Build the NSIS installer (single self-contained exe inside)
 # Usage: powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1 [-SkipBuild]
 param([switch]$SkipBuild)
 $ErrorActionPreference = "Stop"

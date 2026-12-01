@@ -37,7 +37,7 @@
 
 双击项目根目录的 `setup.bat`。它会：
 
-1. 用清华镜像安装 `requirements.txt`；
+1. 安装 `requirements.txt`：依次尝试清华、阿里云、腾讯云和官方 PyPI，失败自动换下一个；
 2. 创建 `.env` 并隐藏输入 DeepSeek API key；
 3. 自动搜索 Umi-OCR 的 Paddle/Rapid 插件并复制到 `vendor/`；
 4. 下载并解压 `vosk-model-small-cn-0.22` 到 `models/`；
@@ -63,10 +63,12 @@ python -m backend.setup_all --vosk-zip D:/vosk-model-small-cn-0.22.zip
 python -m pip install -r requirements.txt
 ```
 
-如果直连 PyPI 出现 SSL EOF 错误，使用清华镜像：
+如果默认源出现 SSL/超时错误，换一个国内镜像即可（`setup.bat` 会自动依次尝试）：
 
 ```bash
-python -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+python -m pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple/
+# 也可以用环境变量指定固定镜像
+set AMC_PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 ```
 
 屏幕读取默认使用**项目私有的 OCR 引擎**，不需要启动 Umi-OCR。私有引擎
