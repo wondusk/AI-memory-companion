@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, provide, ref } from 'vue'
 import { api, formatError } from './api'
+import AppIcon from './components/AppIcon.vue'
 import Dashboard from './views/Dashboard.vue'
 import Memory from './views/Memory.vue'
 import Chat from './views/Chat.vue'
@@ -29,65 +30,81 @@ function notify(message, kind = 'ok') {
   toastTimer = setTimeout(() => { toast.value = null }, 4200)
 }
 provide('notify', notify)
+provide('navigate', (key) => { tab.value = key })
 
-const views = { dashboard: Dashboard, memory: Memory, chat: Chat, capture: Capture, guide: Guide }
-const currentView = computed(() => views[tab.value] || Dashboard)
-
-const navItems = [
-  { key: 'dashboard', icon: '◎', label: '概览' },
-  { key: 'memory', icon: '▤', label: '记忆库' },
-  { key: 'chat', icon: '✦', label: '记忆助手' },
-  { key: 'capture', icon: '◉', label: '采集' },
-  { key: 'guide', icon: '？', label: '功能说明' },
-]
-
-async function toggleMode() {
-  const next = mode.value === 'center' ? 'pet' : 'center'
+async function setMode(next) {
   try {
     await api.setMode(next)
     mode.value = next
   } catch (err) {
     notify(formatError(err), 'error')
+    throw err
   }
+}
+provide('setMode', setMode)
+
+const views = { dashboard: Dashboard, memory: Memory, chat: Chat, capture: Capture, guide: Guide }
+const currentView = computed(() => views[tab.value] || Dashboard)
+
+const navItems = [
+  { key: 'dashboard', icon: 'home', label: '概览' },
+  { key: 'memory', icon: 'library', label: '记忆库' },
+  { key: 'chat', icon: 'chat', label: '记忆助手' },
+  { key: 'capture', icon: 'scan', label: '采集' },
+  { key: 'guide', icon: 'book', label: '功能说明' },
+]
+
+async function toggleMode() {
+  await setMode(mode.value === 'center' ? 'pet' : 'center')
 }
 
 async function openCenter() {
-  try {
-    await api.setMode('center')
-  } catch (err) {
-    notify(formatError(err), 'error')
-  }
-  mode.value = 'center'
+  await setMode('center')
 }
 </script>
 
 <template>
   <div class="app">
-    <header class="titlebar" :style="{'--wails-draggable': 'drag'}">
-      <div class="brand">AI 记忆增强<span>伙伴</span></div>
-      <div class="window-actions" :style="{'--wails-draggable': 'no-drag'}">
-        <button :title="mode === 'pet' ? '切换到控制中心' : '切换到桌宠'" @click="toggleMode">
-          {{ mode === 'pet' ? '▤' : '❤' }}
+    <header class="titlebar" :style="{ '--wails-draggable': 'drag' }">
+      <div class="brand">
+        <span class="brand-mark"><AppIcon name="spark" :size="15" /></span>
+        <span class="brand-copy">
+          <span class="brand-name">AI 记忆增强伙伴</span>
+          <span class="brand-sub">Memory Companion</span>
+        </span>
+      </div>
+      <div class="window-actions" :style="{ '--wails-draggable': 'no-drag' }">
+        <button
+          :title="mode === 'pet' ? '切换到控制中心' : '切换到桌宠'"
+          :aria-label="mode === 'pet' ? '切换到控制中心' : '切换到桌宠'"
+          @click="toggleMode"
+        >
+          <AppIcon :name="mode === 'pet' ? 'cards' : 'heart'" :size="15" />
         </button>
-        <button title="最小化" @click="api.minimise()">—</button>
-        <button class="close" title="退出" @click="api.quit()">×</button>
+        <button title="最小化" aria-label="最小化" @click="api.minimise()">—</button>
+        <button class="close" title="退出" aria-label="退出" @click="api.quit()">×</button>
       </div>
     </header>
 
     <div class="body">
-      <nav v-if="mode === 'center'" class="sidebar">
-        <div
+      <nav v-if="mode === 'center'" class="sidebar" aria-label="主导航">
+        <span class="sidebar-label">工作台</span>
+        <button
           v-for="item in navItems"
           :key="item.key"
           class="nav-item"
           :class="{ active: tab === item.key }"
+          :aria-current="tab === item.key ? 'page' : undefined"
           @click="tab = item.key"
         >
-          <span class="mono">{{ item.icon }}</span>
-          <span>{{ item.label }}</span>
-        </div>
+          <AppIcon :name="item.icon" :size="18" />
+          <span class="nav-text">{{ item.label }}</span>
+        </button>
         <div class="spacer"></div>
-        <div class="hint">本地采集 · 本地脱敏<br/>云端只接收脱敏文本</div>
+        <div class="sidebar-footer">
+          <b><AppIcon name="lock" :size="13" /> 本地优先</b>
+          截图、音频与真实姓名留在本机；云端只接收脱敏文本。
+        </div>
       </nav>
 
       <main class="main" :class="{ 'pet-main': mode === 'pet' }">
