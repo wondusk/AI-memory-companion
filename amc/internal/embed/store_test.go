@@ -2,8 +2,10 @@ package embed
 
 import (
 	"database/sql"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"amc/internal/store"
 )
@@ -111,4 +113,22 @@ func TestLoadVectorsForSubset(t *testing.T) {
 	if _, ok := got[b]; ok {
 		t.Fatal("不应加载未请求的节点")
 	}
+}
+
+func TestIdleWatcherStopsServer(t *testing.T) {
+	m := &Manager{http: nil, idle: 30 * time.Millisecond, idleEvery: 10 * time.Millisecond}
+	m.cmd = exec.Command("cmd", "/c", "ping -n 30 127.0.0.1")
+	if err := m.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	m.lastUsed = time.Now()
+	go m.idleWatcher()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if m.Status().Running == false {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("空闲后 llama-server 未被停止")
 }

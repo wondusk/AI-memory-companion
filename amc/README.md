@@ -2,7 +2,7 @@
 
 Go + Wails v2 + Vue 3 的完整重写：白天采集 → 本地脱敏 → 夜间多智能体整合 → 次日间隔复习。
 
-与原 Python 版共用同一份 SQLite schema（版本仍为 v2，新增列由启动迁移自动补齐），可直接打开旧的 `data/memory.db`。
+与原 Python 版共用 SQLite 基线（Python 版 v2；Go 版迁移到 v6，新增列/表由启动迁移补齐），可直接打开旧的 `data/memory.db`。
 
 ## 体积
 
@@ -193,6 +193,7 @@ amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标
 - 检索：BM25 预分词倒排索引 + 30 秒缓存（节点写入主动失效）。实测 5,000 节点搜索约 1.6ms，20,000 节点约 6.8ms（首次构建索引约 215ms）。
 - 图谱：只加载当前展示节点的向量、只查询节点之间的边，不再随库大小解码全部 embedding。
 - 数据库：WAL + 4 个连接（`foreign_keys` / `busy_timeout` 通过 DSN 对每个连接生效），夜间整合时界面查询不再长时间排队。
+- 常驻资源：llama-server 空闲 15 分钟自动停止（`AMC_EMBED_IDLE_MIN` 可调）；向量回填只取有限正文、托盘状态不变时不刷新；索引构建复用词频表，分配减半。
 
 ## 架构
 
@@ -203,7 +204,7 @@ amc/
 ├── cmd/amc/                  CLI
 ├── internal/
 │   ├── config/               .env、DB 路径、LLM 配置
-│   ├── store/                SQLite schema v2（兼容 Python 版）、迁移与索引
+│   ├── store/                SQLite schema v6（兼容 Python v2 基线）、迁移与索引
 │   ├── privacy/              脱敏、敏感行丢弃、采集清洗
 │   ├── textutil/             规范化、截断与切块
 │   ├── llm/                  DeepSeek Anthropic 兼容客户端

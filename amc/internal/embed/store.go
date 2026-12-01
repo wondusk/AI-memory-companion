@@ -71,29 +71,66 @@ func DecodeVector(b []byte) ([]float32, error) {
 
 // Pending 返回还没用当前模型生成向量的活跃节点。
 func Pending(db *sql.DB, model string, limit int) ([]NodeText, error) {
-	query := `SELECT id, title, summary, content FROM node
+	if limit <= 0 {
+		limit = 32
+	}
+	// 先只取 id，避免每次轮询都把全库正文读出来；再按 id 取有限的正文。
+	rows, err := db.Query(`SELECT id FROM node
 		WHERE status='active' AND type!='day'
 		  AND (embedding IS NULL OR embedding_model <> ?)
-		ORDER BY updated_at DESC, id DESC`
-	args := []any{model}
-	if limit > 0 {
-		query += " LIMIT ?"
-		args = append(args, limit)
-	}
-	rows, err := db.Query(query, args...)
+		ORDER BY updated_at DESC, id DESC LIMIT ?`, model, limit)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []NodeText
+	ids := make([]int64, 0, limit)
+	order := make(map[int64]int, limit)
 	for rows.Next() {
-		var n NodeText
-		if err := rows.Scan(&n.ID, &n.Title, &n.Summary, &n.Content); err != nil {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		out = append(out, n)
+		order[id] = len(ids)
+		ids = append(ids, id)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	textRows, err := db.Query(`SELECT id, title, summary, content FROM node WHERE id IN (`+placeholders+`)`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer textRows.Close()
+	out := make([]NodeText, len(ids))
+	for textRows.Next() {
+		var n NodeText
+		if err := textRows.Scan(&n.ID, &n.Title, &n.Summary, &n.Content); err != nil {
+			return nil, err
+		}
+		if idx, ok := order[n.ID]; ok {
+			out[idx] = n
+		}
+	}
+	if err := textRows.Err(); err != nil {
+		return nil, err
+	}
+	filtered := out[:0]
+	for _, n := range out {
+		if n.ID != 0 {
+			filtered = append(filtered, n)
+		}
+	}
+	return filtered, nil
 }
 
 // SaveVectors 写入向量并标记模型。

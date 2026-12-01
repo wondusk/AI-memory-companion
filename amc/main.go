@@ -30,6 +30,10 @@ func main() {
 	}
 
 	app := NewApp()
+	instanceID := "ai-memory-companion-6f2d3c1a"
+	if v := strings.TrimSpace(os.Getenv("AMC_INSTANCE_ID")); v != "" {
+		instanceID = v
+	}
 
 	err := wails.Run(&options.App{
 		Title:             "AI 记忆增强伙伴",
@@ -41,7 +45,7 @@ func main() {
 		StartHidden:       hasBackgroundFlag(os.Args[1:]),
 		HideWindowOnClose: true,
 		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId:               "ai-memory-companion-6f2d3c1a",
+			UniqueId:               instanceID,
 			OnSecondInstanceLaunch: func(options.SecondInstanceData) { app.ShowFromSecondInstance() },
 		},
 		AssetServer: &assetserver.Options{

@@ -66,6 +66,8 @@ type App struct {
 	vecAt         time.Time
 	backupMu      sync.Mutex
 	restoreMu     sync.Mutex
+	trayMu        sync.Mutex
+	trayLast      tray.State
 	dbHealth      string
 	quitOnce      sync.Once
 	reminderMu    sync.Mutex
@@ -393,7 +395,14 @@ func (a *App) trayState() tray.State {
 }
 
 func (a *App) refreshTray() {
-	tray.Update(a.trayState())
+	state := a.trayState()
+	a.trayMu.Lock()
+	changed := state != a.trayLast
+	a.trayLast = state
+	a.trayMu.Unlock()
+	if changed {
+		tray.Update(state)
+	}
 }
 
 func (a *App) toggleScreenCapture() {
@@ -1886,7 +1895,8 @@ func (a *App) loadVectors() map[int64][]float32 {
 	}
 	a.vecMu.Lock()
 	defer a.vecMu.Unlock()
-	if a.vecCache != nil && time.Since(a.vecAt) < 5*time.Second {
+	// 向量只在回填/卸载/恢复时变化，缓存 5 分钟可显著减少 BLOB 解码 CPU。
+	if a.vecCache != nil && time.Since(a.vecAt) < 5*time.Minute {
 		return a.vecCache
 	}
 	vectors, err := embed.LoadVectors(a.db, embed.ModelName)

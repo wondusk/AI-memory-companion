@@ -1,5 +1,5 @@
 <script setup>
-import { inject, nextTick, onMounted, ref, watch } from 'vue'
+import { inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -24,9 +24,18 @@ function loadMessages() {
 }
 
 const messages = ref(loadMessages())
-watch(messages, (v) => {
-  try { sessionStorage.setItem(CHAT_KEY, JSON.stringify(v)) } catch (_) {}
+let saveTimer = null
+function persistMessages() {
+  try { sessionStorage.setItem(CHAT_KEY, JSON.stringify(messages.value)) } catch (_) {}
+}
+watch(messages, () => {
+  if (saveTimer) clearTimeout(saveTimer)
+  saveTimer = setTimeout(persistMessages, 400)
 }, { deep: true })
+onBeforeUnmount(() => {
+  if (saveTimer) clearTimeout(saveTimer)
+  persistMessages()
+})
 const input = ref('')
 const busy = ref(false)
 const applying = ref(false)

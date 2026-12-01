@@ -27,8 +27,9 @@ func BuildIndex(docs []Doc) *Index {
 		lengths:  make([]float32, len(docs)),
 	}
 	totalLen := 0.0
+	tf := make(map[string]float32, 256)
 	for i, d := range docs {
-		tf := make(map[string]float32, 128)
+		clear(tf)
 		addField32(tf, d.Title, titleWeight)
 		addField32(tf, d.Summary, summaryWeight)
 		addField32(tf, d.Content, 1)

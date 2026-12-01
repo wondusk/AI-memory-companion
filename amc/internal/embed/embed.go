@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -44,17 +46,63 @@ type Status struct {
 type Manager struct {
 	http *http.Client
 
-	mu      sync.Mutex
-	startMu sync.Mutex
-	cmd     *exec.Cmd
-	port    int
-	baseURL string
-	lastErr error
+	mu        sync.Mutex
+	startMu   sync.Mutex
+	cmd       *exec.Cmd
+	port      int
+	baseURL   string
+	lastErr   error
+	lastUsed  time.Time
+	idle      time.Duration
+	idleEvery time.Duration
 }
 
-// NewManager 创建管理器。
+// NewManager 创建管理器；空闲超过 AMC_EMBED_IDLE_MIN 分钟后自动停止 llama-server。
 func NewManager() *Manager {
-	return &Manager{http: &http.Client{Timeout: 90 * time.Second}}
+	idle := 15 * time.Minute
+	if v := strings.TrimSpace(os.Getenv("AMC_EMBED_IDLE_MIN")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if n <= 0 {
+				idle = 0
+			} else {
+				idle = time.Duration(n) * time.Minute
+			}
+		}
+	}
+	m := &Manager{http: &http.Client{Timeout: 90 * time.Second}, idle: idle, idleEvery: time.Minute}
+	if idle > 0 {
+		go m.idleWatcher()
+	}
+	return m
+}
+
+func (m *Manager) touch() {
+	m.mu.Lock()
+	m.lastUsed = time.Now()
+	m.mu.Unlock()
+}
+
+func (m *Manager) idleWatcher() {
+	every := m.idleEvery
+	if every <= 0 {
+		every = time.Minute
+	}
+	ticker := time.NewTicker(every)
+	defer ticker.Stop()
+	for range ticker.C {
+		m.mu.Lock()
+		running := m.cmd != nil
+		last := m.lastUsed
+		idle := m.idle
+		m.mu.Unlock()
+		if !running || idle <= 0 || last.IsZero() {
+			continue
+		}
+		if time.Since(last) >= idle {
+			logging.Info("本地语义服务空闲 %s，停止以释放内存", idle)
+			m.Stop()
+		}
+	}
 }
 
 // Status 返回当前状态。
@@ -100,6 +148,7 @@ func (m *Manager) Embed(ctx context.Context, texts []string) ([][]float32, error
 		}
 		vecs, err := m.embedHTTP(ctx, base, texts)
 		if err == nil {
+			m.touch()
 			m.setError(nil)
 			return vecs, nil
 		}
@@ -220,6 +269,7 @@ func (m *Manager) ensureServer(ctx context.Context) (string, error) {
 	m.cmd = cmd
 	m.port = port
 	m.baseURL = base
+	m.lastUsed = time.Now()
 	m.mu.Unlock()
 
 	deadline := time.Now().Add(45 * time.Second)
@@ -266,6 +316,7 @@ func (m *Manager) Stop() {
 	cmd := m.cmd
 	m.cmd = nil
 	m.baseURL = ""
+	m.lastUsed = time.Time{}
 	m.mu.Unlock()
 	if cmd != nil && cmd.Process != nil {
 		_ = cmd.Process.Kill()

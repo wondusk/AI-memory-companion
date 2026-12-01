@@ -15,7 +15,7 @@ import (
 const SchemaVersion = 2
 
 // LatestSchemaVersion 是 Go 版迁移后的当前版本。
-const LatestSchemaVersion = 5
+const LatestSchemaVersion = 6
 
 var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS segment (
@@ -224,6 +224,14 @@ func InitDB(db *sql.DB) error {
 			}
 		}
 		if err := writeVersion(db, 5); err != nil {
+			return err
+		}
+	}
+	if *version < 6 {
+		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_node_embedding ON node(status, type, embedding_model)`); err != nil {
+			return fmt.Errorf("embedding 索引迁移失败: %w", err)
+		}
+		if err := writeVersion(db, 6); err != nil {
 			return err
 		}
 	}
