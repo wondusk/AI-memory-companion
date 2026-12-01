@@ -957,6 +957,7 @@ a:hover { text-decoration: underline; }
   font-size: 12px;
 }
 .notice.warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn-ink); }
+.notice.error { border-color: var(--danger-line-strong); background: var(--danger-bg); color: var(--danger-ink); flex-wrap: wrap; }
 
 .recent-list { display: flex; flex-direction: column; }
 .recent-item {
@@ -1065,6 +1066,17 @@ a:hover { text-decoration: underline; }
 .theme-copy { display: flex; flex-direction: column; gap: 1px; }
 .theme-copy b { font-size: 13px; }
 .theme-copy small { font-size: 11px; color: var(--muted); }
+
+.usage-row {
+  display: grid;
+  grid-template-columns: 92px 1fr auto;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.usage-row:last-child { border-bottom: 0; }
+.usage-row .mono { font-size: 11.5px; }
 
 .model-list { display: flex; flex-direction: column; gap: 12px; }
 .model-card {

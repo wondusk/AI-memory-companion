@@ -5,6 +5,7 @@ import {memory} from '../models';
 import {pipeline} from '../models';
 import {ocr} from '../models';
 import {updater} from '../models';
+import {backup} from '../models';
 import {handwriting} from '../models';
 import {docgen} from '../models';
 import {llm} from '../models';
@@ -12,6 +13,7 @@ import {importdoc} from '../models';
 import {capture} from '../models';
 import {nightly} from '../models';
 import {scheduler} from '../models';
+import {usage} from '../models';
 
 export function AddScreenExclusion(arg1:string,arg2:string):Promise<main.exclusionsView>;
 
@@ -39,7 +41,9 @@ export function CheckUpdate():Promise<updater.Release>;
 
 export function ConsolidationReports(arg1:number):Promise<main.reportsView>;
 
-export function CreateBackup():Promise<string>;
+export function CreateBackup():Promise<backup.Result>;
+
+export function DbHealth():Promise<Record<string, any>>;
 
 export function DeleteDocument(arg1:number):Promise<boolean>;
 
@@ -58,6 +62,8 @@ export function EmbedStatus():Promise<Record<string, any>>;
 export function ExportAllMarkdown():Promise<string>;
 
 export function ExportHandwriting(arg1:handwriting.Options):Promise<string>;
+
+export function ExportUsageCSV(arg1:number):Promise<string>;
 
 export function FlagCard(arg1:number,arg2:string):Promise<boolean>;
 
@@ -133,6 +139,8 @@ export function RemoveScreenExclusion(arg1:string,arg2:string):Promise<main.excl
 
 export function ResetChat():Promise<void>;
 
+export function RestoreBackup():Promise<main.RestoreResult>;
+
 export function RestoreNode(arg1:number):Promise<boolean>;
 
 export function ReviewLevels():Promise<Record<string, number>>;
@@ -176,3 +184,5 @@ export function TodoReminders():Promise<Array<memory.NodeView>>;
 export function UninstallModel(arg1:string):Promise<Array<main.ModelAsset>>;
 
 export function UpdateNode(arg1:main.NodeEditRequest):Promise<memory.NodeEditResult>;
+
+export function UsageHistory(arg1:number):Promise<Array<usage.Day>>;

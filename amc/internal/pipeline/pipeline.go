@@ -70,14 +70,14 @@ func ConsolidateDay(db *sql.DB, client *llm.Client, dateStr string, maxDetailRou
 	if len(segments) == 0 {
 		return graph.ConsolidationReport{Date: dateStr, Mode: "agentic"}, nil
 	}
-	digest, err := agent.DigestDay(client, segments, dateStr)
+	digest, err := agent.DigestDay(client.WithTask("digest"), segments, dateStr)
 	if err != nil {
 		return graph.ConsolidationReport{}, err
 	}
 	parts := digest.Parts
 	manager := emptyManager()
 	if len(parts) > 0 {
-		manager, err = agent.PlanUpdates(db, client, parts, map[string]any{
+		manager, err = agent.PlanUpdates(db, client.WithTask("manager"), parts, map[string]any{
 			"date":    dateStr,
 			"summary": digest.Summary,
 			"topics":  digest.Topics,
@@ -183,14 +183,14 @@ func processDocumentInner(db *sql.DB, client *llm.Client, doc *document.Row, doc
 	if title == "" {
 		title = "文档"
 	}
-	digest, err := agent.ReadDocument(client, sections, title)
+	digest, err := agent.ReadDocument(client.WithTask("docreader"), sections, title)
 	if err != nil {
 		return graph.ConsolidationReport{}, err
 	}
 	parts := digest.Parts
 	manager := emptyManager()
 	if len(parts) > 0 {
-		manager, err = agent.PlanUpdates(db, client, parts, map[string]any{
+		manager, err = agent.PlanUpdates(db, client.WithTask("manager"), parts, map[string]any{
 			"date":        doc.Date,
 			"title":       digest.Title,
 			"overview":    digest.Overview,
@@ -257,9 +257,9 @@ func BackfillSummaries(db *sql.DB, client *llm.Client, limit int, force bool, ba
 		return BackfillResult{}, err
 	}
 	type nodeRow struct {
-		id                int64
-		nodeType, title   string
-		content           string
+		id              int64
+		nodeType, title string
+		content         string
 	}
 	var nodes []nodeRow
 	for rows.Next() {

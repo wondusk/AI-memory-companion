@@ -36,6 +36,8 @@ const keyForm = reactive({ key: '', model: '', base_url: '' })
 const keyTouched = reactive({ model: false, base_url: false })
 const keyStorage = ref(null)
 const usage = ref(null)
+const usageDays = ref([])
+const dbHealth = ref({ ok: true, error: '' })
 const autostart = ref(false)
 
 const docs = ref([])
@@ -59,6 +61,22 @@ const semantic = computed(() => models.value.find(m => m.kind === 'semantic'))
 const speech = computed(() => models.value.find(m => m.kind === 'speech'))
 const ocrModels = computed(() => models.value.filter(m => m.kind.startsWith('ocr:')))
 const embedReady = computed(() => !!(embedStatus.value?.runtime_ready && embedStatus.value?.model_ready))
+
+function fmtTokens(n) {
+  const v = Number(n) || 0
+  if (v >= 1000000) return (v / 1000000).toFixed(2) + 'M'
+  if (v >= 1000) return (v / 1000).toFixed(1) + 'k'
+  return String(v)
+}
+
+async function exportUsage() {
+  try {
+    const path = await api.exportUsageCSV(7)
+    if (path) notify('已导出：' + path, 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
 
 function fmtBytes(n) {
   const v = Number(n) || 0
@@ -100,6 +118,8 @@ async function refreshAll() {
     }
     keyStorage.value = await api.keyStorage().catch(() => null)
     usage.value = await api.usage().catch(() => null)
+    usageDays.value = (await api.usageHistory(7).catch(() => [])) || []
+    dbHealth.value = (await api.dbHealth().catch(() => ({ ok: true, error: '' }))) || { ok: true, error: '' }
     const boot = await api.autostart().catch(() => null)
     if (boot) autostart.value = !!boot.enabled
     docs.value = (await api.documents()) || []
@@ -243,6 +263,8 @@ async function saveKey() {
     config.value = await api.config()
     keyStorage.value = await api.keyStorage().catch(() => null)
     usage.value = await api.usage().catch(() => null)
+    usageDays.value = (await api.usageHistory(7).catch(() => [])) || []
+    dbHealth.value = (await api.dbHealth().catch(() => ({ ok: true, error: '' }))) || { ok: true, error: '' }
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -293,11 +315,35 @@ async function toggleAutostart(on) {
 async function doBackup() {
   busy.value = 'backup'
   try {
-    const path = await api.createBackup()
-    notify(`备份完成：${path}`, 'ok')
+    const res = await api.createBackup()
+    if (res?.plaintext_key) {
+      notify(`备份完成，但包含明文 API Key，请妥善保管：${res.path}`, 'error')
+    } else {
+      notify(`备份完成：${res?.path || res}`, 'ok')
+    }
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
+    busy.value = ''
+  }
+}
+
+async function restoreBackup() {
+  if (!(await confirm({
+    title: '从备份恢复',
+    message: '恢复会用备份里的数据库覆盖当前记忆库，当前库会先自动备份一份。恢复后页面会自动刷新。',
+    confirmText: '选择备份并恢复',
+    danger: true,
+  }))) return
+  busy.value = 'restore'
+  try {
+    const res = await api.restoreBackup()
+    if (!res || !res.path) { busy.value = ''; return }
+    if (res.warning) notify(res.warning, 'error')
+    else notify(`已恢复 ${res.nodes} 条记忆，页面即将刷新`, 'ok')
+    setTimeout(() => window.location.reload(), 900)
+  } catch (err) {
+    notify(formatError(err), 'error')
     busy.value = ''
   }
 }
@@ -597,6 +643,18 @@ onBeforeUnmount(() => {
           <p v-if="usage" class="small muted" style="margin:4px 0 0">本次运行：{{ usage.calls }} 次调用 / {{ usage.total_tokens }} tokens</p>
 
           <div class="divider"></div>
+          <div class="row between wrap">
+            <div class="small" style="font-weight:700">近 7 天用量</div>
+            <button class="btn ghost sm" :disabled="!usageDays.length" @click="exportUsage">导出 CSV</button>
+          </div>
+          <div v-if="!usageDays.length" class="small muted" style="margin-top:6px">还没有调用记录。</div>
+          <div v-for="d in usageDays" :key="d.date" class="usage-row">
+            <span class="mono">{{ d.date }}</span>
+            <span class="small muted">{{ d.tasks.map(t => t.task).join(' / ') }}</span>
+            <span class="small mono">{{ d.calls }} 次 · {{ fmtTokens(d.input) }} in / {{ fmtTokens(d.output) }} out</span>
+          </div>
+
+          <div class="divider"></div>
           <div class="small" style="font-weight:700;margin-bottom:4px">隐私与外部连接</div>
           <ul class="small muted privacy-list">
             <li>云端只接收脱敏文本；截图、音频与姓名映射留在本机。</li>
@@ -657,12 +715,18 @@ onBeforeUnmount(() => {
           <div class="panel-head">
             <div><h3>备份与导出</h3><p class="panel-sub">备份包含数据库、.env、设置与采集排除规则。</p></div>
           </div>
+          <div v-if="!dbHealth.ok" class="notice error" style="margin-bottom:10px">
+            <b>数据库自检失败</b>
+            <div class="small">{{ dbHealth.error }}</div>
+          </div>
           <div class="row wrap">
             <button class="btn primary sm" :disabled="!!busy" @click="doBackup">{{ busy === 'backup' ? '备份中…' : '生成 zip 备份' }}</button>
+            <button class="btn danger sm" :disabled="!!busy" @click="restoreBackup">{{ busy === 'restore' ? '恢复中…' : '从备份恢复…' }}</button>
             <button class="btn sm" :disabled="!!busy" @click="doExportMarkdown">{{ busy === 'export' ? '导出中…' : '导出全部 Markdown' }}</button>
             <button class="btn sm" @click="openDataDir"><AppIcon name="folder" :size="13" /> 数据目录</button>
             <button class="btn sm" @click="openLogFile"><AppIcon name="file" :size="13" /> 打开日志</button>
           </div>
+          <p class="small muted" style="margin:10px 0 0">每天自动备份一次，保留最近 7 份；Key 已用 DPAPI 加密时备份不含 .env。</p>
           <div class="divider"></div>
           <div class="row between wrap">
             <div>

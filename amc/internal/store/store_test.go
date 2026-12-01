@@ -24,8 +24,8 @@ func TestSchemaVersion(t *testing.T) {
 	if err := db.QueryRow("SELECT value FROM schema_meta WHERE key='version'").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "4" {
-		t.Fatalf("schema 版本应为 4，实际 %s", version)
+	if version != "5" {
+		t.Fatalf("schema 版本应为 5，实际 %s", version)
 	}
 }
 
@@ -35,7 +35,7 @@ func TestIdempotentInit(t *testing.T) {
 	if err := store.InitDB(db); err != nil {
 		t.Fatalf("重复初始化失败: %v", err)
 	}
-	for _, table := range []string{"segment", "node", "edge", "daily_card", "document", "placeholder_map"} {
+	for _, table := range []string{"segment", "node", "edge", "daily_card", "document", "placeholder_map", "llm_usage"} {
 		var name string
 		err := db.QueryRow("SELECT name FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&name)
 		if err != nil {

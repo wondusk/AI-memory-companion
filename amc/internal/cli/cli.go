@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"amc/internal/asr"
+	"amc/internal/backup"
 	"amc/internal/capture"
 	"amc/internal/config"
 	"amc/internal/demo"
@@ -31,6 +32,7 @@ import (
 	"amc/internal/privacy"
 	"amc/internal/scheduler"
 	"amc/internal/store"
+	usagepkg "amc/internal/usage"
 
 	"golang.org/x/sys/windows"
 )
@@ -79,6 +81,10 @@ func Run(argv []string) int {
 		err = cmdScreen(args)
 	case "stats":
 		err = cmdStats(args)
+	case "usage":
+		err = cmdUsage(args)
+	case "doctor":
+		err = cmdDoctor(args)
 	case "index":
 		err = cmdIndex(args)
 	case "audio":
@@ -114,7 +120,7 @@ func IsCommand(name string) bool {
 	case "ingest", "list", "show", "edit", "delete", "import",
 		"nightly", "review", "chat", "ocr", "screen", "stats",
 		"demo", "transcribe", "record", "index", "audio", "logs",
-		"doc", "handwriting", "embed":
+		"doc", "handwriting", "embed", "usage", "doctor":
 		return true
 	}
 	return false
@@ -151,6 +157,8 @@ func usage() {
   amc transcribe --wav data/asr_test.wav
   amc record [--model models/...]
   amc stats
+  amc usage [--since 2026-11-01] [--task chat] [--csv]
+  amc doctor [--restore <备份.zip>]
   amc embed [--status] [--download] [--backfill] [--limit 64]
   amc demo [--db data/demo.db]
 
@@ -167,6 +175,16 @@ func connect() (*sql.DB, *llm.Client, error) {
 	if cfg, err := config.FromEnv(); err == nil {
 		cfg.Timeout = config.AgentTimeout
 		client = llm.New(cfg)
+		client.SetUsageSink(func(ev llm.UsageEvent) {
+			task := ev.Task
+			if task == "" {
+				task = "cli"
+			}
+			_ = usagepkg.Record(db, usagepkg.Event{
+				Date: time.Now().Format("2006-01-02"), Task: task, Model: ev.Model,
+				Input: ev.Input, Output: ev.Output, Calls: ev.Calls,
+			})
+		})
 	}
 	return db, client, nil
 }
@@ -708,6 +726,111 @@ func cmdScreen(args []string) error {
 			fmt.Println(result.MaskedText)
 		}
 	})
+}
+
+func cmdUsage(args []string) error {
+	fs := flag.NewFlagSet("usage", flag.ContinueOnError)
+	since := fs.String("since", time.Now().AddDate(0, 0, -6).Format("2006-01-02"), "开始日期 YYYY-MM-DD")
+	task := fs.String("task", "", "只统计某个任务")
+	csvOut := fs.Bool("csv", false, "输出 CSV")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	db, _, err := connect()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	rows, err := usagepkg.Since(db, *since)
+	if err != nil {
+		return err
+	}
+	want := strings.TrimSpace(*task)
+	filtered := rows[:0]
+	for _, r := range rows {
+		if want == "" || r.Task == want {
+			filtered = append(filtered, r)
+		}
+	}
+	if *csvOut {
+		fmt.Print(usagepkg.CSV(filtered))
+		return nil
+	}
+	if len(filtered) == 0 {
+		fmt.Println("没有用量记录")
+		return nil
+	}
+	fmt.Printf("%-10s  %-10s  %-22s  %10s  %10s  %6s\n", "DATE", "TASK", "MODEL", "INPUT", "OUTPUT", "CALLS")
+	for _, r := range filtered {
+		fmt.Printf("%-10s  %-10s  %-22s  %10d  %10d  %6d\n",
+			r.Date, r.Task, r.Model, r.Input, r.Output, r.Calls)
+	}
+	return nil
+}
+
+func cmdDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	restore := fs.String("restore", "", "从备份 zip 恢复（请先退出 GUI）")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*restore) != "" {
+		return restoreFromCLI(*restore)
+	}
+	db, _, err := connect()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err := store.QuickCheck(db); err != nil {
+		return fmt.Errorf("数据库自检失败，可用 amc doctor --restore <备份.zip> 恢复: %w", err)
+	}
+	fmt.Println("数据库自检：ok")
+	dir := filepath.Join(filepath.Dir(config.DBPath()), "backups")
+	entries, _ := os.ReadDir(dir)
+	shown := 0
+	for i := len(entries) - 1; i >= 0 && shown < 7; i-- {
+		name := entries[i].Name()
+		if strings.HasPrefix(name, "amc-backup-") && strings.HasSuffix(name, ".zip") {
+			fmt.Println("备份：", filepath.Join(dir, name))
+			shown++
+		}
+	}
+	if shown == 0 {
+		fmt.Println("备份：暂无")
+	}
+	return nil
+}
+
+func restoreFromCLI(zipPath string) error {
+	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("amc-cli-restore-%d.db", time.Now().UnixNano()))
+	defer os.Remove(tmp)
+	if err := backup.ExtractDatabase(zipPath, tmp); err != nil {
+		return err
+	}
+	dbPath := config.DBPath()
+	auto := ""
+	if db, err := store.Connect(dbPath); err == nil {
+		if res, err := backup.Create(db, config.RootDir(), dbPath); err == nil {
+			auto = res.Path
+		}
+		_ = db.Close()
+	} else {
+		fmt.Println("提示：当前库无法打开，跳过恢复前自动备份")
+	}
+	_ = os.Remove(dbPath + "-wal")
+	_ = os.Remove(dbPath + "-shm")
+	if err := os.Rename(tmp, dbPath); err != nil {
+		return fmt.Errorf("替换数据库失败: %w", err)
+	}
+	if err := store.CheckFile(dbPath); err != nil {
+		return fmt.Errorf("恢复后校验失败: %w", err)
+	}
+	fmt.Println("恢复完成：", dbPath)
+	if auto != "" {
+		fmt.Println("恢复前备份：", auto)
+	}
+	return nil
 }
 
 func cmdStats(args []string) error {

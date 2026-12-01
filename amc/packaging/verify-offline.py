@@ -300,22 +300,40 @@ def main() -> int:
     p = cli("screen", "--once", "--dry-run", "--ocr-backend", "windows", timeout=180)
     record("screen --ocr-backend windows", p.returncode == 0, f"rc={p.returncode} {(p.stderr or '').strip()[:60]}")
 
-    # 20. Vosk 转写
+    # 20. Vosk 转写（构建未启用 ASR 时跳过）
+    asr_available = True
     if have_model:
         wav = os.path.join(work, "tone.wav")
         make_wav(wav)
         p = cli("transcribe", "--wav", wav, "--model", os.path.join(work, "models", "vosk-model-small-cn-0.22"), timeout=300)
-        record("transcribe 本地转写", p.returncode == 0, f"rc={p.returncode} {(p.stderr or '').strip()[:60]}")
+        output = (p.stderr or "") + (p.stdout or "")
+        if p.returncode != 0 and "ASR 未启用" in output:
+            asr_available = False
+            record("transcribe 本地转写", True, "当前构建未启用 ASR", skipped=True)
+        else:
+            record("transcribe 本地转写", p.returncode == 0, f"rc={p.returncode} {output.strip()[:60]}")
     else:
+        asr_available = False
         record("transcribe 本地转写", True, "无模型", skipped=True)
 
     # 21. 音频设备
-    p = cli("audio", "--list-devices")
-    dev = json_of(p.stdout)
-    record("audio --list-devices", p.returncode == 0 and dev is not None and "devices" in dev,
-           f"count={dev.get('count') if dev else '?'}")
+    if asr_available:
+        p = cli("audio", "--list-devices")
+        dev = json_of(p.stdout)
+        record("audio --list-devices", p.returncode == 0 and dev is not None and "devices" in dev,
+               f"count={dev.get('count') if dev else '?'}")
+    else:
+        record("audio --list-devices", True, "当前构建未启用 ASR", skipped=True)
 
-    # 22. 日志
+    # 22. 用量与自检
+    p = cli("usage", "--since", yesterday)
+    record("usage 用量查询", p.returncode == 0 and ("DATE" in p.stdout or "没有用量记录" in p.stdout),
+           f"rc={p.returncode}")
+    p = cli("doctor")
+    record("doctor 数据库自检", p.returncode == 0 and "数据库自检：ok" in p.stdout,
+           f"rc={p.returncode}")
+
+    # 23. 日志
     p = cli("logs", "--lines", "10")
     record("logs --lines", p.returncode == 0 and "[INFO]" in p.stdout, f"rc={p.returncode}")
 

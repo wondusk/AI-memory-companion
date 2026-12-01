@@ -43,6 +43,21 @@ type LLMError struct {
 func (e *LLMError) Error() string { return e.Message }
 func (e *LLMError) Unwrap() error { return e.Cause }
 
+type usageCounters struct {
+	calls  atomic.Int64
+	input  atomic.Int64
+	output atomic.Int64
+}
+
+// UsageEvent 是一次成功调用的用量，用于落库记账。
+type UsageEvent struct {
+	Task   string
+	Model  string
+	Input  int
+	Output int
+	Calls  int
+}
+
 // Client 通过 HTTP 调用 Anthropic 兼容接口。
 type Client struct {
 	Config  config.LLMConfig
@@ -50,9 +65,26 @@ type Client struct {
 	Retries int
 	Backoff time.Duration
 
-	usageCalls  atomic.Int64
-	usageInput  atomic.Int64
-	usageOutput atomic.Int64
+	usage *usageCounters
+	task  string
+	sink  func(UsageEvent)
+}
+
+// WithTask 返回共享计数与回调的副本，只改变记账任务名。
+func (c *Client) WithTask(task string) *Client {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.task = task
+	return &cp
+}
+
+// SetUsageSink 设置落库回调；应在客户端创建后、发起请求前调用。
+func (c *Client) SetUsageSink(fn func(UsageEvent)) {
+	if c != nil {
+		c.sink = fn
+	}
 }
 
 // UsageStats 是本次进程生命周期内的累计用量。
@@ -66,9 +98,12 @@ type UsageStats struct {
 
 // Usage 返回累计用量，供界面展示“今日/本次消耗”。
 func (c *Client) Usage() UsageStats {
-	calls := c.usageCalls.Load()
-	in := c.usageInput.Load()
-	out := c.usageOutput.Load()
+	if c == nil || c.usage == nil {
+		return UsageStats{}
+	}
+	calls := c.usage.calls.Load()
+	in := c.usage.input.Load()
+	out := c.usage.output.Load()
 	return UsageStats{Calls: calls, InputTokens: in, OutputTokens: out, TotalTokens: in + out, Model: c.Config.Model}
 }
 
@@ -83,6 +118,7 @@ func New(cfg config.LLMConfig) *Client {
 		HTTP:    &http.Client{Timeout: timeout},
 		Retries: 2,
 		Backoff: 1500 * time.Millisecond,
+		usage:   &usageCounters{},
 	}
 }
 
@@ -196,11 +232,16 @@ func (c *Client) Complete(system, user string, maxTokens int, thinking map[strin
 // recordUsage 累计 token 用量，并写一行日志方便对账。
 func (c *Client) recordUsage(in, out int) {
 	if in > 0 || out > 0 {
-		c.usageCalls.Add(1)
-		c.usageInput.Add(int64(in))
-		c.usageOutput.Add(int64(out))
+		if c.usage != nil {
+			c.usage.calls.Add(1)
+			c.usage.input.Add(int64(in))
+			c.usage.output.Add(int64(out))
+		}
+		if c.sink != nil {
+			c.sink(UsageEvent{Task: c.task, Model: c.Config.Model, Input: in, Output: out, Calls: 1})
+		}
 	}
-	logging.Info("[LLM] model=%s in=%d out=%d", c.Config.Model, in, out)
+	logging.Info("[LLM] task=%s model=%s in=%d out=%d", c.task, c.Config.Model, in, out)
 }
 
 func snippet(b []byte, n int) string {

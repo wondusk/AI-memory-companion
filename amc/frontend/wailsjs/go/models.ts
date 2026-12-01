@@ -1,3 +1,24 @@
+export namespace backup {
+	
+	export class Result {
+	    path: string;
+	    included_env: boolean;
+	    plaintext_key: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new Result(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.included_env = source["included_env"];
+	        this.plaintext_key = source["plaintext_key"];
+	    }
+	}
+
+}
+
 export namespace capture {
 	
 	export class ExclusionRules {
@@ -506,6 +527,24 @@ export namespace main {
 	        this.status = source["status"];
 	        this.summary = source["summary"];
 	        this.due_at = source["due_at"];
+	    }
+	}
+	export class RestoreResult {
+	    path: string;
+	    backup_path: string;
+	    nodes: number;
+	    warning: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new RestoreResult(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.path = source["path"];
+	        this.backup_path = source["backup_path"];
+	        this.nodes = source["nodes"];
+	        this.warning = source["warning"];
 	    }
 	}
 	export class SaveKeyRequest {
@@ -1286,6 +1325,71 @@ export namespace updater {
 	        this.digest = source["digest"];
 	        this.published_at = source["published_at"];
 	    }
+	}
+
+}
+
+export namespace usage {
+	
+	export class Row {
+	    date: string;
+	    task: string;
+	    model: string;
+	    input: number;
+	    output: number;
+	    calls: number;
+	
+	    static createFrom(source: any = {}) {
+	        return new Row(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.date = source["date"];
+	        this.task = source["task"];
+	        this.model = source["model"];
+	        this.input = source["input"];
+	        this.output = source["output"];
+	        this.calls = source["calls"];
+	    }
+	}
+	export class Day {
+	    date: string;
+	    input: number;
+	    output: number;
+	    calls: number;
+	    tasks: Row[];
+	
+	    static createFrom(source: any = {}) {
+	        return new Day(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.date = source["date"];
+	        this.input = source["input"];
+	        this.output = source["output"];
+	        this.calls = source["calls"];
+	        this.tasks = this.convertValues(source["tasks"], Row);
+	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 
 }

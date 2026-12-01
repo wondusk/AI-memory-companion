@@ -67,3 +67,17 @@ func TestTextSimilarity(t *testing.T) {
 		t.Fatalf("不同文本相似度过高")
 	}
 }
+func TestScrubPII(t *testing.T) {
+	in := "手机 13812345678，邮箱 alice@example.com，身份证 11010519491231002X，卡号 6222020202020202020"
+	got := ScrubPII(in)
+	for _, want := range []string{"[phone]", "[email]", "[id]", "[card]"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("缺少 %s: %s", want, got)
+		}
+	}
+	for _, leak := range []string{"13812345678", "alice@example.com", "11010519491231002X", "6222020202020202020"} {
+		if strings.Contains(got, leak) {
+			t.Fatalf("仍包含敏感值 %s: %s", leak, got)
+		}
+	}
+}

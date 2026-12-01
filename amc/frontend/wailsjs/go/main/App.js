@@ -58,6 +58,10 @@ export function CreateBackup() {
   return window['go']['main']['App']['CreateBackup']();
 }
 
+export function DbHealth() {
+  return window['go']['main']['App']['DbHealth']();
+}
+
 export function DeleteDocument(arg1) {
   return window['go']['main']['App']['DeleteDocument'](arg1);
 }
@@ -92,6 +96,10 @@ export function ExportAllMarkdown() {
 
 export function ExportHandwriting(arg1) {
   return window['go']['main']['App']['ExportHandwriting'](arg1);
+}
+
+export function ExportUsageCSV(arg1) {
+  return window['go']['main']['App']['ExportUsageCSV'](arg1);
 }
 
 export function FlagCard(arg1, arg2) {
@@ -242,6 +250,10 @@ export function ResetChat() {
   return window['go']['main']['App']['ResetChat']();
 }
 
+export function RestoreBackup() {
+  return window['go']['main']['App']['RestoreBackup']();
+}
+
 export function RestoreNode(arg1) {
   return window['go']['main']['App']['RestoreNode'](arg1);
 }
@@ -328,4 +340,8 @@ export function UninstallModel(arg1) {
 
 export function UpdateNode(arg1) {
   return window['go']['main']['App']['UpdateNode'](arg1);
+}
+
+export function UsageHistory(arg1) {
+  return window['go']['main']['App']['UsageHistory'](arg1);
 }

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"amc/internal/privacy"
 )
 
 const maxSize = 5 << 20
@@ -44,8 +46,12 @@ func rotateLocked() {
 }
 
 func logf(level, format string, args ...any) {
+	msg := privacy.ScrubPII(fmt.Sprintf(format, args...))
+	if runes := []rune(msg); len(runes) > 2000 {
+		msg = string(runes[:2000]) + "…"
+	}
 	line := fmt.Sprintf("%s [%s] %s\n",
-		time.Now().Format("2006-01-02 15:04:05"), level, fmt.Sprintf(format, args...))
+		time.Now().Format("2006-01-02 15:04:05"), level, msg)
 	mu.Lock()
 	defer mu.Unlock()
 	if file == nil {

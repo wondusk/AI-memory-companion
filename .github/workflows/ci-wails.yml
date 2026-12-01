@@ -37,3 +37,9 @@ jobs:
         run: wails build -s
       - name: Check generated bindings are current
         run: git diff --exit-code --ignore-space-at-eol -- frontend/wailsjs
+      - name: Build console CLI for offline verification
+        run: go build -o .tools/amc-verify.exe ./cmd/amc
+      - name: Offline functional verification
+        env:
+          PYTHONUTF8: "1"
+        run: python packaging/verify-offline.py --exe .tools/amc-verify.exe --gui-exe ""

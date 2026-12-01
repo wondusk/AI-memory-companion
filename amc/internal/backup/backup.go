@@ -11,31 +11,51 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
+
+	"amc/internal/secret"
+	"amc/internal/store"
 )
+
+// Result 描述一次备份的结果。
+type Result struct {
+	Path         string `json:"path"`
+	IncludedEnv  bool   `json:"included_env"`
+	PlaintextKey bool   `json:"plaintext_key"`
+}
 
 // Create 生成一份 zip 备份，返回文件路径。
 //
 // dbPath 指向 SQLite 文件（可能不在 root 下，例如 MEMORY_DB 指到别处）；
 // 备份前会先做一次 WAL checkpoint，保证 zip 里的 db 是完整的。
-func Create(db *sql.DB, root, dbPath string) (string, error) {
+func Create(db *sql.DB, root, dbPath string) (Result, error) {
+	return create(db, root, dbPath, "amc-backup-")
+}
+
+// CreateAuto 生成自动备份；与手动备份分开命名，滚动清理时互不影响。
+func CreateAuto(db *sql.DB, root, dbPath string) (Result, error) {
+	return create(db, root, dbPath, "amc-auto-backup-")
+}
+
+func create(db *sql.DB, root, dbPath, prefix string) (Result, error) {
 	if db == nil {
-		return "", fmt.Errorf("数据库未打开")
+		return Result{}, fmt.Errorf("数据库未打开")
 	}
 	// 尽量把 WAL 里的内容落到主库文件；失败也不影响后续复制
 	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
 
 	dir := filepath.Join(root, "data", "backups")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+		return Result{}, err
 	}
-	name := "amc-backup-" + time.Now().Format("20060102-150405") + ".zip"
+	name := prefix + time.Now().Format("20060102-150405") + ".zip"
 	path := filepath.Join(dir, name)
 
 	f, err := os.Create(path)
 	if err != nil {
-		return "", err
+		return Result{}, err
 	}
 	zw := zip.NewWriter(f)
 	cleanup := func() {
@@ -74,31 +94,138 @@ func Create(db *sql.DB, root, dbPath string) (string, error) {
 
 	if err := add(dbPath, "memory.db", true); err != nil {
 		cleanup()
-		return "", err
+		return Result{}, err
 	}
 	optional := []struct{ src, inner string }{
-		{filepath.Join(root, ".env"), ".env"},
 		{filepath.Join(root, "data", "settings.json"), "settings.json"},
 		{filepath.Join(root, "data", "screen_exclusions.json"), "screen_exclusions.json"},
 		{filepath.Join(root, "README.md"), "README.md"},
 	}
+	includeEnv := true
+	if _, ok, _ := secret.Load(filepath.Join(root, "data", "secret.bin")); ok {
+		// Key 已由 DPAPI 加密存放，备份不再携带 .env，避免任何明文扩散。
+		includeEnv = false
+	}
+	plaintextKey := false
+	if includeEnv {
+		envPath := filepath.Join(root, ".env")
+		if data, err := os.ReadFile(envPath); err == nil && envHasPlaintextKey(data) {
+			plaintextKey = true
+		}
+		optional = append([]struct{ src, inner string }{{envPath, ".env"}}, optional...)
+	}
 	for _, item := range optional {
 		if err := add(item.src, item.inner, false); err != nil {
 			cleanup()
-			return "", err
+			return Result{}, err
 		}
 	}
 
 	if err := zw.Close(); err != nil {
 		_ = f.Close()
 		_ = os.Remove(path)
-		return "", err
+		return Result{}, err
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(path)
-		return "", err
+		return Result{}, err
 	}
-	return path, nil
+	return Result{Path: path, IncludedEnv: includeEnv, PlaintextKey: plaintextKey}, nil
+}
+
+// envHasPlaintextKey 判断 .env 里是否还有未加密的 API Key。
+func envHasPlaintextKey(data []byte) bool {
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		for _, key := range []string{"ANTHROPIC_AUTH_TOKEN=", "ANTHROPIC_API_KEY="} {
+			if strings.HasPrefix(line, key) && strings.TrimSpace(strings.TrimPrefix(line, key)) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ExtractDatabase 把 zip 内的 memory.db 解到 dest，并做 quick_check 校验。
+func ExtractDatabase(zipPath, dest string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return err
+	}
+	defer zr.Close()
+	var entry *zip.File
+	for _, f := range zr.File {
+		if f.Name == "memory.db" {
+			entry = f
+			break
+		}
+	}
+	if entry == nil {
+		return fmt.Errorf("备份里没有 memory.db")
+	}
+	rc, err := entry.Open()
+	if err != nil {
+		return err
+	}
+	defer rc.Close()
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return err
+	}
+	out, err := os.Create(dest)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, rc); err != nil {
+		_ = out.Close()
+		_ = os.Remove(dest)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(dest)
+		return err
+	}
+	if err := store.CheckFile(dest); err != nil {
+		_ = os.Remove(dest)
+		return fmt.Errorf("备份数据库校验失败: %w", err)
+	}
+	return nil
+}
+
+// Prune 只保留最近 keep 份自动备份，返回删除数量。
+func Prune(dir, prefix string, keep int) (int, error) {
+	if keep <= 0 {
+		keep = 7
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	names := make([]string, 0)
+	for _, e := range entries {
+		n := e.Name()
+		if e.IsDir() || !strings.HasPrefix(n, prefix) || !strings.HasSuffix(n, ".zip") {
+			continue
+		}
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	remove := len(names) - keep
+	if remove <= 0 {
+		return 0, nil
+	}
+	removed := 0
+	for _, name := range names[:remove] {
+		if err := os.Remove(filepath.Join(dir, name)); err == nil {
+			removed++
+		}
+	}
+	return removed, nil
 }
 
 // ExportMarkdown 把记忆库导出成一份 Markdown 文本。

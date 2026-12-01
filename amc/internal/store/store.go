@@ -11,8 +11,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// SchemaVersion 与 Python 版保持一致。
+// SchemaVersion 是 Python 版能识别的基线版本；Go 版迁移链可继续向前。
 const SchemaVersion = 2
+
+// LatestSchemaVersion 是 Go 版迁移后的当前版本。
+const LatestSchemaVersion = 5
 
 var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS segment (
@@ -206,6 +209,28 @@ func InitDB(db *sql.DB) error {
 			return err
 		}
 	}
+	if *version < 5 {
+		for _, stmt := range []string{
+			`CREATE TABLE IF NOT EXISTS llm_usage (
+			    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+			    date          TEXT NOT NULL,
+			    task          TEXT NOT NULL,
+			    model         TEXT NOT NULL DEFAULT '',
+			    input_tokens  INTEGER NOT NULL DEFAULT 0,
+			    output_tokens INTEGER NOT NULL DEFAULT 0,
+			    calls         INTEGER NOT NULL DEFAULT 0,
+			    created_at    TEXT NOT NULL
+			)`,
+			`CREATE INDEX IF NOT EXISTS idx_llm_usage_date ON llm_usage(date, task)`,
+		} {
+			if _, err := db.Exec(stmt); err != nil {
+				return fmt.Errorf("llm_usage 迁移失败: %w", err)
+			}
+		}
+		if err := writeVersion(db, 5); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -301,4 +326,36 @@ func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {
 	}
 	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + ddl)
 	return err
+}
+
+// QuickCheck 执行 SQLite 快速自检；损坏时返回错误。
+func QuickCheck(db *sql.DB) error {
+	if db == nil {
+		return fmt.Errorf("数据库未打开")
+	}
+	var result string
+	if err := db.QueryRow("PRAGMA quick_check(1)").Scan(&result); err != nil {
+		return err
+	}
+	if !strings.EqualFold(strings.TrimSpace(result), "ok") {
+		return fmt.Errorf("数据库自检失败：%s", result)
+	}
+	return nil
+}
+
+// CheckFile 打开指定数据库文件并做快速自检（不执行迁移）。
+func CheckFile(path string) error {
+	if _, err := os.Stat(path); err != nil {
+		return err
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil {
+		return err
+	}
+	return QuickCheck(db)
 }

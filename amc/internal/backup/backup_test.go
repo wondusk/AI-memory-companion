@@ -3,6 +3,7 @@ package backup_test
 import (
 	"archive/zip"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"amc/internal/backup"
+	"amc/internal/secret"
 	"amc/internal/store"
 )
 
@@ -57,10 +59,14 @@ func TestCreateWritesZipWithDatabaseAndEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path, err := backup.Create(db, root, dbPath)
+	res, err := backup.Create(db, root, dbPath)
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
+	if !res.IncludedEnv || !res.PlaintextKey {
+		t.Fatalf("未加密 key 应包含 .env 并提示明文: %+v", res)
+	}
+	path := res.Path
 	if _, err := os.Stat(path); err != nil {
 		t.Fatalf("备份文件不存在: %v", err)
 	}
@@ -76,6 +82,75 @@ func TestCreateWritesZipWithDatabaseAndEnv(t *testing.T) {
 	for _, want := range []string{"memory.db", ".env", "settings.json"} {
 		if !names[want] {
 			t.Fatalf("zip 缺少 %s，实际: %v", want, names)
+		}
+	}
+}
+
+func TestExtractDatabaseAndPrune(t *testing.T) {
+	db, dbPath := testDB(t)
+	root := t.TempDir()
+	res, err := backup.Create(db, root, dbPath)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	dest := filepath.Join(t.TempDir(), "restored.db")
+	if err := backup.ExtractDatabase(res.Path, dest); err != nil {
+		t.Fatalf("ExtractDatabase: %v", err)
+	}
+	if _, err := os.Stat(dest); err != nil {
+		t.Fatalf("解压后的数据库不存在: %v", err)
+	}
+
+	pruneDir := filepath.Join(t.TempDir(), "backups")
+	if err := os.MkdirAll(pruneDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		name := fmt.Sprintf("amc-auto-backup-202601%02d-000000.zip", i+1)
+		if err := os.WriteFile(filepath.Join(pruneDir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := backup.Prune(pruneDir, "amc-auto-backup-", 3)
+	if err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if removed != 7 {
+		t.Fatalf("应删除 7 份，实际 %d", removed)
+	}
+	left, _ := os.ReadDir(pruneDir)
+	if len(left) != 3 {
+		t.Fatalf("应保留 3 份，实际 %d", len(left))
+	}
+}
+
+func TestCreateSkipsEnvWhenKeyEncrypted(t *testing.T) {
+	db, dbPath := testDB(t)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := secret.Save(filepath.Join(root, "data", "secret.bin"), "sk-encrypted"); err != nil {
+		t.Fatalf("secret.Save: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("ANTHROPIC_AUTH_TOKEN=sk-plain\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := backup.Create(db, root, dbPath)
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if res.IncludedEnv || res.PlaintextKey {
+		t.Fatalf("已加密时不应包含 .env: %+v", res)
+	}
+	zr, err := zip.OpenReader(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	for _, f := range zr.File {
+		if f.Name == ".env" {
+			t.Fatal("备份里不应出现 .env")
 		}
 	}
 }

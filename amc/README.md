@@ -181,7 +181,7 @@ amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标
 
 - **API Key 加密**：保存 key 时优先用 Windows DPAPI 加密写入 data/secret.bin（只有当前 Windows 用户能解），.env 只保留 base_url/model；「设置 → API 与连接」显示当前存储方式，可一键迁移。
 
-- **备份**：设置 →「数据与备份」→ `data/backups/amc-backup-时间.zip`（数据库 + `.env` + 设置 + 采集排除规则）
+- **备份**：设置 →「数据与备份」→ `data/backups/amc-backup-时间.zip`（数据库 + 设置 + 采集排除规则；Key 已用 DPAPI 加密时不含 `.env`，否则会提示包含明文密钥）。每天自动备份一次并保留最近 7 份；「从备份恢复…」会先自动备份当前库再替换，`amc doctor --restore` 可在 GUI 关闭时恢复
 - **导出**：「设置 → 数据与备份 → 导出全部 Markdown」把全部活跃记忆导成一个 `.md`
 - **回收站**：删除节点会先进入回收站（`status=archived`），可在记忆库切到「回收站」恢复；恢复后次日重新进入复习
 - **用量**：「设置 → API 与连接」显示本次运行调用了多少次、输入/输出多少 token，`data/app.log` 里每次调用都有一行 `[LLM] model=… in=… out=…`
@@ -269,6 +269,8 @@ amc/
 | 手写笔记导出（A4 手写风 HTML） | `handwriting` + `amc handwriting` | ✅ |
 | 回收站（归档 / 恢复 / 永久删除） | `memory.ArchiveNode` + 记忆库「回收站」 | ✅ |
 | 备份 / 整库 Markdown 导出 | `backup` | ✅ |
+| LLM 用量记账 / CSV | `usage` + `amc usage` | ✅ |
+| 数据库自检 / 自动备份 / 恢复 | `store.QuickCheck` + `backup` + `amc doctor` | ✅ |
 | 开机自启 | `autostart`（HKCU Run） | ✅ |
 | 采集排除规则编辑 | 采集页「窗口排除规则」 | ✅ |
 | 复习提醒（桌面通知） | `notify` + `schedule` | ✅ |

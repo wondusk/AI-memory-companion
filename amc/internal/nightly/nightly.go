@@ -16,10 +16,10 @@ import (
 
 // Report 夜间任务结果。
 type Report struct {
-	Documents      []graph.ConsolidationReport `json:"documents"`
-	Consolidations []graph.ConsolidationReport `json:"consolidations"`
+	Documents      []graph.ConsolidationReport  `json:"documents"`
+	Consolidations []graph.ConsolidationReport  `json:"consolidations"`
 	Preparation    *scheduler.PreparationReport `json:"preparation"`
-	Errors         []string                    `json:"errors"`
+	Errors         []string                     `json:"errors"`
 }
 
 // UnprocessedDates 返回仍有未处理、非文档片段的日期。
@@ -107,7 +107,7 @@ func Run(db *sql.DB, client *llm.Client, baseDate time.Time, limit int, mode str
 	}
 
 	target := baseDate.AddDate(0, 0, 1)
-	prep, err := scheduler.PrepareDailyCards(db, client, target, limit)
+	prep, err := scheduler.PrepareDailyCards(db, client.WithTask("cards"), target, limit)
 	if err != nil {
 		report.Errors = append(report.Errors, fmt.Sprintf("%s 出题失败：%v", target.Format("2006-01-02"), err))
 	} else {

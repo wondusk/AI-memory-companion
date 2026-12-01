@@ -48,6 +48,7 @@ import (
 	"amc/internal/store"
 	"amc/internal/tray"
 	"amc/internal/updater"
+	"amc/internal/usage"
 	"amc/internal/version"
 )
 
@@ -63,6 +64,9 @@ type App struct {
 	vecMu         sync.Mutex
 	vecCache      map[int64][]float32
 	vecAt         time.Time
+	backupMu      sync.Mutex
+	restoreMu     sync.Mutex
+	dbHealth      string
 	quitOnce      sync.Once
 	reminderMu    sync.Mutex
 	reminderSeen  map[string]string
@@ -117,6 +121,10 @@ func (a *App) startup(ctx context.Context) {
 		logging.Error("数据库初始化失败：%v", err)
 	} else {
 		logging.Info("应用启动，数据库 %s", config.DBPath())
+		if !a.consumeCleanMarker() {
+			go a.checkDatabaseHealth()
+		}
+		a.startAutoBackup()
 	}
 	a.registerHotkey()
 	a.startTray()
@@ -451,8 +459,10 @@ func (a *App) rebuildLLM() {
 		return
 	}
 	cfg.Timeout = config.AgentTimeout
-	a.client = llm.New(cfg)
-	a.chat = memory.NewChatAgent(a.db, a.client)
+	client := llm.New(cfg)
+	client.SetUsageSink(a.recordLLMUsage)
+	a.client = client
+	a.chat = memory.NewChatAgent(a.db, client.WithTask("chat"))
 	a.chat.SetEmbeddings(a.queryVector, a.loadVectors)
 }
 
@@ -912,7 +922,7 @@ func (a *App) EditNodeWithLLM(id int64, instruction string) (memory.NodeEditResu
 	if client == nil {
 		return memory.NodeEditResult{}, fmt.Errorf("未配置 API key，无法使用 AI 改写")
 	}
-	return memory.EditWithLLM(a.db, client, id, instruction, nil, today())
+	return memory.EditWithLLM(a.db, client.WithTask("edit"), id, instruction, nil, today())
 }
 
 // DeleteNode 删除节点。
@@ -943,7 +953,7 @@ func (a *App) TodayQueue() ([]scheduler.Card, error) {
 	if err := a.ensureDB(); err != nil {
 		return nil, err
 	}
-	return scheduler.GetTodayQueue(a.db, a.llmClient(), today(), scheduler.DefaultDailyLimit, true)
+	return scheduler.GetTodayQueue(a.db, a.llmClient().WithTask("review"), today(), scheduler.DefaultDailyLimit, true)
 }
 
 // SubmitFeedback 提交反馈。
@@ -990,7 +1000,7 @@ func (a *App) IngestText(text, dateStr string, names []string) (IngestResponse, 
 		resp.Warning = "未配置 API key：文本已入库，夜间任务可稍后整合"
 		return resp, nil
 	}
-	report, err := pipeline.ConsolidateDay(a.db, client, date.Format("2006-01-02"), 1)
+	report, err := pipeline.ConsolidateDay(a.db, client.WithTask("ingest"), date.Format("2006-01-02"), 1)
 	if err != nil {
 		resp.Warning = "整合失败：" + err.Error()
 		return resp, nil
@@ -1062,7 +1072,7 @@ func (a *App) ImportDocument(path, dateStr string, deferIt, force bool) (importd
 	if err != nil {
 		return importdoc.Report{}, err
 	}
-	return importdoc.Import(a.db, client, importdoc.Options{
+	return importdoc.Import(a.db, client.WithTask("import"), importdoc.Options{
 		Path: path, DateStr: date.Format("2006-01-02"), Defer: deferIt, Force: force,
 	})
 }
@@ -1087,7 +1097,7 @@ func (a *App) runNightlyMode(dateStr string, offline bool, mode string) (nightly
 	}
 	var client *llm.Client
 	if !offline {
-		client = a.llmClient()
+		client = a.llmClient().WithTask("nightly")
 	}
 	return nightly.Run(a.db, client, date, scheduler.DefaultDailyLimit, mode)
 }
@@ -1107,7 +1117,7 @@ func (a *App) Chat(question string) (memory.ChatResult, error) {
 	if agent == nil {
 		a.llmMu.Lock()
 		if a.chat == nil {
-			a.chat = memory.NewChatAgent(a.db, client)
+			a.chat = memory.NewChatAgent(a.db, client.WithTask("chat"))
 			a.chat.SetEmbeddings(a.queryVector, a.loadVectors)
 		}
 		agent = a.chat
@@ -1614,6 +1624,7 @@ func (a *App) Quit() {
 		a.mu.Unlock()
 		if db != nil {
 			_ = db.Close()
+			_ = os.WriteFile(a.cleanExitPath(), []byte(time.Now().Format(time.RFC3339)), 0o644)
 		}
 		tray.Quit()
 		if a.ctx != nil {
@@ -1710,7 +1721,7 @@ func (a *App) BackfillSummaries(limit int, force bool) (pipeline.BackfillResult,
 	if client == nil {
 		return pipeline.BackfillResult{}, fmt.Errorf("未配置 API key")
 	}
-	return pipeline.BackfillSummaries(a.db, client, limit, force, 6)
+	return pipeline.BackfillSummaries(a.db, client.WithTask("summary"), limit, force, 6)
 }
 
 // ReviewLevels 返回重要度选项。
@@ -1801,7 +1812,7 @@ func (a *App) TestLLM() (map[string]any, error) {
 		return nil, fmt.Errorf("尚未配置 API Key")
 	}
 	start := time.Now()
-	if _, err := client.Complete("你是连通性测试助手，只回复 OK。", "ping", 8, nil); err != nil {
+	if _, err := client.WithTask("test").Complete("你是连通性测试助手，只回复 OK。", "ping", 8, nil); err != nil {
 		return nil, err
 	}
 	return map[string]any{
@@ -2188,17 +2199,191 @@ func (a *App) ListArchivedNodes() ([]memory.NodeView, error) {
 
 // ===== 备份 / 导出 / 开机自启 =====
 
-// CreateBackup 把数据库与配置打成一个 zip，返回路径。
-func (a *App) CreateBackup() (string, error) {
-	if err := a.ensureDB(); err != nil {
-		return "", err
+func (a *App) cleanExitPath() string {
+	return filepath.Join(config.RootDir(), "data", "clean.exit")
+}
+
+// consumeCleanMarker 返回上次是否正常退出，并清掉标记。
+func (a *App) consumeCleanMarker() bool {
+	path := a.cleanExitPath()
+	if _, err := os.Stat(path); err != nil {
+		return false
 	}
-	path, err := backup.Create(a.db, config.RootDir(), config.DBPath())
+	_ = os.Remove(path)
+	return true
+}
+
+func (a *App) checkDatabaseHealth() {
+	a.mu.Lock()
+	db := a.db
+	a.mu.Unlock()
+	if db == nil {
+		return
+	}
+	if err := store.QuickCheck(db); err != nil {
+		a.mu.Lock()
+		a.dbHealth = err.Error()
+		a.mu.Unlock()
+		logging.Error("数据库自检失败：%v，可在设置页从备份恢复", err)
+		return
+	}
+	a.mu.Lock()
+	a.dbHealth = ""
+	a.mu.Unlock()
+}
+
+// DbHealth 返回最近一次数据库自检结果。
+func (a *App) DbHealth() map[string]any {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return map[string]any{"ok": a.dbHealth == "", "error": a.dbHealth}
+}
+
+func (a *App) startAutoBackup() {
+	go func() {
+		time.Sleep(25 * time.Second)
+		a.autoBackupDaily()
+	}()
+}
+
+// autoBackupDaily 每天最多生成一份自动备份，并只保留最近 7 份。
+func (a *App) autoBackupDaily() {
+	a.backupMu.Lock()
+	defer a.backupMu.Unlock()
+	a.mu.Lock()
+	db, health := a.db, a.dbHealth
+	a.mu.Unlock()
+	if db == nil || health != "" {
+		return
+	}
+	dir := filepath.Join(config.RootDir(), "data", "backups")
+	if newest, ok := newestBackup(dir, "amc-auto-backup-"); ok && newest.Format("2006-01-02") == time.Now().Format("2006-01-02") {
+		return
+	}
+	res, err := backup.CreateAuto(db, config.RootDir(), config.DBPath())
 	if err != nil {
-		return "", err
+		logging.Warn("自动备份失败：%v", err)
+		return
 	}
-	logging.Info("备份完成：%s", path)
-	return path, nil
+	if removed, err := backup.Prune(dir, "amc-auto-backup-", 7); err != nil {
+		logging.Warn("清理旧备份失败：%v", err)
+	} else if removed > 0 {
+		logging.Info("已清理 %d 份旧备份", removed)
+	}
+	logging.Info("自动备份完成：%s", res.Path)
+}
+
+func newestBackup(dir, prefix string) (time.Time, bool) {
+	var newest time.Time
+	found := false
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return time.Time{}, false
+	}
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || !strings.HasSuffix(e.Name(), ".zip") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if !found || info.ModTime().After(newest) {
+			newest = info.ModTime()
+			found = true
+		}
+	}
+	return newest, found
+}
+
+// RestoreResult 描述一次恢复结果。
+type RestoreResult struct {
+	Path       string `json:"path"`
+	BackupPath string `json:"backup_path"`
+	Nodes      int    `json:"nodes"`
+	Warning    string `json:"warning"`
+}
+
+// RestoreBackup 选择备份 zip 并恢复数据库；成功后前端会刷新页面。
+func (a *App) RestoreBackup() (RestoreResult, error) {
+	if a.ctx == nil {
+		return RestoreResult{}, fmt.Errorf("应用尚未启动")
+	}
+	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "选择备份文件",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "备份 (*.zip)", Pattern: "*.zip"},
+		},
+	})
+	if err != nil || strings.TrimSpace(path) == "" {
+		return RestoreResult{}, err
+	}
+	return a.restoreFromBackup(path)
+}
+
+func (a *App) restoreFromBackup(path string) (RestoreResult, error) {
+	a.restoreMu.Lock()
+	defer a.restoreMu.Unlock()
+
+	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("amc-restore-%d.db", time.Now().UnixNano()))
+	defer os.Remove(tmp)
+	if err := backup.ExtractDatabase(path, tmp); err != nil {
+		return RestoreResult{}, err
+	}
+
+	a.mu.Lock()
+	db := a.db
+	a.mu.Unlock()
+	backupPath := ""
+	warning := ""
+	if db != nil {
+		if res, err := backup.Create(db, config.RootDir(), config.DBPath()); err == nil {
+			backupPath = res.Path
+		} else {
+			warning = "恢复前自动备份失败：" + err.Error()
+			logging.Warn("恢复前自动备份失败：%v", err)
+		}
+	}
+
+	a.StopCapture()
+	a.StopAudio()
+	if a.embedder != nil {
+		a.embedder.Stop()
+	}
+	if db != nil {
+		_ = db.Close()
+	}
+	dbPath := config.DBPath()
+	_ = os.Remove(dbPath + "-wal")
+	_ = os.Remove(dbPath + "-shm")
+	if err := os.Rename(tmp, dbPath); err != nil {
+		if initErr := a.init(); initErr != nil {
+			logging.Error("恢复失败且重新打开原库失败：%v", initErr)
+		}
+		return RestoreResult{}, fmt.Errorf("替换数据库失败: %w", err)
+	}
+	if err := a.init(); err != nil {
+		return RestoreResult{}, fmt.Errorf("恢复后打开数据库失败: %w", err)
+	}
+	a.rebuildLLM()
+	a.invalidateVectorCache()
+	var nodes int
+	_ = a.db.QueryRow("SELECT COUNT(*) FROM node").Scan(&nodes)
+	logging.Info("已从备份恢复：%s（节点 %d）", path, nodes)
+	return RestoreResult{Path: path, BackupPath: backupPath, Nodes: nodes, Warning: warning}, nil
+}
+
+// CreateBackup 把数据库与配置打成一个 zip，返回路径与隐私提示。
+func (a *App) CreateBackup() (backup.Result, error) {
+	if err := a.ensureDB(); err != nil {
+		return backup.Result{}, err
+	}
+	res, err := backup.Create(a.db, config.RootDir(), config.DBPath())
+	if err != nil {
+		return backup.Result{}, err
+	}
+	logging.Info("备份完成：%s（含 .env=%v）", res.Path, res.IncludedEnv)
+	return res, nil
 }
 
 // ExportAllMarkdown 把全部活跃记忆导出成一个 Markdown 文件。
@@ -2262,7 +2447,7 @@ func (a *App) GenerateDocument(req docgen.Request) (docgen.Result, error) {
 		return docgen.Result{}, fmt.Errorf("未配置 API key，无法生成文档")
 	}
 	req.Today = today().Format("2006-01-02")
-	return docgen.Generate(a.db, client, req)
+	return docgen.Generate(a.db, client.WithTask("docgen"), req)
 }
 
 // SaveDocument 弹出保存对话框，把文档写到用户选择的位置。
@@ -2323,6 +2508,60 @@ func (a *App) ExportHandwriting(opt handwriting.Options) (string, error) {
 		return "", err
 	}
 	logging.Info("手写笔记已导出：%s", path)
+	return path, nil
+}
+
+// recordLLMUsage 把每次成功调用的用量写入 llm_usage。
+func (a *App) recordLLMUsage(ev llm.UsageEvent) {
+	a.mu.Lock()
+	db := a.db
+	a.mu.Unlock()
+	if db == nil {
+		return
+	}
+	err := usage.Record(db, usage.Event{
+		Date: time.Now().Format("2006-01-02"),
+		Task: ev.Task, Model: ev.Model,
+		Input: ev.Input, Output: ev.Output, Calls: ev.Calls,
+	})
+	if err != nil {
+		logging.Warn("记录 LLM 用量失败：%v", err)
+	}
+}
+
+// UsageHistory 返回最近 days 天的用量汇总。
+func (a *App) UsageHistory(days int) ([]usage.Day, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	return usage.Daily(a.db, days)
+}
+
+// ExportUsageCSV 导出最近 days 天的用量明细。
+func (a *App) ExportUsageCSV(days int) (string, error) {
+	if err := a.ensureDB(); err != nil {
+		return "", err
+	}
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用尚未启动")
+	}
+	since := time.Now().AddDate(0, 0, 1-days).Format("2006-01-02")
+	rows, err := usage.Since(a.db, since)
+	if err != nil {
+		return "", err
+	}
+	path, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "导出 LLM 用量",
+		DefaultFilename: "amc-usage-" + time.Now().Format("20060102") + ".csv",
+		Filters:         []runtime.FileFilter{{DisplayName: "CSV (*.csv)", Pattern: "*.csv"}},
+	})
+	if err != nil || strings.TrimSpace(path) == "" {
+		return "", err
+	}
+	if err := os.WriteFile(path, []byte(usage.CSV(rows)), 0o644); err != nil {
+		return "", err
+	}
+	logging.Info("LLM 用量已导出：%s", path)
 	return path, nil
 }
 

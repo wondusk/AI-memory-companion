@@ -14,6 +14,7 @@ var (
 	bankRe   = regexp.MustCompile(`\d{16,19}`)
 	phoneRe  = regexp.MustCompile(`1[3-9]\d{9}`)
 	emailRe  = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	bank19Re = regexp.MustCompile(`\d{19}`)
 )
 
 var kindLabels = map[string]string{
@@ -66,6 +67,19 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(buf[i:])
+}
+
+// ScrubPII 把日志/错误文本里的手机号、邮箱、证件号与卡号替换为标签。
+func ScrubPII(text string) string {
+	if text == "" {
+		return text
+	}
+	text = emailRe.ReplaceAllString(text, "[email]")
+	text = bank19Re.ReplaceAllString(text, "[card]")
+	text = idCardRe.ReplaceAllString(text, "[id]")
+	text = bankRe.ReplaceAllString(text, "[card]")
+	text = phoneRe.ReplaceAllString(text, "[phone]")
+	return text
 }
 
 // Mask 返回 (脱敏文本, 本次新增的 占位符→真实值)。
