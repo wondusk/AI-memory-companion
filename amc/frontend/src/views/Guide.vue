@@ -31,7 +31,8 @@ const timeline = [
           <li><b>每日摘要 subagent</b>：只压缩当天片段，不接触记忆图。</li>
           <li><b>文档阅读 agent</b>：一份文档由一个逻辑 agent 读完；超长时分段摘要再综合。</li>
           <li><b>记忆管理 agent</b>：初始只看 id/type/title/summary/importance，需要时请求完整内容与边，再决定 create/merge/link/ignore/supersede。</li>
-          <li><b>MemoryCopilot</b>：只读对话，search_nodes / get_node / list_due / list_recent 工具循环，回答带节点引用。</li>
+          <li><b>写作</b>：按需求把记忆写成总结 / 报告 / 提纲 / 手记，并可导出 A4 手写笔记（打印成 PDF）。</li>
+        <li><b>MemoryCopilot</b>：只读对话，search_nodes / get_node / list_due / list_recent 工具循环，回答带节点引用。</li>
         </ul>
       </div>
 
@@ -43,7 +44,8 @@ const timeline = [
           <li>原始截图、音频、OCR 原文、真实姓名不出本机。</li>
           <li>云端只接收脱敏文本；占位符映射只存在本机 placeholder_map。</li>
           <li>默认只读前台窗口；排除密码管理器、网银、无痕浏览、登录页。</li>
-          <li>截图只在内存处理，不落盘。</li>
+          <li>截图只在内存处理，不落盘；采集页可查看并编辑「窗口排除规则」。</li>
+        <li>删除的节点先进回收站，可以恢复；概览页支持一键备份与整库导出。</li>
         </ul>
       </div>
 

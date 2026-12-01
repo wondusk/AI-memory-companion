@@ -1315,6 +1315,23 @@ func (a *App) TestLLM() (map[string]any, error) {
 	}, nil
 }
 
+// FlagCard 记录卡片质量反馈：删掉该节点的缓存卡，下次重新出题。
+func (a *App) FlagCard(nodeID int64, reason string) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	if _, err := a.db.Exec("DELETE FROM daily_card WHERE node_id=?", nodeID); err != nil {
+		return false, err
+	}
+	if reason == "too_easy" {
+		// 太简单：下次用更高一档的题型（step 决定 clue/cloze/scenario/relation）
+		_, _ = a.db.Exec("UPDATE node SET step = MIN(step + 1, 6), updated_at=? WHERE id=?",
+			time.Now().Format("2006-01-02T15:04:05"), nodeID)
+	}
+	logging.Info("卡片反馈：node=%d reason=%s", nodeID, reason)
+	return true, nil
+}
+
 // ===== 屏幕采集的排除规则 =====
 
 // exclusionsView 是排除规则的返回结构。

@@ -156,7 +156,31 @@ amc transcribe --wav data/asr_test.wav   # 需 -tags vosk
 amc record [--source microphone|system|both] [--seconds 10]   # 需 -tags vosk
 amc audio --list-devices               # 需 -tags vosk
 amc demo / stats
+amc doc --prompt "把最近两周的线性代数整理成复习提纲" [--kind summary|report|outline|blog|faq] \
+        [--query 关键词] [--ids 1,2] [--from 2026-11-01] [--to 2026-11-30] [--out notes.md]
+amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标题]
 ```
+
+
+## 写作与手写笔记
+
+- **按需求生成文档**：`写作` 页或 `amc doc`。选体裁（学习总结 / 主题报告 / 复习提纲 / 手记 / 问答整理），
+  写一句需求，程序会挑最多 N 个最相关的记忆节点（已脱敏）交给云端，产出带 `[#id]` 引用的 Markdown，可直接保存 `.md`。
+- **导出成手写笔记**：`写作` 页的「导出手写笔记」或 `amc handwriting notes.md --out note.html`，
+  生成 A4 横线/方格/空白纸 + 楷体手写风的 HTML，浏览器「打印 → 另存为 PDF」即得一页手写笔记。
+  想更像真人笔迹，可以把导出的文本交给开源项目
+  [text-to-handwriting](https://github.com/saurabhdaware/text-to-handwriting) 之类工具生成图片。
+
+> 写作只会发送脱敏文本，且不会把生成结果自动写回记忆库（避免污染你的记忆）。
+
+## 数据与隐私工具
+
+- **备份**：概览页「备份数据」→ `data/backups/amc-backup-时间.zip`（数据库 + `.env` + 设置 + 采集排除规则）
+- **导出**：概览页「导出 Markdown」把全部活跃记忆导成一个 `.md`
+- **回收站**：删除节点会先进入回收站（`status=archived`），可在记忆库切到「回收站」恢复；恢复后次日重新进入复习
+- **用量**：概览页显示本次运行调用了多少次、输入/输出多少 token，`data/app.log` 里每次调用都有一行 `[LLM] model=… in=… out=…`
+- **采集排除规则**：采集页可直接忽略当前前台窗口（按进程或标题），规则写回 `data/screen_exclusions.json`
+- **开机自启**：概览页开关，写 HKCU Run 键，不需要管理员
 
 ## 架构
 
@@ -223,6 +247,16 @@ amc/
 | MemoryCopilot（提议修改/删除） | `memory.ChatAgent` + `ApplyProposal` | ✅ |
 | 桌宠 / 控制中心 | Vue 单页 + 窗口模式切换 | ✅ |
 | 演示数据 | `demo` | ✅ |
+| 文档生成（按需求写总结/报告/提纲） | `docgen` + `amc doc` | ✅ |
+| 手写笔记导出（A4 手写风 HTML） | `handwriting` + `amc handwriting` | ✅ |
+| 回收站（归档 / 恢复 / 永久删除） | `memory.ArchiveNode` + 记忆库「回收站」 | ✅ |
+| 备份 / 整库 Markdown 导出 | `backup` | ✅ |
+| 开机自启 | `autostart`（HKCU Run） | ✅ |
+| 采集排除规则编辑 | 采集页「窗口排除规则」 | ✅ |
+| 复习提醒（桌面通知） | `notify` + `schedule` | ✅ |
+| LLM 用量统计 | `llm.Usage` + 概览页 | ✅ |
+| 深色主题 / 桌宠位置记忆 / 引用跳转 | 前端设置 | ✅ |
+
 
 ## 已知限制
 

@@ -528,6 +528,20 @@ onMounted(refresh)
                   <input type="checkbox" style="width:auto" :checked="autostart" @change="toggleAutostart($event.target.checked)" />
                 </div>
                 <div class="divider"></div>
+                <div class="small">
+                  <div style="font-weight:700;margin-bottom:4px">隐私与外部连接</div>
+                  <div class="muted">
+                    云端只接收脱敏文本。当前接口：{{ config?.base_url || 'https://api.deepseek.com/anthropic' }}
+                    （模型 {{ config?.model || '未配置' }}）。
+                  </div>
+                  <ul class="small muted" style="margin:6px 0 0 18px;padding:0">
+                    <li>语音模型下载：alphacephei.com（内嵌版缺失时才需要）</li>
+                    <li>OCR 引擎下载：github.com 或加速镜像（只在你点「下载并部署」时）</li>
+                    <li>WebView2：go.microsoft.com（系统没有时）</li>
+                    <li>本机数据：data/memory.db、.env、data/backups/</li>
+                  </ul>
+                </div>
+                <div class="divider"></div>
                 <div class="row between">
                   <div>
                     <div class="small" style="font-weight:700">演示数据</div>

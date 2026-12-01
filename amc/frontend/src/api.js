@@ -37,6 +37,7 @@ export const api = {
   setImportance: (id, level) => call('SetImportance', id, level),
   todayQueue: () => call('TodayQueue'),
   feedback: (id, cardType, feedback) => call('SubmitFeedback', id, cardType, feedback),
+  flagCard: (id, reason) => call('FlagCard', id, reason),
   ingest: (text, date, names) => call('IngestText', text, date, names),
   pickDocument: () => call('PickDocument'),
   importDocument: (path, date, deferIt, force) => call('ImportDocument', path, date, deferIt, force),

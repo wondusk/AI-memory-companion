@@ -57,6 +57,20 @@ async function send(feedback) {
   }
 }
 
+async function flagCard(reason) {
+  if (!card.value || busy.value) return
+  busy.value = true
+  try {
+    await api.flagCard(card.value.node_id, reason)
+    notify(reason === 'too_easy' ? '已记为太简单，下次换更难的题型' : '已记下，这张卡下次会重新生成', 'ok')
+    next()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function setImportant(level) {
   if (!card.value || busy.value) return
   busy.value = true
@@ -208,6 +222,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
             <button class="btn fuzzy" :disabled="busy" @click="send('fuzzy')">模糊</button>
             <button class="btn bad" :disabled="busy" @click="send('forgot')">不记得</button>
             <button class="btn ghost skip" :disabled="busy" @click="next">跳过这张</button>
+            <button class="btn ghost skip" :disabled="busy" title="题目不好，下次重新生成" @click="flagCard('bad')">这题不好</button>
+            <button class="btn ghost skip" :disabled="busy" title="太简单，换更难的题型" @click="flagCard('too_easy')">太简单</button>
           </div>
         </template>
         <p class="hint small muted">空格 显示答案 · 1 记得 / 2 模糊 / 3 不记得 · Esc 跳过</p>
