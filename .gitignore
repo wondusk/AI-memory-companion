@@ -31,3 +31,7 @@ vendor/
 .env.bak
 .env.preinstall
 .env.*
+
+
+amc/frontend/dist/
+amc/frontend/wailsjs/
