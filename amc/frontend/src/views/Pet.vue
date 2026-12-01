@@ -206,7 +206,7 @@ onMounted(load)
           </div>
         </div>
 
-        <div class="row wrap" style="border-top:1px solid var(--line);padding-top:12px">
+        <div class="row wrap pet-meta" style="border-top:1px solid var(--line);padding-top:12px">
           <span class="small muted">重要度</span>
           <button class="btn ghost sm" :disabled="busy" @click="setImportant('very_high')">很重要</button>
           <button class="btn ghost sm" :disabled="busy" @click="setImportant('high')">重要</button>

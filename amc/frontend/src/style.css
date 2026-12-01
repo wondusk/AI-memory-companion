@@ -822,9 +822,11 @@ select { cursor: pointer; }
   flex-direction: column;
   gap: 14px;
   min-height: 300px;
+  flex: 1 1 auto;
   box-shadow: var(--shadow);
   overflow: auto;
 }
+.pet-meta { margin-top: auto; }
 .pet-badges { display: flex; gap: 6px; flex-wrap: wrap; }
 .pet-question { font-size: 20px; line-height: 1.65; font-weight: 800; letter-spacing: -0.01em; color: var(--text); }
 .pet-answer {
