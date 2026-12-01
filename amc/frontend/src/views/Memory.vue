@@ -27,6 +27,7 @@ const typeFilters = [
   { key: 'todo', label: '待办' },
 ]
 
+const today = new Date().toISOString().slice(0, 10)
 const searched = ref(false)
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -35,19 +36,19 @@ const filtered = computed(() => {
     const archived = n.status === 'archived'
     if (wantArchived !== archived) return false
     if (typeFilter.value !== 'all' && n.type !== typeFilter.value) return false
-    // 深搜结果已经由后端按相关度筛过，别再按关键词二次过滤掉语义命中
     if (searched.value || !q) return true
     return n.title.toLowerCase().includes(q) || (n.summary || '').toLowerCase().includes(q) || n.type.includes(q)
   })
 })
 
+const activeCount = computed(() => nodes.value.filter(n => n.status !== 'archived').length)
+const archivedCount = computed(() => nodes.value.filter(n => n.status === 'archived').length)
 const pageSize = 300
 const visible = computed(() => filtered.value.slice(0, pageSize))
 
 async function load() {
   loading.value = true
   try {
-    // day 节点是自动生成的时间锚点，不可编辑，不放进记忆列表
     nodes.value = ((await api.listNodes()) || []).filter(n => n.type !== 'day')
     searched.value = false
     if (!selected.value && nodes.value.length) select(nodes.value[0])
@@ -59,6 +60,7 @@ async function load() {
 }
 
 async function deepSearch() {
+  if (!query.value.trim()) { await load(); return }
   loading.value = true
   try {
     nodes.value = ((await api.searchNodes(query.value.trim(), 200)) || []).filter(n => n.type !== 'day')
@@ -70,6 +72,11 @@ async function deepSearch() {
   } finally {
     loading.value = false
   }
+}
+
+function clearSearch() {
+  query.value = ''
+  load()
 }
 
 async function select(node) {
@@ -100,8 +107,10 @@ async function save() {
       ...(form.type === 'todo' ? { due_at: form.due_at } : {}),
     })
     notify('已保存', 'ok')
+    const keep = detail.value.id
     await load()
-    await select({ id: detail.value.id })
+    const target = nodes.value.find(n => n.id === keep)
+    if (target) await select(target)
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -177,7 +186,7 @@ async function remove() {
   if (!confirm(`把「${detail.value.title}」移入回收站？可以稍后在「回收站」里恢复。`)) return
   try {
     await api.archiveNode(detail.value.id)
-    notify('已删除', 'ok')
+    notify('已移入回收站', 'ok')
     detail.value = null
     selected.value = null
     await load()
@@ -188,7 +197,6 @@ async function remove() {
 
 onMounted(load)
 
-// 从记忆助手的引用跳转过来时，选中对应节点
 watch(focusNode, async (id) => {
   if (!id) return
   if (!nodes.value.length) await load()
@@ -201,7 +209,7 @@ watch(focusNode, async (id) => {
 
 <template>
   <div class="page">
-    <PageHeader title="记忆库" :subtitle="`${nodes.length} 个节点 · 全部保存在本机 SQLite`">
+    <PageHeader title="记忆库" :subtitle="`${activeCount} 条活跃记忆 · 回收站 ${archivedCount} 条 · 全部保存在本机`">
       <span v-if="loading" class="spin"></span>
       <button class="btn sm" :disabled="loading" @click="load">
         <AppIcon name="refresh" :size="13" /> 刷新
@@ -211,23 +219,37 @@ watch(focusNode, async (id) => {
     <div class="memory-layout">
       <div class="panel tight memory-list">
         <div class="memory-toolbar">
-          <input v-model="query" placeholder="搜索标题 / 正文 / 摘要" @keyup.enter="deepSearch" />
-          <button class="btn primary icon" title="搜索" aria-label="搜索" :disabled="loading" @click="deepSearch">
-            <AppIcon name="search" :size="16" />
+          <input
+            v-model="query"
+            placeholder="搜索标题 / 正文 / 摘要"
+            @keyup.enter="deepSearch"
+            @keyup.esc="clearSearch"
+          />
+          <button class="btn primary sm" :disabled="loading" @click="deepSearch">
+            <AppIcon name="search" :size="14" /> 深搜
           </button>
         </div>
-        <div class="type-chips">
-          <button
-            v-for="t in typeFilters"
-            :key="t.key"
-            class="chip"
-            :class="{ active: typeFilter === t.key }"
-            @click="typeFilter = t.key"
-          >{{ t.label }}</button>
+
+        <div class="filter-bar">
+          <div class="row wrap" style="gap:5px">
+            <button
+              v-for="t in typeFilters"
+              :key="t.key"
+              class="chip"
+              :class="{ active: typeFilter === t.key }"
+              @click="typeFilter = t.key"
+            >{{ t.label }}</button>
+          </div>
+          <div class="segmented">
+            <button :class="{ active: statusFilter === 'active' }" @click="statusFilter = 'active'">活跃</button>
+            <button :class="{ active: statusFilter === 'archived' }" @click="statusFilter = 'archived'">回收站</button>
+          </div>
         </div>
-        <div class="type-chips" style="margin-top:6px">
-          <button class="chip" :class="{ active: statusFilter === 'active' }" @click="statusFilter = 'active'">活跃</button>
-          <button class="chip" :class="{ active: statusFilter === 'archived' }" @click="statusFilter = 'archived'">回收站</button>
+
+        <div v-if="searched" class="search-hint">
+          <AppIcon name="spark" :size="12" />
+          <span class="grow">按相关度排序的深搜结果</span>
+          <button class="btn ghost sm" @click="clearSearch">清除</button>
         </div>
 
         <div class="memory-scroll scroll">
@@ -238,20 +260,23 @@ watch(focusNode, async (id) => {
             :class="{ active: selected === n.id }"
             @click="select(n)"
           >
-            <span class="memory-item-title">{{ n.title }}</span>
+            <span class="memory-item-top">
+              <span class="memory-item-title">{{ n.title }}</span>
+              <span class="mono memory-item-id">#{{ n.id }}</span>
+            </span>
             <span class="memory-item-summary">{{ n.summary || '暂无摘要' }}</span>
             <span class="memory-item-meta">
               <span class="pill">{{ typeLabel[n.type] || n.type }}</span>
-              <span class="mono">#{{ n.id }}</span>
+              <span v-if="n.status === 'archived'" class="pill warn">回收站</span>
+              <span v-if="n.due_at" class="pill" :class="n.due_at <= today ? 'danger' : 'gold'">{{ n.due_at }}</span>
               <span class="mono">重要度 {{ Number(n.importance).toFixed(2) }}</span>
-              <span v-if="n.due_at" class="mono">到期 {{ n.due_at }}</span>
             </span>
           </button>
 
           <div v-if="!filtered.length" class="empty">
             <span class="empty-icon"><AppIcon name="library" :size="22" /></span>
             <div>没有匹配的记忆</div>
-            <div class="small">换个关键词，或先在概览页记录一条。</div>
+            <div class="small">{{ statusFilter === 'archived' ? '回收站是空的。' : '换个关键词，或先在概览页记录一条。' }}</div>
           </div>
           <div v-else-if="filtered.length > visible.length" class="small muted" style="padding:10px 12px">
             仅显示前 {{ visible.length }} 条，请用搜索缩小范围。
@@ -261,83 +286,90 @@ watch(focusNode, async (id) => {
 
       <div class="panel detail-panel scroll">
         <template v-if="detail">
-          <div class="detail-head">
-            <div>
-              <span class="eyebrow">节点 #{{ detail.id }}</span>
-              <h2>{{ detail.title }}</h2>
-            </div>
-            <span class="pill" :class="detail.status === 'active' ? 'ok' : 'warn'">{{ detail.status }}</span>
-          </div>
-
-          <div class="detail-section">
-            <div class="detail-section-title">内容</div>
-            <div class="col">
-              <div class="field"><label>标题</label><input v-model="form.title" /></div>
-              <div class="field"><label>内容（已脱敏）</label><textarea v-model="form.content" style="min-height:170px"></textarea></div>
-              <div class="field"><label>摘要（供管理 agent 索引）</label><input v-model="form.summary" placeholder="留空则由索引兜底" /></div>
-            </div>
-          </div>
-
-          <div class="detail-section">
-            <div class="detail-section-title">分类与调度</div>
-            <div class="row wrap" style="align-items:flex-start">
-              <div class="field grow">
-                <label>类型</label>
-                <select v-model="form.type">
-                  <option value="fact">事实</option><option value="event">事件</option>
-                  <option value="person">人物</option><option value="concept">概念</option>
-                  <option value="todo">待办</option>
-                </select>
+          <div class="detail-sticky">
+            <div class="detail-head">
+              <div>
+                <span class="eyebrow">节点 #{{ detail.id }} · {{ typeLabel[detail.type] || detail.type }}</span>
+                <h2>{{ detail.title }}</h2>
               </div>
-              <div class="field grow"><label>重要度（0–1）</label><input v-model.number="form.importance" type="number" min="0" max="1" step="0.1" /></div>
-              <div class="field grow">
-                <label>状态</label>
-                <select v-model="form.status">
-                  <option value="active">active</option><option value="archived">archived</option><option value="superseded">superseded</option>
-                </select>
+              <div class="row" style="gap:6px">
+                <span class="pill" :class="detail.status === 'active' ? 'ok' : 'warn'">{{ detail.status }}</span>
+                <button class="btn primary sm" :disabled="busy" @click="save">保存</button>
               </div>
             </div>
-            <div v-if="form.type === 'todo'" class="field" style="margin-top:10px">
-              <label>截止日期（用于概览提醒）</label>
-              <input v-model="form.due_at" type="date" />
-            </div>
-            <div class="row wrap" style="margin-top:10px">
-              <button class="btn primary" :disabled="busy" @click="save">保存修改</button>
-              <button class="btn ghost sm" @click="setImportance('very_high')">很重要</button>
-              <button class="btn ghost sm" @click="setImportance('high')">重要</button>
-              <button class="btn ghost sm" @click="setImportance('normal')">一般</button>
-              <button class="btn ghost sm" @click="setImportance('low')">不重要</button>
-              <span class="grow"></span>
-              <template v-if="detail.status === 'archived'">
-                <button class="btn primary sm" :disabled="busy" @click="restoreNode">恢复</button>
-                <button class="btn danger sm" :disabled="busy" @click="purgeNode">永久删除</button>
-              </template>
-              <button v-else class="btn danger sm" :disabled="busy" @click="remove">移入回收站</button>
-            </div>
           </div>
 
-          <div class="detail-section">
-            <div class="detail-section-title">AI 改写</div>
-            <div class="row">
-              <input v-model="aiInstruction" class="grow" placeholder="例如：补上适用条件，删掉重复描述" />
-              <button class="btn" :disabled="busy || !aiInstruction.trim()" @click="aiRewrite">改写</button>
+          <div class="detail-body">
+            <div class="detail-section" style="border-top:none;margin-top:12px;padding-top:0">
+              <div class="detail-section-title">正文</div>
+              <div class="col">
+                <div class="field"><label>标题</label><input v-model="form.title" /></div>
+                <div class="field"><label>内容（已脱敏）</label><textarea v-model="form.content" style="min-height:190px"></textarea></div>
+                <div class="field"><label>摘要（供管理 agent 索引）</label><input v-model="form.summary" placeholder="留空则由索引兜底" /></div>
+              </div>
             </div>
-            <p class="small muted" style="margin:8px 0 0">改写结果会先填入上方表单，确认后再保存。</p>
-          </div>
 
-          <div class="detail-section">
-            <div class="detail-section-title">复习与关系</div>
-            <div class="meta-grid">
-              <div class="meta-item"><div class="meta-label">复习步数</div><div class="meta-value">{{ detail.step }}</div></div>
-              <div class="meta-item"><div class="meta-label">间隔</div><div class="meta-value">{{ detail.interval_days }} 天</div></div>
-              <div class="meta-item"><div class="meta-label">到期</div><div class="meta-value">{{ detail.due_at || '—' }}</div></div>
-              <div class="meta-item"><div class="meta-label">成功次数</div><div class="meta-value">{{ detail.reps }}</div></div>
-              <div class="meta-item"><div class="meta-label">遗忘次数</div><div class="meta-value">{{ detail.lapses }}</div></div>
-              <div class="meta-item"><div class="meta-label">来源片段</div><div class="meta-value mono">{{ detail.source_segment_ids }}</div></div>
+            <div class="detail-section">
+              <div class="detail-section-title">分类与调度</div>
+              <div class="row wrap" style="align-items:flex-start">
+                <div class="field grow">
+                  <label>类型</label>
+                  <select v-model="form.type">
+                    <option value="fact">事实</option><option value="event">事件</option>
+                    <option value="person">人物</option><option value="concept">概念</option>
+                    <option value="todo">待办</option>
+                  </select>
+                </div>
+                <div class="field grow"><label>重要度（0–1）</label><input v-model.number="form.importance" type="number" min="0" max="1" step="0.1" /></div>
+                <div class="field grow">
+                  <label>状态</label>
+                  <select v-model="form.status">
+                    <option value="active">active</option><option value="archived">archived</option><option value="superseded">superseded</option>
+                  </select>
+                </div>
+              </div>
+              <div v-if="form.type === 'todo'" class="field" style="margin-top:10px">
+                <label>截止日期（用于概览提醒）</label>
+                <input v-model="form.due_at" type="date" />
+              </div>
+              <div class="row wrap" style="margin-top:10px">
+                <span class="small muted" style="margin-right:2px">快捷重要度</span>
+                <button class="btn ghost sm" @click="setImportance('very_high')">很重要</button>
+                <button class="btn ghost sm" @click="setImportance('high')">重要</button>
+                <button class="btn ghost sm" @click="setImportance('normal')">一般</button>
+                <button class="btn ghost sm" @click="setImportance('low')">不重要</button>
+                <span class="grow"></span>
+                <template v-if="detail.status === 'archived'">
+                  <button class="btn primary sm" :disabled="busy" @click="restoreNode">恢复</button>
+                  <button class="btn danger sm" :disabled="busy" @click="purgeNode">永久删除</button>
+                </template>
+                <button v-else class="btn danger sm" :disabled="busy" @click="remove">移入回收站</button>
+              </div>
             </div>
-            <div class="row small muted wrap" style="margin-top:10px;gap:14px">
-              <span>出边 {{ detail.edges_out?.length || 0 }}</span>
-              <span>入边 {{ detail.edges_in?.length || 0 }}</span>
+
+            <div class="detail-section">
+              <div class="detail-section-title">AI 改写</div>
+              <div class="row">
+                <input v-model="aiInstruction" class="grow" placeholder="例如：补上适用条件，删掉重复描述" @keyup.enter="aiRewrite" />
+                <button class="btn" :disabled="busy || !aiInstruction.trim()" @click="aiRewrite">改写</button>
+              </div>
+              <p class="small muted" style="margin:8px 0 0">改写结果会先填入上方表单，确认后再保存。</p>
+            </div>
+
+            <div class="detail-section">
+              <div class="detail-section-title">复习与关系</div>
+              <div class="meta-grid">
+                <div class="meta-item"><div class="meta-label">复习步数</div><div class="meta-value">{{ detail.step }}</div></div>
+                <div class="meta-item"><div class="meta-label">间隔</div><div class="meta-value">{{ detail.interval_days }} 天</div></div>
+                <div class="meta-item"><div class="meta-label">到期</div><div class="meta-value">{{ detail.due_at || '—' }}</div></div>
+                <div class="meta-item"><div class="meta-label">成功次数</div><div class="meta-value">{{ detail.reps }}</div></div>
+                <div class="meta-item"><div class="meta-label">遗忘次数</div><div class="meta-value">{{ detail.lapses }}</div></div>
+                <div class="meta-item"><div class="meta-label">来源片段</div><div class="meta-value mono">{{ detail.source_segment_ids }}</div></div>
+              </div>
+              <div class="row small muted wrap" style="margin-top:10px;gap:14px">
+                <span>出边 {{ detail.edges_out?.length || 0 }}</span>
+                <span>入边 {{ detail.edges_in?.length || 0 }}</span>
+              </div>
             </div>
           </div>
         </template>

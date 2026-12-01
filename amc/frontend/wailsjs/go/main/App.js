@@ -186,6 +186,10 @@ export function Minimise() {
   return window['go']['main']['App']['Minimise']();
 }
 
+export function ModelCenter() {
+  return window['go']['main']['App']['ModelCenter']();
+}
+
 export function ModelStatus() {
   return window['go']['main']['App']['ModelStatus']();
 }
@@ -312,6 +316,10 @@ export function TodayQueue() {
 
 export function TodoReminders() {
   return window['go']['main']['App']['TodoReminders']();
+}
+
+export function UninstallModel(arg1) {
+  return window['go']['main']['App']['UninstallModel'](arg1);
 }
 
 export function UpdateNode(arg1) {

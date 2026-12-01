@@ -100,11 +100,11 @@ $env:GOPROXY="https://goproxy.cn,direct"
 
 exe 为 **windowsgui 子系统**：双击只开界面，不会弹黑色控制台；带子命令（如 `amc.exe stats`）时才会附加/新建控制台输出。
 
-关闭窗口只会隐藏到托盘，后台采集、录音和每日定时整合继续运行；托盘菜单可开关屏幕采集 / 录音、手动截图、运行 nightly，退出走托盘「退出」或概览页「退出应用」。单实例运行，重复双击只唤起已有窗口。开机自启可在「概览 → 设置与数据」开启（注册 `amc.exe --background`，静默到托盘）；待办到期和夜间整合完成都会发系统通知。安装版可在「关于与更新」检查并安装新版本，便携版会跳转 Releases 下载页。
+关闭窗口只会隐藏到托盘，后台采集、录音和每日定时整合继续运行；托盘菜单可开关屏幕采集 / 录音、手动截图、运行 nightly，退出走托盘「退出」或概览页「退出应用」。单实例运行，重复双击只唤起已有窗口。开机自启可在「设置 → 自动化与提醒」开启（注册 `amc.exe --background`，静默到托盘）；待办到期和夜间整合完成都会发系统通知。安装版可在「设置 → 关于与更新」检查并安装新版本，便携版会跳转 Releases 下载页。
 
-设置页「语义检索」可下载 llama.cpp 运行时与 `bge-small-zh-v1.5` 量化模型（约 26 MB，模型放在 `models/`，运行时放在 `%LOCALAPPDATA%`）：下载后后台自动回填向量，搜索与记忆助手使用语义 + BM25 混合排序；未安装或关闭开关时自动退回关键词检索。
+设置 →「模型与存储」可下载 llama.cpp 运行时与 `bge-small-zh-v1.5` 量化模型（约 26 MB，模型放在 `models/`，运行时放在 `%LOCALAPPDATA%`）：下载后后台自动回填向量，搜索与记忆助手使用语义 + BM25 混合排序；未安装或关闭开关时自动退回关键词检索。
 
-首次使用在「概览 → API Key」填入 DeepSeek key（写入同目录 `.env`）。不填也能用本地模板出题、手动入库与演示数据。
+首次使用在「设置 → API 与连接」填入 DeepSeek key（写入同目录 `.env`）。不填也能用本地模板出题、手动入库与演示数据。
 
 Base URL 支持两种写法，客户端会自动补全：
 
@@ -181,7 +181,7 @@ amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标
 
 - **API Key 加密**：保存 key 时优先用 Windows DPAPI 加密写入 data/secret.bin（只有当前 Windows 用户能解），.env 只保留 base_url/model；概览页「API Key」卡片显示当前存储方式，可一键迁移。
 
-- **备份**：概览页「备份数据」→ `data/backups/amc-backup-时间.zip`（数据库 + `.env` + 设置 + 采集排除规则）
+- **备份**：设置 →「数据与备份」→ `data/backups/amc-backup-时间.zip`（数据库 + `.env` + 设置 + 采集排除规则）
 - **导出**：概览页「导出 Markdown」把全部活跃记忆导成一个 `.md`
 - **回收站**：删除节点会先进入回收站（`status=archived`），可在记忆库切到「回收站」恢复；恢复后次日重新进入复习
 - **用量**：概览页显示本次运行调用了多少次、输入/输出多少 token，`data/app.log` 里每次调用都有一行 `[LLM] model=… in=… out=…`

@@ -450,6 +450,36 @@ export namespace main {
 		    return a;
 		}
 	}
+	export class ModelAsset {
+	    kind: string;
+	    name: string;
+	    detail: string;
+	    path: string;
+	    installed: boolean;
+	    ready: boolean;
+	    embedded: boolean;
+	    bytes: number;
+	    removable: boolean;
+	    note: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new ModelAsset(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.kind = source["kind"];
+	        this.name = source["name"];
+	        this.detail = source["detail"];
+	        this.path = source["path"];
+	        this.installed = source["installed"];
+	        this.ready = source["ready"];
+	        this.embedded = source["embedded"];
+	        this.bytes = source["bytes"];
+	        this.removable = source["removable"];
+	        this.note = source["note"];
+	    }
+	}
 	export class NodeEditRequest {
 	    id: number;
 	    title?: string;
@@ -504,6 +534,7 @@ export namespace main {
 	    update_check: boolean;
 	    last_update_check: string;
 	    semantic_search: boolean;
+	    theme: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -522,6 +553,7 @@ export namespace main {
 	        this.update_check = source["update_check"];
 	        this.last_update_check = source["last_update_check"];
 	        this.semantic_search = source["semantic_search"];
+	        this.theme = source["theme"];
 	    }
 	}
 	export class Stats {

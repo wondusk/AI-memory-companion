@@ -1,16 +1,17 @@
 <script setup>
 import { computed, inject, reactive, ref } from 'vue'
 import { api, formatError } from '../api'
+import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
 
 const kinds = [
-  { key: 'summary', label: '学习总结' },
-  { key: 'report', label: '主题报告' },
-  { key: 'outline', label: '复习提纲' },
-  { key: 'blog', label: '手记' },
-  { key: 'faq', label: '问答整理' },
+  { key: 'summary', label: '学习总结', desc: '把一段时间的学习内容收拢成一篇' },
+  { key: 'report', label: '主题报告', desc: '围绕一个主题梳理来龙去脉' },
+  { key: 'outline', label: '复习提纲', desc: '层级清楚，便于考前快速过一遍' },
+  { key: 'blog', label: '手记', desc: '偏叙述的个人记录' },
+  { key: 'faq', label: '问答整理', desc: '把零散知识整理成问答' },
 ]
 
 const form = reactive({
@@ -21,6 +22,7 @@ const form = reactive({
   date_to: '',
   max_nodes: 30,
 })
+const advanced = ref(false)
 const paper = ref('lined')
 const busy = ref('')
 const result = ref(null)
@@ -76,9 +78,7 @@ async function exportHandwriting() {
       paper: paper.value,
       date: new Date().toISOString().slice(0, 10),
     })
-    if (path) {
-      notify('手写笔记已导出，浏览器打印可存成 PDF', 'ok')
-    }
+    if (path) notify('手写笔记已导出，浏览器打印可存成 PDF', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -88,86 +88,99 @@ async function exportHandwriting() {
 </script>
 
 <template>
-  <section class="view">
-    <PageHeader title="写作" desc="按你的需求，把记忆库写成文档；也可以导出成手写笔记" />
+  <div class="page">
+    <PageHeader title="写作" subtitle="按一句需求，把相关记忆写成文档；也可导出成 A4 手写笔记。">
+      <span v-if="usage" class="pill">本次 {{ usage.total_tokens }} tokens</span>
+    </PageHeader>
 
-    <div class="grid cols-2">
-      <div class="card">
-        <h3>{{ kindLabel }}</h3>
-        <div class="field">
+    <div class="docgen-grid">
+      <section class="panel docgen-form">
+        <div class="panel-head">
+          <div><h3>写什么</h3><p class="panel-sub">选一个体裁，再写一句需求即可。</p></div>
+        </div>
+
+        <div class="kind-grid">
+          <button
+            v-for="k in kinds"
+            :key="k.key"
+            class="kind-card"
+            :class="{ active: form.kind === k.key }"
+            @click="form.kind = k.key"
+          >
+            <b>{{ k.label }}</b>
+            <small>{{ k.desc }}</small>
+          </button>
+        </div>
+
+        <div class="field" style="margin-top:14px">
           <label>写作需求</label>
           <textarea
             v-model="form.requirement"
-            rows="4"
+            rows="5"
             placeholder="例如：把最近两周的线性代数整理成复习提纲，重点写洛必达法则和矩阵的秩"
           />
         </div>
-        <div class="row wrap">
-          <div class="field">
-            <label>类型</label>
-            <select v-model="form.kind">
-              <option v-for="k in kinds" :key="k.key" :value="k.key">{{ k.label }}</option>
-            </select>
-          </div>
-          <div class="field grow">
-            <label>关键词（可选）</label>
-            <input v-model="form.query" placeholder="只挑相关的记忆，例如：线性代数" />
-          </div>
+        <div class="field" style="margin-top:10px">
+          <label>关键词（可选）</label>
+          <input v-model="form.query" placeholder="只挑相关的记忆，例如：线性代数" />
         </div>
-        <div class="row wrap">
+
+        <button class="advanced-toggle" :aria-expanded="advanced" @click="advanced = !advanced">
+          <AppIcon name="chevron" :size="14" :style="advanced ? 'transform:rotate(180deg)' : ''" />
+          时间范围与节点上限
+        </button>
+        <div v-if="advanced" class="row wrap" style="margin-top:8px">
           <div class="field"><label>从</label><input v-model="form.date_from" type="date" /></div>
           <div class="field"><label>到</label><input v-model="form.date_to" type="date" /></div>
-          <div class="field"><label>最多节点</label><input v-model="form.max_nodes" type="number" min="1" max="80" /></div>
+          <div class="field" style="width:130px"><label>最多节点</label><input v-model.number="form.max_nodes" type="number" min="1" max="80" /></div>
         </div>
-        <p class="small muted">
-          只会把最多 {{ form.max_nodes }} 个最相关的节点（已脱敏）发给云端；生成的内容不会自动写入记忆库。
-        </p>
-        <div class="row wrap">
-          <button class="primary" :disabled="!!busy" @click="generate">
-            {{ busy === 'gen' ? '生成中…' : '生成文档' }}
-          </button>
-          <button :disabled="!result || !!busy" @click="saveMarkdown">保存 Markdown</button>
-          <button :disabled="!result || !!busy" @click="exportHandwriting">导出手写笔记</button>
-        </div>
-        <p v-if="usage" class="small muted">
-          本次运行已用：{{ usage.calls }} 次调用 / 输入 {{ usage.input_tokens }} + 输出 {{ usage.output_tokens }} tokens
-        </p>
-      </div>
 
-      <div class="card">
-        <h3>预览</h3>
-        <template v-if="result">
-          <div class="row between small muted">
-            <span>{{ result.title }}</span>
-            <span>{{ result.node_ids.length }} 个节点 · 上下文 {{ result.context_chars }} 字</span>
-          </div>
-          <pre class="mono small scroll" style="white-space: pre-wrap; max-height: 420px">{{ result.markdown }}</pre>
-        </template>
-        <div v-else class="empty">还没有生成内容</div>
-      </div>
-    </div>
-
-    <div v-if="result" class="card">
-      <h3>手写笔记</h3>
-      <p class="small muted">
-        导出为 A4 横线/方格纸 + 楷体手写风的 HTML，在浏览器里「打印 → 另存为 PDF」就是一页手写笔记。
-        想要更像真人的笔迹，可以把导出的文本交给开源项目
-        <a href="https://github.com/saurabhdaware/text-to-handwriting" target="_blank" rel="noreferrer">text-to-handwriting</a>
-        生成图片。
-      </p>
-      <div class="row wrap">
-        <div class="field">
-          <label>纸张</label>
-          <select v-model="paper">
-            <option value="lined">横线纸</option>
-            <option value="grid">方格纸</option>
-            <option value="plain">空白纸</option>
-          </select>
-        </div>
-        <button :disabled="!!busy" @click="exportHandwriting">
-          {{ busy === 'hand' ? '导出中…' : '导出 HTML' }}
+        <p class="small muted" style="margin:12px 0">
+          只会把最多 {{ form.max_nodes }} 个最相关节点（已脱敏）发给云端；生成内容不会自动写入记忆库。
+        </p>
+        <button class="btn primary block" :disabled="!!busy || !form.requirement.trim()" @click="generate">
+          <AppIcon name="spark" :size="15" />
+          {{ busy === 'gen' ? `正在生成${kindLabel}…` : `生成${kindLabel}` }}
         </button>
-      </div>
+      </section>
+
+      <section class="panel docgen-preview">
+        <div class="panel-head">
+          <div>
+            <h3>预览</h3>
+            <p class="panel-sub" v-if="result">{{ result.node_ids.length }} 个节点 · 上下文 {{ result.context_chars }} 字</p>
+            <p class="panel-sub" v-else>生成后在这里预览 Markdown。</p>
+          </div>
+          <div class="row wrap" style="gap:6px">
+            <button class="btn sm" :disabled="!result || !!busy" @click="saveMarkdown">
+              <AppIcon name="download" :size="13" /> Markdown
+            </button>
+            <button class="btn sm" :disabled="!result || !!busy" @click="exportHandwriting">
+              <AppIcon name="pen" :size="13" /> 手写笔记
+            </button>
+            <select v-model="paper" style="width:104px;padding:6px 8px" :disabled="!result">
+              <option value="lined">横线纸</option>
+              <option value="grid">方格纸</option>
+              <option value="plain">空白纸</option>
+            </select>
+          </div>
+        </div>
+
+        <template v-if="result">
+          <div class="doc-preview-title">{{ result.title }}</div>
+          <pre class="doc-preview mono">{{ result.markdown }}</pre>
+          <p class="small muted" style="margin:10px 0 0">
+            手写笔记会导出成 A4 HTML，浏览器「打印 → 另存为 PDF」即可；也可交给
+            <a href="https://github.com/saurabhdaware/text-to-handwriting" target="_blank" rel="noreferrer">text-to-handwriting</a>
+            继续美化。
+          </p>
+        </template>
+        <div v-else class="empty" style="padding:80px 20px">
+          <span class="empty-icon"><AppIcon name="pen" :size="22" /></span>
+          <div>还没有生成内容</div>
+          <div class="small">写一句需求，点左侧按钮开始。</div>
+        </div>
+      </section>
     </div>
-  </section>
+  </div>
 </template>

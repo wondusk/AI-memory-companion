@@ -12,6 +12,7 @@ function openCitation(id) {
   if (focusNode) focusNode.value = id
   if (navigate) navigate('memory')
 }
+
 const messages = ref([])
 const input = ref('')
 const busy = ref(false)
@@ -21,6 +22,7 @@ const suggestions = [
   '我最近学了哪些线性代数内容？',
   '上周记过的那个模型叫什么？',
   '帮我找一下和洛必达法则有关的记忆',
+  '我这周还有哪些待办？',
 ]
 
 async function scrollBottom() {
@@ -57,6 +59,13 @@ async function ask(question) {
   await send()
 }
 
+function onKeydown(e) {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault()
+    send()
+  }
+}
+
 async function applyProposal(message, index) {
   const proposal = message.proposals[index]
   if (!proposal) return
@@ -87,29 +96,40 @@ onMounted(scrollBottom)
 
 <template>
   <div class="page chat-page">
-    <PageHeader title="记忆助手" subtitle="基于你的记忆库回答，并标注依据节点">
-      <button class="btn ghost sm" @click="reset">清空对话</button>
+    <PageHeader title="记忆助手" subtitle="基于你的记忆库回答，并标注依据节点；修改与删除需要你确认。">
+      <span class="pill"><AppIcon name="lock" :size="12" /> 本地检索</span>
+      <button class="btn ghost sm" :disabled="!messages.length" @click="reset">清空对话</button>
     </PageHeader>
 
     <div ref="listEl" class="chat-scroll scroll">
       <div class="chat-list">
-        <div v-if="!messages.length" class="empty" style="padding-top:32px">
-          <span class="empty-icon"><AppIcon name="chat" :size="22" /></span>
-          <div style="font-size:15px;font-weight:800;color:var(--text)">问我关于你记忆库里的任何内容</div>
-          <div class="small">回答会引用具体记忆节点，方便你核对。</div>
+        <div v-if="!messages.length" class="chat-empty">
+          <span class="chat-empty-icon"><AppIcon name="chat" :size="26" /></span>
+          <h2>问我关于你记忆库里的任何内容</h2>
+          <p class="small muted">回答会引用具体记忆节点，点引用可直接跳转核对；涉及修改或删除时会先征求确认。</p>
           <div class="suggestions">
-            <button v-for="q in suggestions" :key="q" class="suggestion" :disabled="busy" @click="ask(q)">{{ q }}</button>
+            <button v-for="q in suggestions" :key="q" class="suggestion" :disabled="busy" @click="ask(q)">
+              <AppIcon name="search" :size="13" /> {{ q }}
+            </button>
+          </div>
+          <div class="chat-empty-tips small muted">
+            <span><b>Enter</b> 发送</span>
+            <span><b>Shift + Enter</b> 换行</span>
           </div>
         </div>
 
         <div v-for="(m, i) in messages" :key="i" class="chat-msg" :class="m.role">
-          <div class="chat-bubble" :style="m.error ? 'border-color:rgba(176,76,69,.5)' : ''">{{ m.content }}</div>
+          <div class="chat-role">
+            <span v-if="m.role === 'assistant'"><AppIcon name="spark" :size="11" /> 记忆助手</span>
+            <span v-else>我</span>
+          </div>
+          <div class="chat-bubble" :class="{ failed: m.error }">{{ m.content }}</div>
           <div v-if="m.citations && m.citations.length" class="chat-citations">
-            <span>依据</span>
+            <span class="cite-label">依据</span>
             <button v-for="c in m.citations" :key="c.id" class="cite" title="在记忆库里打开" @click="openCitation(c.id)">
-            #{{ c.id }} {{ c.title }}
-          </button>
-            <span v-if="m.mode === 'fast'">（快速模式）</span>
+              #{{ c.id }} {{ c.title }}
+            </button>
+            <span v-if="m.mode === 'fast'" class="muted">（快速模式）</span>
           </div>
           <div v-if="m.proposals && m.proposals.length" class="col" style="gap:8px;margin-top:4px">
             <div v-for="(p, j) in m.proposals" :key="j" class="proposal-card">
@@ -128,14 +148,21 @@ onMounted(scrollBottom)
         </div>
 
         <div v-if="busy" class="chat-msg assistant">
-          <div class="chat-bubble"><span class="spin"></span> 正在检索记忆…</div>
+          <div class="chat-role"><AppIcon name="spark" :size="11" /> 记忆助手</div>
+          <div class="chat-bubble thinking"><span class="spin"></span> 正在检索记忆…</div>
         </div>
       </div>
     </div>
 
     <div class="chat-composer">
-      <AppIcon name="chat" :size="18" class="muted" />
-      <input v-model="input" class="grow" placeholder="输入问题，Enter 发送…" @keyup.enter="send" :disabled="busy" />
+      <textarea
+        v-model="input"
+        rows="1"
+        class="grow"
+        placeholder="输入问题，Enter 发送，Shift + Enter 换行…"
+        :disabled="busy"
+        @keydown="onKeydown"
+      ></textarea>
       <button class="btn primary" :disabled="busy || !input.trim()" @click="send">
         <AppIcon name="arrow" :size="15" /> 发送
       </button>

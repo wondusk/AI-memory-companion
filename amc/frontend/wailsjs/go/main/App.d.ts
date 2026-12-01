@@ -105,6 +105,8 @@ export function ManualScreenshot():Promise<capture.IngestResult>;
 
 export function Minimise():Promise<void>;
 
+export function ModelCenter():Promise<Array<main.ModelAsset>>;
+
 export function ModelStatus():Promise<Record<string, any>>;
 
 export function OpenDataDir():Promise<void>;
@@ -168,5 +170,7 @@ export function TestLLM():Promise<Record<string, any>>;
 export function TodayQueue():Promise<Array<scheduler.Card>>;
 
 export function TodoReminders():Promise<Array<memory.NodeView>>;
+
+export function UninstallModel(arg1:string):Promise<Array<main.ModelAsset>>;
 
 export function UpdateNode(arg1:main.NodeEditRequest):Promise<memory.NodeEditResult>;

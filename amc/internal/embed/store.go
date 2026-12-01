@@ -153,3 +153,9 @@ func Counts(db *sql.DB, model string) (embedded int, pending int, err error) {
 	}
 	return embedded, pending, nil
 }
+
+// ClearVectors 清空全部向量；卸载模型后这些向量不再可用。
+func ClearVectors(db *sql.DB) error {
+	_, err := db.Exec(`UPDATE node SET embedding=NULL, embedding_model=''`)
+	return err
+}

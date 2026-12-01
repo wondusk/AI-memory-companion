@@ -9,24 +9,48 @@ import DocGen from './views/DocGen.vue'
 import Graph from './views/Graph.vue'
 import Capture from './views/Capture.vue'
 import Guide from './views/Guide.vue'
+import Settings from './views/Settings.vue'
 import Pet from './views/Pet.vue'
 
 const mode = ref('center')
-const theme = ref(localStorage.getItem('amc-theme') || 'warm')
+
+const media = window.matchMedia('(prefers-color-scheme: dark)')
+const systemDark = ref(media.matches)
+const themePref = ref(
+  localStorage.getItem('amc-theme-pref')
+  || (localStorage.getItem('amc-theme') === 'dark' ? 'dark' : 'system'),
+)
+const dark = computed(() => themePref.value === 'dark' || (themePref.value === 'system' && systemDark.value))
+
 function applyTheme() {
-  document.documentElement.dataset.theme = theme.value === 'dark' ? 'dark' : 'warm'
+  document.documentElement.dataset.theme = dark.value ? 'dark' : 'warm'
+  document.documentElement.style.colorScheme = dark.value ? 'dark' : 'light'
 }
-watch(theme, (v) => {
-  localStorage.setItem('amc-theme', v)
-  applyTheme()
-})
-onMounted(applyTheme)
+watch([themePref, systemDark], applyTheme, { immediate: true })
+
+async function setTheme(pref) {
+  if (!['light', 'dark', 'system'].includes(pref)) return
+  themePref.value = pref
+  localStorage.setItem('amc-theme-pref', pref)
+  localStorage.removeItem('amc-theme')
+  try {
+    const current = await api.settings()
+    if (current) await api.saveSettings({ ...current, theme: pref })
+  } catch (_) {
+    // 浏览器预览或绑定未就绪时只保留本地偏好
+  }
+}
+
 const tab = ref('dashboard')
 const toast = ref(null)
 const fatal = ref('')
 let toastTimer = null
 
 onMounted(() => {
+  media.addEventListener('change', (e) => { systemDark.value = e.matches })
+  api.settings().then((s) => {
+    if (s && s.theme) themePref.value = s.theme
+  }).catch(() => {})
   window.addEventListener('error', (e) => {
     fatal.value = '渲染错误：' + (e.message || e.error || '未知')
   })
@@ -42,6 +66,8 @@ function notify(message, kind = 'ok') {
 }
 provide('notify', notify)
 provide('navigate', (key) => { tab.value = key })
+provide('themePref', themePref)
+provide('setTheme', setTheme)
 const focusNode = ref(null)
 provide('focusNode', focusNode)
 
@@ -56,7 +82,10 @@ async function setMode(next) {
 }
 provide('setMode', setMode)
 
-const views = { dashboard: Dashboard, memory: Memory, chat: Chat, doc: DocGen, graph: Graph, capture: Capture, guide: Guide }
+const views = {
+  dashboard: Dashboard, memory: Memory, chat: Chat, doc: DocGen,
+  graph: Graph, capture: Capture, guide: Guide, settings: Settings,
+}
 const currentView = computed(() => views[tab.value] || Dashboard)
 
 const navItems = [
@@ -96,8 +125,12 @@ async function openCenter() {
         >
           <AppIcon :name="mode === 'pet' ? 'cards' : 'heart'" :size="15" />
         </button>
-        <button :title="theme === 'dark' ? '切换浅色' : '切换深色'" :aria-label="theme === 'dark' ? '切换浅色' : '切换深色'" @click="theme = theme === 'dark' ? 'warm' : 'dark'">
-          <AppIcon name="moon" :size="15" />
+        <button
+          :title="dark ? '切换到浅色' : '切换到深色'"
+          :aria-label="dark ? '切换到浅色' : '切换到深色'"
+          @click="setTheme(dark ? 'light' : 'dark')"
+        >
+          <AppIcon :name="dark ? 'sun' : 'moon'" :size="15" />
         </button>
         <button title="最小化" aria-label="最小化" @click="api.minimise()">—</button>
         <button class="close" title="隐藏到托盘（托盘菜单可退出）" aria-label="隐藏到托盘" @click="api.hide()">×</button>
@@ -119,6 +152,15 @@ async function openCenter() {
           <span class="nav-text">{{ item.label }}</span>
         </button>
         <div class="spacer"></div>
+        <button
+          class="nav-item nav-settings"
+          :class="{ active: tab === 'settings' }"
+          :aria-current="tab === 'settings' ? 'page' : undefined"
+          @click="tab = 'settings'"
+        >
+          <AppIcon name="settings" :size="18" />
+          <span class="nav-text">设置</span>
+        </button>
         <div class="sidebar-footer">
           <b><AppIcon name="lock" :size="13" /> 本地优先</b>
           截图、音频与真实姓名留在本机；云端只接收脱敏文本。

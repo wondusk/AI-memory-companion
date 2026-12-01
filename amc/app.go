@@ -88,6 +88,7 @@ type Settings struct {
 	UpdateCheck     bool   `json:"update_check"`
 	LastUpdateCheck string `json:"last_update_check"`
 	SemanticSearch  bool   `json:"semantic_search"`
+	Theme           string `json:"theme"`
 }
 
 // NewApp 创建应用。
@@ -185,9 +186,14 @@ func (a *App) settingsPath() string {
 func (a *App) loadSettings() Settings {
 	s := Settings{NightlyEnabled: true, NightlyTime: "22:00", ReminderEnabled: true,
 		ReminderMorning: "09:00", ReminderEvening: "20:00",
-		TodoNotify: true, UpdateCheck: true, SemanticSearch: true}
+		TodoNotify: true, UpdateCheck: true, SemanticSearch: true, Theme: "system"}
 	if data, err := os.ReadFile(a.settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
+	}
+	switch s.Theme {
+	case "light", "dark", "system":
+	default:
+		s.Theme = "system"
 	}
 	if s.NightlyTime == "" {
 		s.NightlyTime = "22:00"
@@ -214,6 +220,11 @@ func (a *App) SaveSettings(s Settings) (Settings, error) {
 	}
 	if s.ReminderEvening == "" {
 		s.ReminderEvening = "20:00"
+	}
+	switch s.Theme {
+	case "light", "dark", "system":
+	default:
+		s.Theme = "system"
 	}
 	if err := a.writeSettingsFile(s); err != nil {
 		return s, err
@@ -1826,6 +1837,107 @@ func (a *App) EmbedStatus() map[string]any {
 		"pending":       pending,
 		"enabled":       a.loadSettings().SemanticSearch,
 	}
+}
+
+// ModelAsset 是设置页「模型与存储」里的一项。
+type ModelAsset struct {
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Detail    string `json:"detail"`
+	Path      string `json:"path"`
+	Installed bool   `json:"installed"`
+	Ready     bool   `json:"ready"`
+	Embedded  bool   `json:"embedded"`
+	Bytes     int64  `json:"bytes"`
+	Removable bool   `json:"removable"`
+	Note      string `json:"note"`
+}
+
+// ModelCenter 汇总本地模型的安装状态、路径与占用空间。
+func (a *App) ModelCenter() []ModelAsset {
+	st := a.embedder.Status()
+	semanticBytes := embed.AssetsSize()
+	out := []ModelAsset{{
+		Kind:      "semantic",
+		Name:      "本地语义检索",
+		Detail:    "llama.cpp 运行时 + bge-small-zh-v1.5（512 维）",
+		Path:      st.RuntimeDir + " ; " + st.ModelPath,
+		Ready:     st.RuntimeReady && st.ModelReady,
+		Bytes:     semanticBytes,
+		Removable: semanticBytes > 0 || st.RuntimeReady || st.ModelReady,
+		Note:      "卸载会停止向量服务并清空已生成的记忆向量；之后可在设置页重新下载。",
+	}}
+	for _, e := range ocr.EngineAssets() {
+		label := "RapidOCR"
+		if e.Engine == "paddle" {
+			label = "PaddleOCR"
+		}
+		out = append(out, ModelAsset{
+			Kind:      "ocr:" + e.Engine,
+			Name:      label + " 引擎",
+			Detail:    "截图文字识别（本地子进程）",
+			Path:      e.Path,
+			Installed: e.Installed,
+			Ready:     e.Ready,
+			Bytes:     e.Bytes,
+			Removable: e.Installed,
+			Note:      "未部署时自动回退 Windows 系统 OCR。",
+		})
+	}
+	speechBytes := modelassets.VoskModelSize() + modelassets.VoskRuntimeCacheSize()
+	out = append(out, ModelAsset{
+		Kind:      "speech",
+		Name:      "语音转写（Vosk）",
+		Detail:    "内嵌中文小模型与运行时，解压到本机",
+		Path:      modelassets.VoskModelDir() + " ; " + modelassets.VoskRuntimeCacheDir(),
+		Ready:     modelassets.ModelAvailable(),
+		Embedded:  modelassets.Embedded(),
+		Bytes:     speechBytes,
+		Removable: speechBytes > 0,
+		Note:      "内嵌资源：释放空间后，下次启动会自动重新解压。",
+	})
+	return out
+}
+
+// UninstallModel 卸载本地模型；kind 为 semantic / speech / ocr:rapid / ocr:paddle。
+func (a *App) UninstallModel(kind string) ([]ModelAsset, error) {
+	switch {
+	case kind == "semantic":
+		a.embedder.Stop()
+		if err := embed.Uninstall(); err != nil {
+			return a.ModelCenter(), err
+		}
+		a.mu.Lock()
+		db := a.db
+		a.mu.Unlock()
+		if db != nil {
+			if err := embed.ClearVectors(db); err != nil {
+				return a.ModelCenter(), fmt.Errorf("清空向量失败: %w", err)
+			}
+		}
+		logging.Info("已卸载本地语义模型与运行时")
+	case kind == "speech":
+		a.StopAudio()
+		if err := modelassets.RemoveVoskModel(); err != nil {
+			return a.ModelCenter(), fmt.Errorf("删除语音模型失败: %w", err)
+		}
+		if err := modelassets.RemoveVoskRuntimeCache(); err != nil {
+			logging.Warn("语音运行时仍被占用，重启后可释放：%v", err)
+		}
+		a.mu.Lock()
+		a.modelState = "missing"
+		a.modelErr = ""
+		a.mu.Unlock()
+		logging.Info("已释放语音模型缓存，下次启动自动解压")
+	case strings.HasPrefix(kind, "ocr:"):
+		if err := ocr.UninstallEngine(strings.TrimPrefix(kind, "ocr:")); err != nil {
+			return a.ModelCenter(), err
+		}
+		logging.Info("已卸载 OCR 引擎：%s", kind)
+	default:
+		return a.ModelCenter(), fmt.Errorf("未知的模型类型：%s", kind)
+	}
+	return a.ModelCenter(), nil
 }
 
 // InstallEmbedAssets 下载语义运行时与模型；首次启用时调用。

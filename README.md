@@ -16,7 +16,7 @@
 
 - 重写版的架构、构建与打包流程见 [amc/README.md](amc/README.md)
 - 直接下载见 [Releases](https://github.com/wondusk/AI-memory-companion/releases)
-- 首次使用在界面「概览 → API Key」填入 DeepSeek key（只写入本机 `.env`）；不填也能用本地模板出题与演示数据
+- 首次使用在界面「设置 → API 与连接」填入 DeepSeek key（只写入本机 `.env`）；不填也能用本地模板出题与演示数据
 
 > 下文（安装 / 配置 / 运行 / 每日使用顺序）描述的是 **Python 版**的用法；Go 版的等价入口是 `amc <子命令>`（`amc ingest`、`amc nightly`、`amc review`、`amc ocr` 等），详见 `amc/README.md`。
 
