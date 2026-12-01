@@ -2,12 +2,23 @@
 
 ## 未发布
 
-### 构建与维护
+### 新增
 
-- 版本号唯一来源改为 `amc/wails.json` 的 `info.productVersion`：打包与安装器脚本自动读取并校验，NSIS 通过 `/DAPP_VERSION` 传入，Release 工作流校验 tag / 手动输入与之一致
-- `setup.bat` 安装依赖时依次尝试清华、阿里云、腾讯云和官方 PyPI，某个镜像不可用时自动换下一个；可用 `AMC_PIP_INDEX_URL` 指定固定镜像
-- CI 的「前端 dist 是否最新」检查改为强制（忽略行尾差异），前端改动忘记提交 `frontend/dist` 会直接失败
-- 新增 Go 核心包测试：`internal/agent`（摘要解析/分批合并/详情请求/文档阅读）、`internal/pipeline`（日期筛选/整合写图/文档导入/摘要回填）、`internal/nightly`（离线卡片/云端整合/legacy 待处理文档提示）
+- **文档生成**（`写作` 页 / `amc doc`）：按你的需求 + 记忆库节点写成 Markdown（学习总结 / 主题报告 / 复习提纲 / 手记 / 问答整理），可保存 `.md`
+- **手写笔记导出**（`amc handwriting` / 写作页按钮）：A4 横线/方格纸 + 楷体手写风的 HTML，浏览器打印即可存成 PDF；也可把文本交给 text-to-handwriting 等开源项目继续美化
+- LLM 用量统计：客户端解析 `usage`，日志逐次记录，概览页显示「本次运行 X 次调用 / Y tokens」
+- 桌宠键盘操作：空格显示答案、`1/2/3` 反馈、`Esc` 跳过
+- 托盘新增「暂停/继续采集」「打开运行日志」，采集状态显示在托盘提示里
+- 复习提醒：每天 09:00 / 20:00 检查到期卡片并发 Windows 通知（设置可关）
+
+### 修复
+
+- 修复 `internal/llm`、`internal/ocr/deploy` 里 14 处中文乱码（用户可见的错误信息变成 `?`）
+- OCR 引擎分片下载：服务端忽略 Range（返回 200）时回退单流下载，避免拼出 4 倍大小的坏包；下载请求加超时
+- `.env` 备份/恢复不再因为地址里有 `localhost` 就拒绝（本地网关用户会被误伤）
+- `.env.bak` / `.env.preinstall` 加入 `.gitignore`，避免明文 key 被提交
+- `amc --help` / `amc --version` 不再启动 GUI
+- 安装器未传 `APP_VERSION` 时给出警告，不再静默产出 `Setup-0.0.0.exe`
 
 ## v0.2.1 — 2026-11-30
 
