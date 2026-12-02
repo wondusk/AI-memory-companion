@@ -124,9 +124,17 @@ async function stop() {
 async function shot() {
   busy.value = 'shot'
   try {
+    // 点击按钮会把本应用顶到最前；给 2 秒切回要读取的窗口，否则只会读到本应用界面（会被自动跳过）。
+    notify('2 秒后读取前台窗口，请切到要记录的那个窗口', 'ok')
+    await new Promise((resolve) => setTimeout(resolve, 2000))
     const result = await api.manualScreenshot()
-    notify(result.action === 'written' ? `已写入片段 #${result.segment_id}` : (result.reason || result.action),
-      result.action === 'written' ? 'ok' : 'error')
+    if (result.action === 'written') {
+      notify(`已写入片段 #${result.segment_id}（${result.chars} 字）`, 'ok')
+    } else if (result.action === 'dry_run') {
+      notify(`已识别 ${result.chars} 字（未写库）`, 'ok')
+    } else {
+      notify(result.reason || result.action, result.action === 'unchanged' ? 'ok' : 'error')
+    }
     await refresh()
   } catch (err) {
     notify(formatError(err), 'error')

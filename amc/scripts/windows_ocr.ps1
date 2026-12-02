@@ -36,4 +36,5 @@ if ($null -eq $engine) {
 
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$result.Text
+# 逐行输出：$result.Text 会把整屏拼成一行，导致按行的敏感过滤误杀整屏。
+foreach ($line in $result.Lines) { $line.Text }

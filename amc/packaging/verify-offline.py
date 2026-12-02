@@ -333,6 +333,16 @@ def main() -> int:
     p = cli("screen", "--once", "--dry-run", "--ocr-backend", "windows", timeout=180)
     record("screen --ocr-backend windows", p.returncode == 0, f"rc={p.returncode} {(p.stderr or '').strip()[:60]}")
 
+    # 19b. 本地引擎缺失时 auto 必须回退系统 OCR（便携版主路径）
+    engines = (json_of(cli("ocr", "--list-engines").stdout or "") or {}).get("engines") or []
+    if not engines:
+        p = cli("screen", "--once", "--dry-run", timeout=180)
+        output = (p.stderr or "") + (p.stdout or "")
+        record("screen auto 回退系统 OCR（无本地引擎）", p.returncode == 0 and "回退 Windows 系统 OCR" in output,
+               f"rc={p.returncode} {output.strip()[:80]}")
+    else:
+        record("screen auto 回退系统 OCR（无本地引擎）", True, "已安装本地引擎，跳过", skipped=True)
+
     # 20. Vosk 转写（构建未启用 ASR 时跳过）
     asr_available = True
     if have_model:

@@ -1200,6 +1200,47 @@ func (a *App) ApplyProposal(p memory.Proposal) (bool, error) {
 
 // ===== 屏幕采集 =====
 
+// resolveScreenEngine 把用户选择的引擎名解析成实际后端。
+//
+// 发布版（便携版/安装包）不捆绑 Rapid/Paddle：auto 必须先回退到 Windows 系统 OCR，
+// 否则手动截图、热键截图与托盘启动都会直接报“没有可用的本地 OCR 引擎”。
+func resolveScreenEngine(requested string) (engine, dir string, err error) {
+	name := strings.TrimSpace(requested)
+	switch name {
+	case "windows", "umi":
+		return name, "", nil
+	case "paddle", "rapid":
+		resolved, resolvedDir, rerr := ocr.ResolveEngineDir(name, "")
+		if rerr != nil {
+			return "", "", rerr
+		}
+		return resolved, resolvedDir, nil
+	case "", "auto":
+		return ocr.ResolveAuto()
+	}
+	return "", "", fmt.Errorf("未知的 OCR 引擎 %q：可选 auto/paddle/rapid/windows/umi", requested)
+}
+
+// newScreenEngine 按解析结果构造对应后端。
+func newScreenEngine(engineName, dir string, noMkldnn bool) (interface {
+	RecognizePNG([]byte) (string, error)
+}, *ocr.Engine, error) {
+	switch engineName {
+	case "windows":
+		return ocr.NewWindows(), nil, nil
+	case "umi":
+		return ocr.NewUmi(""), nil, nil
+	}
+	local := ocr.New(engineName, dir, !noMkldnn, 0)
+	if engineName == "paddle" {
+		local.Mkldnn = !noMkldnn
+	}
+	if err := local.Start(); err != nil {
+		return nil, nil, err
+	}
+	return local, local, nil
+}
+
 // StartCapture 启动屏幕采集。
 func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
 	if err := a.ensureDB(); err != nil {
@@ -1210,33 +1251,13 @@ func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
 	if a.captureCancel != nil {
 		return a.captureStatus, nil
 	}
-	engineName := opt.Engine
-	var dir string
-	if opt.Engine != "windows" {
-		var err error
-		engineName, dir, err = ocr.ResolveEngineDir(opt.Engine, opt.EngineDir)
-		if err != nil {
-			return a.captureStatus, err
-		}
+	engineName, dir, err := resolveScreenEngine(opt.Engine)
+	if err != nil {
+		return a.captureStatus, err
 	}
-	var engine interface {
-		RecognizePNG([]byte) (string, error)
-	}
-	var localEngine *ocr.Engine
-	switch opt.Engine {
-	case "windows":
-		engine = ocr.NewWindows()
-	case "umi":
-		engine = ocr.NewUmi("")
-	default:
-		localEngine = ocr.New(engineName, dir, !opt.NoMkldnn, 0)
-		if engineName == "paddle" {
-			localEngine.Mkldnn = !opt.NoMkldnn
-		}
-		if err := localEngine.Start(); err != nil {
-			return a.captureStatus, err
-		}
-		engine = localEngine
+	engine, localEngine, err := newScreenEngine(engineName, dir, opt.NoMkldnn)
+	if err != nil {
+		return a.captureStatus, err
 	}
 	interval := opt.Interval
 	if interval <= 0 {
@@ -1251,10 +1272,7 @@ func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
 	a.captureCancel = cancel
 	a.ocrEngine = localEngine
 	a.captureStatus = CaptureStatus{
-		Running: true, Backend: "local", Engine: engineName, Interval: interval,
-	}
-	if opt.Engine == "windows" || opt.Engine == "umi" {
-		a.captureStatus.Backend = opt.Engine
+		Running: true, Backend: engineName, Engine: engineName, Interval: interval,
 	}
 	tray.SetTooltip("AI 记忆增强伙伴 · 正在采集（" + a.captureStatus.Backend + "）")
 	go func() {
@@ -1305,20 +1323,35 @@ func (a *App) CaptureState() CaptureStatus {
 }
 
 // ManualScreenshot 手动截取一次前台窗口。
+//
+// 与 StartCapture 共用同一套引擎解析：没有本地引擎时回退 Windows 系统 OCR，
+// 否则便携版点「手动截图」或按热键都会直接失败。
 func (a *App) ManualScreenshot() (capture.IngestResult, error) {
 	if err := a.ensureDB(); err != nil {
 		return capture.IngestResult{}, err
 	}
 	a.mu.Lock()
-	engine := a.ocrEngine
+	running := a.ocrEngine
 	a.mu.Unlock()
-	if engine == nil {
-		engineName, dir, err := ocr.ResolveEngineDir("auto", "")
+
+	var engine interface {
+		RecognizePNG([]byte) (string, error)
+	}
+	if running != nil {
+		engine = running
+	} else {
+		engineName, dir, err := resolveScreenEngine("auto")
 		if err != nil {
 			return capture.IngestResult{}, err
 		}
-		engine = ocr.New(engineName, dir, true, 0)
-		defer engine.Close()
+		created, localEngine, err := newScreenEngine(engineName, dir, false)
+		if err != nil {
+			return capture.IngestResult{}, err
+		}
+		engine = created
+		if localEngine != nil {
+			defer localEngine.Close()
+		}
 	}
 	reader := &capture.Reader{
 		DB: a.db, OCREngine: engine,
@@ -1327,21 +1360,60 @@ func (a *App) ManualScreenshot() (capture.IngestResult, error) {
 	}
 	status, result := reader.CaptureOnce()
 	if result == nil {
-		return capture.IngestResult{Action: status, Reason: status}, nil
+		return capture.IngestResult{Action: status, Reason: statusReason(status)}, nil
 	}
 	return *result, nil
 }
 
+// statusReason 把采集状态码翻译成用户可读的原因，避免界面只显示英文状态码。
+func statusReason(status string) string {
+	switch status {
+	case "no-window":
+		return "没有可读取的前台窗口"
+	case "self-window":
+		return "前台是本应用自己；请先切换到要记录的窗口，再按 Ctrl+Alt+E 或点托盘截图"
+	case "minimized":
+		return "当前窗口已最小化"
+	case "no-text":
+		return "窗口里没有识别到文字"
+	case "unchanged":
+		return "画面与上次相同，已跳过"
+	}
+	if reason, ok := strings.CutPrefix(status, "excluded: "); ok {
+		return "已按排除规则跳过（" + reason + "）"
+	}
+	if reason, ok := strings.CutPrefix(status, "capture-failed: "); ok {
+		return "截图失败：" + reason
+	}
+	if reason, ok := strings.CutPrefix(status, "ocr-failed: "); ok {
+		return "OCR 失败：" + reason
+	}
+	if reason, ok := strings.CutPrefix(status, "hash-failed: "); ok {
+		return "画面比对失败：" + reason
+	}
+	if reason, ok := strings.CutPrefix(status, "ingest-failed: "); ok {
+		return "入库失败：" + reason
+	}
+	return status
+}
+
 // CheckOCR 检查本地 OCR 引擎。
+//
+// 传 auto 时按实际可用性回退：本地引擎缺失但系统 OCR 可用，就报告 windows，
+// 让界面显示的后端和真正会用的后端一致。
 func (a *App) CheckOCR(engineName, dir string) (ocr.Info, error) {
 	if engineName == "umi" {
 		return ocr.NewUmi("").Info(), nil
 	}
-	if engineName == "windows" {
-		if !ocr.WindowsAvailable() {
-			return ocr.Info{Engine: "windows", EngineDir: "Windows.Media.Ocr"}, nil
+	if engineName == "" || engineName == "auto" {
+		resolved, resolvedDir, err := resolveScreenEngine("auto")
+		if err != nil {
+			return ocr.Info{}, err
 		}
-		return ocr.Info{Engine: "windows", EngineDir: "Windows.Media.Ocr"}, nil
+		return a.CheckOCR(resolved, resolvedDir)
+	}
+	if engineName == "windows" {
+		return ocr.Info{Engine: "windows", EngineDir: "Windows.Media.Ocr", CPUThreads: 1}, nil
 	}
 	return ocr.Check(engineName, dir)
 }

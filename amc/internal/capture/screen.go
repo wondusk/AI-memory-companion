@@ -516,6 +516,9 @@ type Reader struct {
 	}
 	Exclusions ExclusionRules
 	KnownNames []string
+	// OwnProcess 是自身进程名；默认取当前可执行文件。
+	// 从应用内点「手动截图」时前台窗口就是应用本身，识别它只会把界面文字写进记忆库。
+	OwnProcess string
 	FullScreen bool
 	DryRun     bool
 	Interval   time.Duration
@@ -525,16 +528,35 @@ type Reader struct {
 	lastCtx string
 }
 
+func (r *Reader) ownProcess() string {
+	if r.OwnProcess != "" {
+		return r.OwnProcess
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(exe)
+}
+
 // CaptureOnce 执行一次采集。
 func (r *Reader) CaptureOnce() (string, *IngestResult) {
 	info, err := ForegroundWindowInfo()
 	if err != nil || info == nil {
 		return "no-window", nil
 	}
+	return r.captureInfo(*info)
+}
+
+// captureInfo 对给定窗口执行一次采集。
+func (r *Reader) captureInfo(info WindowInfo) (string, *IngestResult) {
+	if self := r.ownProcess(); self != "" && strings.EqualFold(info.Process, self) {
+		return "self-window", nil
+	}
 	if info.Minimized {
 		return "minimized", nil
 	}
-	if reason := IsExcluded(*info, r.Exclusions); reason != "" {
+	if reason := IsExcluded(info, r.Exclusions); reason != "" {
 		return "excluded: " + reason, nil
 	}
 	x, y, width, height := info.X, info.Y, info.Width, info.Height
