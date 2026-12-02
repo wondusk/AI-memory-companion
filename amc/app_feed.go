@@ -191,12 +191,18 @@ func (a *App) runFeed() (feed.RunReport, error) {
 			profile = p
 		}
 	}
+	pref := a.loadPreference()
+	profile.InterestWords = pref.InterestWords
+	profile.BlockedWords = pref.BlockedWords
 	client := a.llmClient()
 	var taskClient *llm.Client
 	if client != nil {
 		taskClient = client.WithTask("feed")
 	}
-	runner := &feed.Runner{Store: a.feedStore(), Client: taskClient, Profile: profile}
+	runner := &feed.Runner{
+		Store: a.feedStore(), Client: taskClient, Profile: profile,
+		InterestWords: pref.InterestWords, BlockedWords: pref.BlockedWords, TokenWeights: pref.TokenWeights,
+	}
 	report, err := runner.RunAll(context.Background(), feed.FilterConfig{})
 	if report.Shown > 0 {
 		memory.InvalidateSearchCache()
@@ -235,7 +241,9 @@ func (a *App) SearchFeedItems(query string) ([]feed.Item, error) {
 	return a.feedStore().Search(query, 50)
 }
 
-// FeedFeedback 记录「有用/没用」，微调源权重。
+// FeedFeedback 记录「有用/没用」。
+// 除了微调源权重，还会把该条目的主题词写入偏好（有用 +、没用 −），
+// 并把「没用」的条目记成可恢复的静音项，而不是永久隐藏。
 func (a *App) FeedFeedback(itemID int64, useful bool) (bool, error) {
 	if err := a.ensureDB(); err != nil {
 		return false, err
@@ -248,10 +256,63 @@ func (a *App) FeedFeedback(itemID int64, useful bool) (bool, error) {
 	if err := s.AdjustWeight(item.FeedID, useful); err != nil {
 		return false, err
 	}
+	pref := &feed.PreferenceStore{DB: a.db}
+	delta := 0.15
 	if !useful {
+		delta = -0.15
+	}
+	_ = pref.NudgeTokens(feed.TopTokens(item.Title+"\n"+item.Body, 6), delta)
+	if !useful {
+		if err := pref.Mute("feed", fmt.Sprint(item.ID), item.Title); err != nil {
+			return false, err
+		}
 		return true, s.SetStatus(itemID, feed.StatusMuted)
 	}
+	// 之前如果被静音过，现在点「有用」就当恢复。
+	_ = pref.Unmute("feed", fmt.Sprint(item.ID))
 	return true, nil
+}
+
+// HotFeedback 对一条热榜做「有用/没用」，与订阅共用偏好与静音机制。
+// ref 形如 "platform|external_id"。
+func (a *App) HotFeedback(platform, externalID string, title string, useful bool) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	pref := &feed.PreferenceStore{DB: a.db}
+	ref := platform + "|" + externalID
+	delta := 0.15
+	if !useful {
+		delta = -0.15
+	}
+	_ = pref.NudgeTokens(feed.TopTokens(title, 6), delta)
+	if !useful {
+		return true, pref.Mute("hot", ref, title)
+	}
+	return true, pref.Unmute("hot", ref)
+}
+
+// RestoreMuted 恢复一条被静音的内容，让它重新出现在精选/推荐里。
+func (a *App) RestoreMuted(kind, ref string) (bool, error) {
+	if err := a.ensureDB(); err != nil {
+		return false, err
+	}
+	pref := &feed.PreferenceStore{DB: a.db}
+	if kind == "feed" {
+		var id int64
+		if _, err := fmt.Sscan(ref, &id); err == nil {
+			_ = a.feedStore().SetStatus(id, feed.StatusShown)
+		}
+	}
+	return true, pref.Unmute(kind, ref)
+}
+
+// MutedList 返回某类（feed/hot）被静音的内容清单。
+func (a *App) MutedList(kind string) ([]feed.MutedRef, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	return (&feed.PreferenceStore{DB: a.db}).Muted(kind)
 }
 
 // PromoteFeedItem 把一条精选存入记忆库：写片段并立即整合。
@@ -527,49 +588,3 @@ func withProvider(config, provider string) string {
 	}
 	return string(b)
 }
-
-// SubscribeBilibili 订阅一个 B 站 UP 主的投稿。
-// input 可以是 UID 或空间链接；instance 为空时用内置公共实例。
-func (a *App) SubscribeBilibili(input, instance string) (feed.TestResult, error) {
-	if err := a.ensureDB(); err != nil {
-		return feed.TestResult{}, err
-	}
-	uid, ok := feed.ParseBilibiliUID(input)
-	if !ok {
-		return feed.TestResult{Error: "没找到 UID：可以填纯数字，或直接粘贴 UP 主空间链接"}, nil
-	}
-	inst := strings.TrimSpace(instance)
-	if inst == "" {
-		inst = feed.DefaultRSSHub
-	}
-	url := feed.BuildRSSHubURL(inst, "/bilibili/user/video/"+uid)
-	name := "B站 UP " + uid
-
-	// 先抓一次，用真实数据确认可用，顺便拿到 UP 主名。
-	test := feed.Test(context.Background(), &feed.Feed{Kind: feed.KindRSS, Name: name, URL: url, Enabled: true})
-	if !test.OK {
-		return test, nil
-	}
-	if owner := feed.FetchFeedTitle(context.Background(), url); owner != "" {
-		name = owner
-	}
-
-	feeds, err := a.feedStore().ListFeeds()
-	if err != nil {
-		return test, err
-	}
-	for _, f := range feeds {
-		if f.URL == url {
-			return test, fmt.Errorf("已经订阅过这个 UP 主了")
-		}
-	}
-	// 关注某个人是有意为之，给更高权重，让他的更新更容易进入精选。
-	f := feed.Feed{Kind: feed.KindRSS, Name: name, URL: url, Enabled: true, Weight: 1.4}
-	if err := a.feedStore().CreateFeed(&f); err != nil {
-		return test, err
-	}
-	return test, nil
-}
-
-// RSSHubDefault 返回内置的公共实例地址，供界面预填。
-func (a *App) RSSHubDefault() string { return feed.DefaultRSSHub }

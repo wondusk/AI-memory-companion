@@ -17,7 +17,8 @@ func TestSaveSettingsRoundTrip(t *testing.T) {
 	if out.Theme != "dark" || out.NightlyTime != "21:30" || out.PetX != 12 || out.PetY != 34 {
 		t.Fatalf("设置没有正确落盘: %+v", out)
 	}
-	if got := app.GetSettings(); got != out {
+	got := app.GetSettings()
+	if got.Theme != out.Theme || got.NightlyTime != out.NightlyTime || got.PetX != out.PetX || got.PetY != out.PetY {
 		t.Fatalf("重读设置不一致: %+v != %+v", got, out)
 	}
 	if _, err := os.Stat(filepath.Join(os.Getenv("AMC_HOME"), "data", "settings.json")); err != nil {

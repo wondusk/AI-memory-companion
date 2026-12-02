@@ -16,7 +16,7 @@ const sections = [
   { key: 'api', label: 'API 与连接', icon: 'key' },
   { key: 'automation', label: '自动化与提醒', icon: 'clock' },
   { key: 'feeds', label: '信息源', icon: 'spark' },
-  { key: 'accounts', label: '账号', icon: 'lock' },
+  { key: 'preferences', label: '推荐偏好', icon: 'spark' },
   { key: 'data', label: '数据与备份', icon: 'folder' },
   { key: 'about', label: '关于与更新', icon: 'spark' },
 ]
@@ -35,6 +35,7 @@ const settings = reactive({
   update_check: true, semantic_search: true,
   reminder_enabled: true, reminder_morning: '09:00', reminder_evening: '20:00',
   feed_enabled: false, feed_brief_time: '08:30', feed_daily_push: true, feed_use_interest: true,
+  interest_topics: [], blocked_topics: [],
   hot_enabled: true, hot_interval_hours: 2,
 })
 const keyForm = reactive({ key: '', model: '', base_url: '' })
@@ -117,6 +118,7 @@ async function refreshAll() {
     config.value = await api.config()
     const s = await api.settings()
     if (s) Object.assign(settings, s)
+    syncPrefForm()
     if (config.value) {
       if (!keyTouched.model && !keyForm.model) keyForm.model = config.value.model || ''
       if (!keyTouched.base_url && !keyForm.base_url) keyForm.base_url = config.value.base_url || ''
@@ -273,15 +275,53 @@ const rsshub = reactive({ instance: '', route: '', params: {} })
 const rsshubResult = ref(null)
 const rsshubTesting = ref(false)
 const rsshubOpen = ref(false)
-const bili = reactive({ input: '', busy: false })
-const biliInstance = ref('')
-const accounts = ref([])
-const accountBusy = ref('')
-const followed = ref([])
-const followedLoading = ref(false)
-const rsshubDefaultUrl = ref('')
 const filters = ref({})
 const filterOpen = ref({})
+
+// 推荐偏好：关心/不关心主题用逗号或换行分隔
+const prefForm = reactive({ interest: '', blocked: '' })
+const mutedFeed = ref([])
+const mutedHot = ref([])
+
+function topicsToText(list) {
+  return (Array.isArray(list) ? list : []).join('\n')
+}
+function textToTopics(text) {
+  return String(text || '')
+    .split(/[,，、\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+function syncPrefForm() {
+  prefForm.interest = topicsToText(settings.interest_topics)
+  prefForm.blocked = topicsToText(settings.blocked_topics)
+}
+async function savePreference() {
+  settings.interest_topics = textToTopics(prefForm.interest)
+  settings.blocked_topics = textToTopics(prefForm.blocked)
+  try {
+    const saved = await api.saveSettings({ ...settings, theme: themePref.value })
+    if (saved) Object.assign(settings, saved)
+    syncPrefForm()
+    notify('推荐偏好已保存，下次打分生效', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+async function loadMuted() {
+  mutedFeed.value = (await api.mutedList('feed').catch(() => [])) || []
+  mutedHot.value = (await api.mutedList('hot').catch(() => [])) || []
+}
+async function restoreMuted(kind, ref) {
+  try {
+    await api.restoreMuted(kind, ref)
+    notify('已恢复', 'ok')
+    await loadMuted()
+    if (kind === 'feed') await loadFeeds()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
 
 const rsshubTemplates = computed(() => catalog.value.routes || [])
 const currentRoute = computed(() => rsshubTemplates.value.find((r) => r.route === rsshub.route))
@@ -327,95 +367,6 @@ const addedURLs = computed(() => new Set(feeds.value.map((f) => f.url)))
 
 function goHot() {
   if (navigate) navigate('hot')
-}
-
-async function subscribeBili() {
-  const input = bili.input.trim()
-  if (!input) { notify('请粘贴 UP 主空间链接，或直接填 UID', 'error'); return }
-  bili.busy = true
-  try {
-    const res = await api.subscribeBilibili(input, biliInstance.value)
-    if (res && res.ok === false) {
-      notify(`订阅失败：${res.error}`, 'error')
-    } else {
-      notify('已订阅，下次抓取就会包含他的更新', 'ok')
-      bili.input = ''
-      await loadFeeds()
-    }
-  } catch (err) {
-    notify(formatError(err), 'error')
-  } finally {
-    bili.busy = false
-  }
-}
-
-async function loadAccounts() {
-  try {
-    accounts.value = (await api.accountStatuses()) || []
-  } catch (_) { /* 绑定未就绪时静默 */ }
-}
-
-async function login(p) {
-  accountBusy.value = p.key
-  try {
-    await api.loginPlatform(p.key)
-    notify(`已登录${p.name}`, 'ok')
-    await loadAccounts()
-  } catch (err) {
-    notify(formatError(err), 'error')
-  } finally {
-    accountBusy.value = ''
-  }
-}
-
-async function logout(p) {
-  const ok = await confirm({
-    title: `退出${p.name}`,
-    message: `清除本机保存的${p.name}登录凭据？之后需要重新登录。`,
-    confirmText: '清除',
-    danger: true,
-  })
-  if (!ok) return
-  accountBusy.value = p.key
-  try {
-    await api.logoutPlatform(p.key)
-    notify(`已清除${p.name}的凭据`, 'ok')
-    await loadAccounts()
-  } catch (err) {
-    notify(formatError(err), 'error')
-  } finally {
-    accountBusy.value = ''
-  }
-}
-
-async function loadFollowed(p) {
-  followedLoading.value = true
-  followed.value = []
-  try {
-    followed.value = (await api.followedCreators(p.key)) || []
-    if (!followed.value.length) notify('没有读取到关注的 UP 主', 'error')
-  } catch (err) {
-    notify(formatError(err), 'error')
-  } finally {
-    followedLoading.value = false
-  }
-}
-
-async function subscribeAllFollowed() {
-  const ok = await confirm({
-    title: '订阅全部关注',
-    message: `把读取到的 ${followed.value.length} 个 UP 主全部加成订阅源？已有的会自动跳过。`,
-    confirmText: '订阅',
-  })
-  if (!ok) return
-  try {
-    const n = await api.subscribeFollowed('bilibili', [], biliInstance.value)
-    notify(n > 0 ? `新增 ${n} 个订阅源` : '这些 UP 主都已经订阅过了', 'ok')
-    await loadFeeds()
-    followed.value = []
-  } catch (err) {
-    notify(formatError(err), 'error')
-  }
 }
 
 async function loadFeeds() {
@@ -830,8 +781,7 @@ async function quitApp() {
 onMounted(() => {
   refreshAll()
   loadFeeds()
-  loadAccounts()
-  api.rsshubDefault().then((u) => { rsshubDefaultUrl.value = u || '' }).catch(() => {})
+  loadMuted()
   if (window.runtime?.EventsOn) window.runtime.EventsOn('ocr-progress', onOCRProgress)
 })
 onBeforeUnmount(() => {
@@ -1120,32 +1070,6 @@ onBeforeUnmount(() => {
 
           <div class="divider"></div>
 
-          <h3 style="margin:0 0 4px">关注的人</h3>
-          <p class="panel-sub" style="margin:0 0 10px">
-            粘贴 B站 UP 主的空间链接（或直接填 UID），以后他的新投稿会像订阅一样抓下来。
-          </p>
-          <div class="row wrap" style="gap:10px">
-            <input
-              v-model="bili.input" class="input" style="flex:1; min-width:260px"
-              placeholder="https://space.bilibili.com/2267573 或 2267573"
-              aria-label="B站 UP 主空间链接或 UID"
-              @keyup.enter="subscribeBili"
-            />
-            <button class="btn sm" :disabled="bili.busy" @click="subscribeBili">
-              {{ bili.busy ? '订阅中…' : '订阅' }}
-            </button>
-          </div>
-          <div class="small muted" style="margin-top:6px">
-            通过 RSSHub 获取。默认用内置公共实例；它被限流时可换自己的实例：
-            <input
-              v-model="biliInstance" class="input inline-input"
-              :placeholder="'默认 ' + (rsshubDefaultUrl || 'https://rsshub.liumingye.cn')"
-              aria-label="RSSHub 实例（可选）"
-            />
-          </div>
-
-          <div class="divider"></div>
-
           <h3 style="margin:0 0 8px">已订阅</h3>
           <div v-if="!feeds.length" class="small muted">还没有订阅源。从下面的「内置源」挑几个，或自己填一个 RSS 地址。</div>
           <div v-for="f in feeds" :key="f.id" class="feed-row">
@@ -1326,73 +1250,57 @@ onBeforeUnmount(() => {
           </ul>
         </section>
 
-        <!-- 账号 -->
-        <section v-if="active === 'accounts'" class="panel">
+        <!-- 推荐偏好 -->
+        <section v-if="active === 'preferences'" class="panel">
           <div class="panel-head">
             <div>
-              <h3>账号登录</h3>
-              <p class="panel-sub">登录后可以读取你的关注列表，并把关注的 UP 主一键加成订阅源。</p>
+              <h3>推荐偏好</h3>
+              <p class="panel-sub">告诉程序你关心什么、不关心什么。热榜与订阅都会按这里的偏好加权排序。</p>
             </div>
           </div>
 
-          <div class="notice-box">
-            <div class="small" style="font-weight:700">这些凭据存在哪里</div>
-            <ul class="small muted" style="margin:6px 0 0; padding-left:18px; line-height:1.75">
-              <li>用 Windows DPAPI 加密，仅当前 Windows 账户可解密，换机器无效。</li>
-              <li>只会发往对应平台自己的域名，不经任何第三方服务器。</li>
-              <li>不写日志、不进入备份 zip，可随时在下面清除。</li>
-            </ul>
+          <div class="field">
+            <label>我关心（每行一个，或逗号分隔）</label>
+            <textarea v-model="prefForm.interest" class="input" rows="4"
+              placeholder="例如：大模型、SQLite、前端性能（一行一个或逗号分隔）"></textarea>
+            <div class="small muted" style="margin-top:4px">命中的内容会加分，排在前面。</div>
           </div>
 
-          <div class="divider"></div>
-
-          <div v-for="a in accounts" :key="a.key" class="account-row">
-            <div class="row between wrap" style="gap:10px">
-              <div style="min-width:0">
-                <div class="row" style="gap:8px">
-                  <b>{{ a.name }}</b>
-                  <span class="pill tiny" :class="a.logged_in ? 'ok' : ''">
-                    {{ a.logged_in ? '已登录' : '未登录' }}
-                  </span>
-                  <span v-if="a.logged_in && !a.has_session" class="pill tiny warn">凭据可能失效</span>
-                </div>
-                <div v-if="a.saved_at" class="small muted">保存于 {{ a.saved_at }}</div>
-              </div>
-              <div class="row" style="gap:6px">
-                <button
-                  v-if="!a.logged_in"
-                  class="btn sm"
-                  :disabled="accountBusy === a.key"
-                  @click="login(a)"
-                >{{ accountBusy === a.key ? '等待登录…' : '登录' }}</button>
-                <template v-else>
-                  <button
-                    v-if="a.key === 'bilibili'"
-                    class="btn sm ghost"
-                    :disabled="followedLoading"
-                    @click="loadFollowed(a)"
-                  >读取关注</button>
-                  <button class="btn sm ghost danger" :disabled="accountBusy === a.key" @click="logout(a)">退出</button>
-                </template>
-              </div>
-            </div>
+          <div class="field" style="margin-top:12px">
+            <label>我不关心（命中会明显降分）</label>
+            <textarea v-model="prefForm.blocked" class="input" rows="4"
+              placeholder="例如：明星八卦、彩票、营销号（一行一个或逗号分隔）"></textarea>
           </div>
 
-          <div v-if="followed.length" class="followed-box">
-            <div class="row between wrap" style="gap:10px">
-              <b class="small">读取到 {{ followed.length }} 个关注的 UP 主</b>
-              <button class="btn sm" @click="subscribeAllFollowed">全部订阅</button>
-            </div>
-            <div class="row wrap" style="gap:6px; margin-top:8px; max-height:220px; overflow:auto">
-              <span v-for="u in followed" :key="u.mid" class="chip tiny">{{ u.name }}</span>
-            </div>
+          <div class="row wrap" style="gap:10px; margin-top:12px">
+            <button class="btn primary" @click="savePreference">保存偏好</button>
+            <label class="row small" style="gap:6px">
+              <input v-model="settings.feed_use_interest" type="checkbox" /> 也参考记忆库兴趣画像
+            </label>
           </div>
 
           <div class="divider"></div>
-          <p class="small muted" style="margin:0">
-            说明：登录只用于「读取你已有权限看到的内容」。不会发送任何消息、不会修改你的账号设置，
-            也不会把凭据用于本清单以外的用途。
+          <p class="small muted" style="margin:0 0 8px">
+            点「有用 / 没用」时，程序会自动学习相关主题：点「没用」的内容可以在下面恢复，不会永久消失。
           </p>
+          <div class="row between wrap">
+            <b class="small">已静音的订阅条目（{{ mutedFeed.length }}）</b>
+          </div>
+          <div v-if="!mutedFeed.length" class="small muted">暂无</div>
+          <div v-for="m in mutedFeed" :key="m.ref" class="muted-row">
+            <span class="muted-title">{{ m.title || ('条目 #' + m.ref) }}</span>
+            <button class="btn sm ghost" @click="restoreMuted('feed', m.ref)">恢复</button>
+          </div>
+
+          <div class="divider"></div>
+          <div class="row between wrap">
+            <b class="small">已静音的热榜（{{ mutedHot.length }}）</b>
+          </div>
+          <div v-if="!mutedHot.length" class="small muted">暂无</div>
+          <div v-for="m in mutedHot" :key="m.ref" class="muted-row">
+            <span class="muted-title">{{ m.title || m.ref }}</span>
+            <button class="btn sm ghost" @click="restoreMuted('hot', m.ref)">恢复</button>
+          </div>
         </section>
 
         <!-- 数据 -->
@@ -1524,9 +1432,9 @@ onBeforeUnmount(() => {
 }
 .preset-name { font-size: 13px; font-weight: 700; }
 .notice-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); }
-.account-row { padding: 10px 0; border-bottom: 1px dashed var(--line); }
-.account-row:last-of-type { border-bottom: none; }
-.followed-box { border: 1px dashed var(--accent-line); border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+.muted-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.muted-row:last-child { border-bottom: none; }
+.muted-title { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-input { width: 240px; display: inline-block; margin-left: 6px; padding: 2px 8px; font-size: 12px; }
 .advanced { border: 1px dashed var(--line); border-radius: 10px; padding: 10px 12px; }
 .advanced summary { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13px; font-weight: 700; list-style: none; }

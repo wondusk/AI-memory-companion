@@ -32,6 +32,10 @@ type Runner struct {
 	Client  *llm.Client
 	Now     func() time.Time
 	Profile InterestProfile
+	// 用户显式偏好：手写关心/不关心词 + 反馈习得的主题权重。
+	InterestWords []string
+	BlockedWords  []string
+	TokenWeights  map[string]float64
 }
 
 // RunAll 抓取所有启用源。client 可为 nil，此时只入库不打分。
@@ -219,7 +223,8 @@ func (r *Runner) fallbackAll() (scored, shown int, err error) {
 		if len(pending) == 0 {
 			continue
 		}
-		local := NewLocalScorer(r.Profile, ParseFilter(f.Config).Keywords)
+		local := NewLocalScorer(r.Profile, ParseFilter(f.Config).Keywords).
+			WithPreference(r.InterestWords, r.BlockedWords, r.TokenWeights)
 		for _, it := range pending {
 			score, reason := local.Score(it, f.Weight, now)
 			status := StatusScored

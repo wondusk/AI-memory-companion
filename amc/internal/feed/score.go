@@ -29,6 +29,7 @@ JSON 格式：
 - tags 是 1-3 个短标签。
 - 判断依据不足时给 0.2，不要瞎猜。
 - 保留 [人物1]、[手机1] 等脱敏占位符，不要尝试还原。
+- interest.care_topics 是用户明确关心的主题，命中要提高分数；interest.avoid_topics 是用户不关心的主题，命中要降到 0.1 以下。
 `
 
 // BatchLimit 是单次打分请求的条目上限。
@@ -38,6 +39,9 @@ const BatchLimit = 40
 type InterestProfile struct {
 	Titles []string
 	Topics []string
+	// InterestWords / BlockedWords 是用户在设置里手写的关心/不关心词。
+	InterestWords []string
+	BlockedWords  []string
 }
 
 // LoadInterest 读取高重要度节点标题与近期主题。
@@ -129,6 +133,8 @@ func ScoreBatch(client *llm.Client, profile InterestProfile, items []Item) (map[
 		"interest": map[string]any{
 			"recent_memories": profile.Titles,
 			"recent_topics":   profile.Topics,
+			"care_topics":     profile.InterestWords,
+			"avoid_topics":    profile.BlockedWords,
 		},
 		"items": payloadItems,
 	}, "", "  ")

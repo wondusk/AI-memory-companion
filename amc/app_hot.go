@@ -36,12 +36,28 @@ func (a *App) SetHotPlatform(key string, enabled bool) (bool, error) {
 	return true, a.hotStore().SetEnabled(key, enabled)
 }
 
-// HotItems 返回某平台当前榜单。
+// HotItems 返回某平台当前榜单（已静态音条目）。
 func (a *App) HotItems(platform string) ([]feed.HotItem, error) {
 	if err := a.ensureDB(); err != nil {
 		return nil, err
 	}
-	return a.hotStore().Items(strings.TrimSpace(platform))
+	platform = strings.TrimSpace(platform)
+	items, err := a.hotStore().Items(platform)
+	if err != nil {
+		return nil, err
+	}
+	muted, _ := (&feed.PreferenceStore{DB: a.db}).MutedSet("hot")
+	if len(muted) == 0 {
+		return items, nil
+	}
+	out := items[:0]
+	for _, it := range items {
+		if _, ok := muted[it.Platform+"|"+it.ID]; ok {
+			continue
+		}
+		out = append(out, it)
+	}
+	return out, nil
 }
 
 // HotAll 返回全部启用平台前十，供热榜页首屏汇总。
@@ -122,12 +138,7 @@ func (a *App) ScoreHotNow() (int, error) {
 	if len(items) == 0 {
 		return 0, nil
 	}
-	profile := feed.InterestProfile{}
-	if a.loadSettings().FeedUseInterest {
-		if p, err := feed.LoadInterest(a.db, 12); err == nil {
-			profile = p
-		}
-	}
+	pref := a.loadPreference()
 	batch := make([]feed.HotScoreItem, 0, len(items))
 	for _, it := range items {
 		batch = append(batch, feed.HotScoreItem{
@@ -139,7 +150,7 @@ func (a *App) ScoreHotNow() (int, error) {
 	if c := a.llmClient(); c != nil {
 		client = c.WithTask("feed")
 	}
-	scores, err := feed.ScoreHot(client, profile, batch)
+	scores, err := feed.ScoreHot(client, pref, batch)
 	if err != nil {
 		return 0, err
 	}
@@ -155,6 +166,24 @@ func (a *App) ScoreHotNow() (int, error) {
 		written++
 	}
 	return written, nil
+}
+
+// loadPreference 汇总用户的推荐偏好：记忆库兴趣画像 + 手写关心/不关心词 + 反馈习得主题。
+func (a *App) loadPreference() feed.HotScoreInput {
+	s := a.loadSettings()
+	in := feed.HotScoreInput{
+		InterestWords: s.InterestTopics,
+		BlockedWords:  s.BlockedTopics,
+	}
+	if s.FeedUseInterest {
+		if p, err := feed.LoadInterest(a.db, 12); err == nil {
+			in.Profile = p
+		}
+	}
+	if weights, err := (&feed.PreferenceStore{DB: a.db}).TokenWeights(); err == nil {
+		in.TokenWeights = weights
+	}
+	return in
 }
 
 // TodayPicks 保留给旧接口，等价于整合视图。
@@ -186,19 +215,20 @@ func (a *App) HotClusters(minPlatforms int) ([]feed.HotCluster, error) {
 	return kept, nil
 }
 
-// TodayIntegrated 是「整合」视图：热点事件与订阅内容统一排序。
-// 热点按覆盖平台数加权，订阅内容按打分，两边放在同一条时间线上。
+// TodayIntegrated 是「推荐」视图：只从热榜按权重生成。
+// 订阅长文在「精选」页单独查看，不混入这里的推荐。
 func (a *App) TodayIntegrated() ([]feed.HotMixEntry, error) {
 	if err := a.ensureDB(); err != nil {
 		return nil, err
 	}
 	out := []feed.HotMixEntry{}
+	muted, _ := (&feed.PreferenceStore{DB: a.db}).MutedSet("hot")
 
-	// 1. 跨平台热点事件
+	// 跨平台热点事件，按评分（含兴趣/偏好加权）排序
 	if clusters, err := a.HotClusters(1); err == nil {
-		for i, c := range clusters {
-			if i >= 25 {
-				break
+		for _, c := range clusters {
+			if isHotClusterMuted(c, muted) {
+				continue
 			}
 			out = append(out, feed.HotMixEntry{
 				Kind:     "hot",
@@ -213,21 +243,24 @@ func (a *App) TodayIntegrated() ([]feed.HotMixEntry, error) {
 		}
 	}
 
-	// 2. 订阅源精选（长文）
-	if items, err := a.feedStore().ListItems(time.Now().Format("2006-01-02"), 0.5, 0, 40); err == nil {
-		for _, it := range items {
-			out = append(out, feed.HotMixEntry{
-				Kind: "feed", Title: it.Title, Source: it.FeedName,
-				URL: it.URL, Summary: it.Body, Reason: it.Reason, Score: it.Score,
-			})
-		}
-	}
-
 	sortByScore(out)
 	if len(out) > 40 {
 		out = out[:40]
 	}
 	return out, nil
+}
+
+// isHotClusterMuted 判断聚合事件里是否所有成员都被静音。
+func isHotClusterMuted(c feed.HotCluster, muted map[string]struct{}) bool {
+	if len(muted) == 0 || len(c.Members) == 0 {
+		return false
+	}
+	for _, it := range c.Members {
+		if _, ok := muted[it.Platform+"|"+it.ID]; !ok {
+			return false
+		}
+	}
+	return true
 }
 
 func clusterSource(c feed.HotCluster) string {

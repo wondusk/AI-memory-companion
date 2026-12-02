@@ -650,19 +650,37 @@ type HotScoreItem struct {
 	Rank     int
 }
 
-// ScoreHot 给热榜条目打相关性分；client 为 nil 时按排名给兜底分。
-func ScoreHot(client *llm.Client, profile InterestProfile, items []HotScoreItem) (map[string]scoreItem, error) {
+// HotScoreInput 热榜打分输入：兴趣画像 + 显式偏好 + 习得主题权重。
+type HotScoreInput struct {
+	Profile       InterestProfile
+	InterestWords []string
+	BlockedWords  []string
+	TokenWeights  map[string]float64
+}
+
+// ScoreHot 给热榜条目打相关性分。
+// client 为 nil 时用与订阅同一套本地打分器（兴趣画像 + 关心/不关心词 + 习得主题），
+// 而不是只按名次排序——否则没配 API Key 的热榜推荐就没有任何个性化。
+func ScoreHot(client *llm.Client, in HotScoreInput, items []HotScoreItem) (map[string]scoreItem, error) {
 	out := map[string]scoreItem{}
 	if len(items) == 0 {
 		return out, nil
 	}
 	if client == nil {
+		profile := in.Profile
+		profile.InterestWords = in.InterestWords
+		profile.BlockedWords = in.BlockedWords
+		local := NewLocalScorer(profile, nil).WithPreference(in.InterestWords, in.BlockedWords, in.TokenWeights)
+		now := time.Now()
 		for _, it := range items {
-			score := 0.6 - float64(it.Rank)*0.01
-			if score < 0.2 {
-				score = 0.2
+			item := Item{Title: it.Title, Body: it.Summary}
+			score, reason := local.Score(item, 1.0, now)
+			// 热榜排名本身也是一种信号：同分时靠前的略优，幅度要小，不能盖过兴趣。
+			score += clamp(0.05-float64(it.Rank)*0.002, 0, 0.05)
+			if score > 1 {
+				score = 1
 			}
-			out[it.Platform+"|"+it.ID] = scoreItem{Score: score, Reason: "按热榜排名"}
+			out[it.Platform+"|"+it.ID] = scoreItem{Score: score, Reason: reason}
 		}
 		return out, nil
 	}
@@ -676,10 +694,13 @@ func ScoreHot(client *llm.Client, profile InterestProfile, items []HotScoreItem)
 			"summary":  textutil.Truncate(it.Summary, 200, "…"),
 		})
 	}
+	profile := in.Profile
 	body, err := json.MarshalIndent(map[string]any{
 		"interest": map[string]any{
 			"recent_memories": profile.Titles,
 			"recent_topics":   profile.Topics,
+			"care_topics":     append(profile.InterestWords, in.InterestWords...),
+			"avoid_topics":    append(profile.BlockedWords, in.BlockedWords...),
 		},
 		"items": payload,
 	}, "", "  ")
