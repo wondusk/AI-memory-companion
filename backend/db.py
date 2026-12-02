@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS segment (
@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS segment (
     text_masked TEXT NOT NULL,
     source      TEXT NOT NULL DEFAULT 'manual',
     processed   INTEGER NOT NULL DEFAULT 0 CHECK (processed IN (0, 1)),
-    document_id INTEGER
+    document_id INTEGER,
+    chat_meta   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_segment_processed ON segment(processed);
 
@@ -123,6 +124,34 @@ CREATE TABLE IF NOT EXISTS schema_meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- 群聊监听配置：用户授权监听的来源/群/关注人
+CREATE TABLE IF NOT EXISTS chat_source (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    app              TEXT NOT NULL DEFAULT 'wechat'
+                     CHECK (app IN ('wechat', 'qq')),
+    group_keyword    TEXT NOT NULL DEFAULT '',
+    contact_keyword  TEXT NOT NULL DEFAULT '',
+    priority_words   TEXT NOT NULL DEFAULT '[]',
+    min_importance   REAL NOT NULL DEFAULT 0.3
+                     CHECK (min_importance >= 0 AND min_importance <= 1),
+    enabled          INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+    created_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_source_enabled ON chat_source(enabled);
+
+-- 已提取的聊天消息指纹：避免同一消息被 OCR 重复抓取多次
+CREATE TABLE IF NOT EXISTS chat_message (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL UNIQUE,
+    app         TEXT NOT NULL DEFAULT 'wechat',
+    group_name  TEXT NOT NULL DEFAULT '',
+    sender      TEXT NOT NULL DEFAULT '',
+    text_masked TEXT NOT NULL,
+    importance  REAL NOT NULL DEFAULT 0.5,
+    first_seen  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chat_message_fp ON chat_message(fingerprint);
 """
 
 
@@ -196,6 +225,13 @@ def _migrate_v1_to_v2(conn: sqlite3.Connection) -> None:
     )
 
 
+def _migrate_v2_to_v3(conn: sqlite3.Connection) -> None:
+    """v2 -> v3：段片段新增 chat_meta 列，供聊天监听记录群名/发送者。"""
+    _add_column_if_missing(
+        conn, "segment", "chat_meta", "TEXT NOT NULL DEFAULT ''"
+    )
+
+
 def init_db(conn: sqlite3.Connection) -> None:
     had_node = _table_exists(conn, "node")
     conn.executescript(SCHEMA)
@@ -207,4 +243,7 @@ def init_db(conn: sqlite3.Connection) -> None:
     if version < 2:
         _migrate_v1_to_v2(conn)
         _write_version(conn, 2)
+    if version < 3:
+        _migrate_v2_to_v3(conn)
+        _write_version(conn, 3)
     conn.commit()
