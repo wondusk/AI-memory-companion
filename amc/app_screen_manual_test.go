@@ -33,6 +33,12 @@ func TestManualScreenshotPortableFallback(t *testing.T) {
 	case "written", "dry_run", "no-text", "unchanged", "self-window", "excluded":
 	case "ocr-failed":
 		t.Skipf("系统 OCR 不可用，跳过实跑: %s", res.Reason)
+	case "skipped_short":
+		t.Skipf("前台窗口文字过少，跳过实跑: %s", res.Reason)
+	case "no-window":
+		t.Skip("没有可读取的前台窗口，跳过实跑")
+	case "minimized":
+		t.Skip("前台窗口已最小化，跳过实跑")
 	default:
 		t.Fatalf("不应出现失败状态: %s / %s", res.Action, res.Reason)
 	}

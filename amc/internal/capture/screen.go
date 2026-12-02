@@ -14,7 +14,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
@@ -97,11 +96,6 @@ type WindowInfo struct {
 	Width     int     `json:"width"`
 	Height    int     `json:"height"`
 	Minimized bool    `json:"minimized"`
-}
-
-func utf16Ptr(s string) *uint16 {
-	p, _ := syscall.UTF16PtrFromString(s)
-	return p
 }
 
 func processName(pid uint32) string {

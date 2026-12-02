@@ -9,6 +9,12 @@ const confirm = inject('confirm')
 const navigate = inject('navigate', null)
 const themePref = inject('themePref')
 const setTheme = inject('setTheme')
+const colorMode = inject('colorMode')
+const setColorMode = inject('setColorMode')
+const glass = inject('glass')
+const setGlass = inject('setGlass')
+const radius = inject('radius')
+const setRadius = inject('setRadius')
 
 const sections = [
   { key: 'appearance', label: '外观', icon: 'sun' },
@@ -57,9 +63,16 @@ const updateText = ref('')
 const updating = ref(false)
 
 const themes = [
-  { key: 'light', label: '浅色', desc: '暖白纸感', icon: 'sun' },
-  { key: 'dark', label: '深色', desc: '夜间护眼', icon: 'moon' },
-  { key: 'system', label: '跟随系统', desc: '随 Windows 切换', icon: 'settings' },
+  { key: 'sage', label: '鼠尾草', desc: '沉静的绿' },
+  { key: 'sky', label: '晴空蓝', desc: '清透的蓝' },
+  { key: 'rose', label: '浅蔷薇', desc: '柔和的粉' },
+  { key: 'sand', label: '暖麦色', desc: '温暖的土' },
+  { key: 'lavender', label: '浅薰衣草', desc: '淡雅的紫' },
+  { key: 'mint', label: '清薄荷', desc: '清爽的绿' },
+  { key: 'apricot', label: '杏子橙', desc: '明快的橙' },
+  { key: 'ice', label: '冰川蓝', desc: '冷静的蓝' },
+  { key: 'pearl', label: '珍珠灰', desc: '中性的灰' },
+  { key: 'peach', label: '蜜桃粉', desc: '温润的粉' },
 ]
 
 const totalBytes = computed(() => models.value.reduce((sum, m) => sum + (m.bytes || 0), 0))
@@ -247,7 +260,7 @@ async function downloadSpeech() {
 
 async function savePrefs(extra = {}) {
   try {
-    await api.saveSettings({ ...settings, theme: themePref.value, ...extra })
+    await api.saveSettings({ ...settings, ...extra })
     notify('设置已保存', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
@@ -300,7 +313,7 @@ async function savePreference() {
   settings.interest_topics = textToTopics(prefForm.interest)
   settings.blocked_topics = textToTopics(prefForm.blocked)
   try {
-    const saved = await api.saveSettings({ ...settings, theme: themePref.value })
+    const saved = await api.saveSettings({ ...settings })
     if (saved) Object.assign(settings, saved)
     syncPrefForm()
     notify('推荐偏好已保存，下次打分生效', 'ok')
@@ -816,7 +829,7 @@ onBeforeUnmount(() => {
           <div class="panel-head">
             <div>
               <h3>主题</h3>
-              <p class="panel-sub">标题栏的月亮按钮可以随时快速切换；跟随系统会随 Windows 深浅色自动变化。</p>
+              <p class="panel-sub">顶栏的色点或这里的卡片都能即时切换；主题保存在本机。</p>
             </div>
           </div>
           <div class="theme-grid">
@@ -839,6 +852,33 @@ onBeforeUnmount(() => {
               </span>
               <AppIcon v-if="themePref === t.key" name="check" :size="15" />
             </button>
+          </div>
+          <div class="divider"></div>
+          <div class="row between wrap">
+            <div>
+              <div class="small" style="font-weight:700">深浅模式</div>
+              <div class="small muted">保留当前配色的色相，只切换浅色/深色。</div>
+            </div>
+            <div class="tabs" style="margin:0">
+              <button class="chip" :class="{ active: colorMode === 'light' }" @click="setColorMode('light')">浅色</button>
+              <button class="chip" :class="{ active: colorMode === 'dark' }" @click="setColorMode('dark')">深色</button>
+              <button class="chip" :class="{ active: colorMode === 'system' }" @click="setColorMode('system')">跟随系统</button>
+            </div>
+          </div>
+          <div class="divider"></div>
+          <div class="row between wrap">
+            <div>
+              <div class="small" style="font-weight:700">液态玻璃质感</div>
+              <div class="small muted">面板半透明并折射背后的壁纸，与 Lumen 一致；关闭回到实心纸面。</div>
+            </div>
+            <label class="row" style="gap:8px;cursor:pointer">
+              <input type="checkbox" :checked="glass" @change="setGlass($event.target.checked)" />
+              <span class="small">{{ glass ? '已开启' : '已关闭' }}</span>
+            </label>
+          </div>
+          <div class="field" style="margin-top:14px">
+            <label>卡片与按钮圆角 · {{ radius }}px</label>
+            <input type="range" min="0" max="28" step="1" :value="radius" @input="setRadius($event.target.value)" />
           </div>
           <div class="divider"></div>
           <div class="row between wrap">

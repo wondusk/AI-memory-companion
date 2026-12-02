@@ -167,15 +167,6 @@ func DownloadVoskModel(progress func(downloaded, total int64)) error {
 	return nil
 }
 
-// ExtractZipFile 解压本地 zip 文件。
-func ExtractZipFile(path, dest string) error {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	return extractZipBytes(data, dest)
-}
-
 // swapDir 用 src 原子替换 dst：先把 dst 改名备份，替换成功后再删除备份；
 // 替换失败则把备份改回 dst，调用方不会丢数据。
 func swapDir(src, dst, backup string) error {

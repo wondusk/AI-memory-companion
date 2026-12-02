@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -41,7 +40,6 @@ import (
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
 	"amc/internal/reminder"
-	"amc/internal/review"
 	"amc/internal/schedule"
 	"amc/internal/scheduler"
 	"amc/internal/secret"
@@ -84,6 +82,7 @@ type App struct {
 	feedMu        sync.Mutex
 	hotMu         sync.Mutex
 	windowMode    string
+	wasMaximised  bool
 	embedder      *embed.Manager
 	recorder      asr.Recording
 	audioStatus   AudioStatus
@@ -1672,6 +1671,8 @@ func (a *App) SetWindowMode(mode string) error {
 	}
 	switch mode {
 	case "pet":
+		a.wasMaximised = runtime.WindowIsMaximised(a.ctx)
+		runtime.WindowUnmaximise(a.ctx)
 		runtime.WindowSetSize(a.ctx, 540, 620)
 		runtime.WindowSetAlwaysOnTop(a.ctx, true)
 		if s := a.loadSettings(); s.PetX != 0 || s.PetY != 0 {
@@ -1682,7 +1683,11 @@ func (a *App) SetWindowMode(mode string) error {
 	case "center":
 		runtime.WindowSetSize(a.ctx, 1100, 760)
 		runtime.WindowSetAlwaysOnTop(a.ctx, false)
-		runtime.WindowCenter(a.ctx)
+		if a.wasMaximised {
+			runtime.WindowMaximise(a.ctx)
+		} else {
+			runtime.WindowCenter(a.ctx)
+		}
 	default:
 		return fmt.Errorf("未知窗口模式：%s", mode)
 	}
@@ -1710,6 +1715,13 @@ func (a *App) saveWindowPos() {
 func (a *App) Minimise() {
 	if a.ctx != nil {
 		runtime.WindowMinimise(a.ctx)
+	}
+}
+
+// ToggleMaximise 在最大化与还原之间切换。
+func (a *App) ToggleMaximise() {
+	if a.ctx != nil {
+		runtime.WindowToggleMaximise(a.ctx)
 	}
 }
 
@@ -1852,11 +1864,6 @@ func (a *App) TodoReminders() ([]memory.NodeView, error) {
 	}
 	return memory.TodoReminders(a.db, time.Now().AddDate(0, 0, 1).Format("2006-01-02"))
 }
-
-var _ = document.PendingDocumentIDs
-var _ = json.Marshal
-var _ = strconv.Itoa
-var _ = review.IntervalForStep
 
 func maskText(text string, known []string, existing map[string]string) (string, map[string]string) {
 	return privacy.Mask(text, known, existing)

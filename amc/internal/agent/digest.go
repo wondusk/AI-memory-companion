@@ -194,21 +194,6 @@ func partsPayload(parts []graph.MemoryPart) []map[string]any {
 	return out
 }
 
-func toStrings(v any) []string {
-	raw, ok := v.([]any)
-	if !ok {
-		if list, ok := v.([]string); ok {
-			return list
-		}
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		out = append(out, CleanText(item))
-	}
-	return out
-}
-
 func join(items []string, sep string) string {
 	out := ""
 	for i, item := range items {

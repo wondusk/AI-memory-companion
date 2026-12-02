@@ -238,8 +238,9 @@ function radius(n) {
 }
 
 function label(n) {
-  if (n.degree >= 2 || n.importance >= 0.7) return n.title.length > 12 ? n.title.slice(0, 12) + '…' : n.title
-  return ''
+  const t = (n.title || '').trim()
+  if (!t) return ''
+  return t.length > 14 ? t.slice(0, 14) + '…' : t
 }
 
 function selectNode(n) {
@@ -431,6 +432,10 @@ onMounted(load)
 .graph-node text {
   font-size: 10px;
   fill: var(--text-soft);
+  paint-order: stroke;
+  stroke: var(--surface);
+  stroke-width: 3px;
+  stroke-linejoin: round;
   pointer-events: none;
 }
 .graph-node:hover circle {

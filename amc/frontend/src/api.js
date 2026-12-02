@@ -71,6 +71,7 @@ export const api = {
   archiveDocument: (id, archived) => call('ArchiveDocument', id, archived),
   setMode: (mode) => call('SetWindowMode', mode),
   minimise: () => call('Minimise'),
+  toggleMaximise: () => call('ToggleMaximise'),
   hide: () => call('HideWindow'),
   quit: () => call('Quit'),
   appVersion: () => call('AppVersion'),

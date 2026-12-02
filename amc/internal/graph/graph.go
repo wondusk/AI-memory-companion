@@ -178,14 +178,6 @@ func nowString(now string) string {
 	return time.Now().Format("2006-01-02T15:04:05")
 }
 
-func runesClip(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
-		return s
-	}
-	return string(r[:n])
-}
-
 // InsertNode 插入一个节点并返回 id。
 func InsertNode(db *sql.DB, nodeType, title, content string, importance float64,
 	segmentIDs []int64, dueAt *string, now, summary string,
@@ -249,16 +241,6 @@ func AddEdge(db *sql.DB, src, dst int64, relation, now string) error {
 	return err
 }
 
-// GetNode 读取节点。
-func GetNode(db *sql.DB, id int64) (*Node, error) {
-	row := db.QueryRow("SELECT "+nodeColumns+" FROM node WHERE id = ?", id)
-	n, err := ScanNode(row)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	return n, err
-}
-
 // MergeSourceIDs 合并来源片段 id。
 func MergeSourceIDs(raw string, ids []int64) string {
 	existing := map[int64]struct{}{}
@@ -278,40 +260,6 @@ func MergeSourceIDs(raw string, ids []int64) string {
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	b, _ := json.Marshal(out)
 	return string(b)
-}
-
-// EnsureDayNode 确保当天存在 day 节点。
-func EnsureDayNode(db *sql.DB, dateStr, summary, now string) (int64, error) {
-	var id int64
-	err := db.QueryRow(
-		"SELECT id FROM node WHERE type = 'day' AND title = ? ORDER BY id LIMIT 1",
-		dateStr).Scan(&id)
-	if err == nil {
-		if summary != "" {
-			_, err = db.Exec(
-				"UPDATE node SET content = ?, summary = ?, updated_at = ?, embedding = NULL, embedding_model = '' WHERE id = ?",
-				summary, textutil.SummarizeText(summary, MaxSummaryChars), now, id)
-		}
-		return id, err
-	}
-	if err != sql.ErrNoRows {
-		return 0, err
-	}
-	content := summary
-	if content == "" {
-		content = dateStr
-	}
-	res, err := db.Exec(`
-		INSERT INTO node(
-			type, title, content, summary, importance, status,
-			source_segment_ids, created_at, updated_at,
-			step, interval_days, due_at
-		) VALUES ('day', ?, ?, ?, 1.0, 'active', '[]', ?, ?, 0, 120, NULL)`,
-		dateStr, content, textutil.SummarizeText(content, MaxSummaryChars), now, now)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 func partSegmentIDs(part MemoryPart, all []int64) []int64 {

@@ -68,15 +68,6 @@ var hotSources = []hotSource{
 	{"douban", "豆瓣在映", "https://m.douban.com/rexxar/api/v2/subject_collection/movie_showing/items?start=0&count=20", "https://m.douban.com/", parseDoubanHot},
 }
 
-// HotPlatforms 返回内置平台清单（含名称）。
-func HotPlatforms() []HotPlatform {
-	out := make([]HotPlatform, 0, len(hotSources))
-	for _, s := range hotSources {
-		out = append(out, HotPlatform{Key: s.Key, Name: s.Name, Enabled: true})
-	}
-	return out
-}
-
 func hotSourceFor(key string) (hotSource, bool) {
 	for _, s := range hotSources {
 		if s.Key == key {
@@ -602,24 +593,6 @@ func absoluteURL(base, raw string) string {
 		raw = "/" + raw
 	}
 	return strings.TrimRight(base, "/") + raw
-}
-
-// ToFeedItems 把热榜条目转成打分用的通用条目形态。
-func ToFeedItems(items []HotItem) []Item {
-	out := make([]Item, 0, len(items))
-	for _, it := range items {
-		name := nameOfPlatform(it.Platform)
-		out = append(out, Item{
-			ID:          int64(0),
-			FeedName:    name + "热榜",
-			ExternalID:  it.ID,
-			URL:         it.URL,
-			Title:       it.Title,
-			Body:        it.Summary,
-			PublishedAt: it.Fetched,
-		})
-	}
-	return out
 }
 
 // SetHotScore 写入热榜条目的相关性与理由。
