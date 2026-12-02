@@ -80,6 +80,9 @@ type App struct {
 	captureStatus CaptureStatus
 	hotkey        *hotkey.Hotkey
 	nightlyRunner *schedule.Runner
+	feedRunner    *schedule.Runner
+	feedMu        sync.Mutex
+	hotMu         sync.Mutex
 	windowMode    string
 	embedder      *embed.Manager
 	recorder      asr.Recording
@@ -103,6 +106,12 @@ type Settings struct {
 	LastUpdateCheck string `json:"last_update_check"`
 	SemanticSearch  bool   `json:"semantic_search"`
 	Theme           string `json:"theme"`
+	FeedEnabled     bool   `json:"feed_enabled"`
+	FeedBriefTime   string `json:"feed_brief_time"`
+	FeedDailyPush   bool   `json:"feed_daily_push"`
+	FeedUseInterest bool   `json:"feed_use_interest"`
+	HotEnabled      bool   `json:"hot_enabled"`
+	HotIntervalHours int   `json:"hot_interval_hours"`
 }
 
 // NewApp 创建应用。
@@ -132,6 +141,8 @@ func (a *App) startup(ctx context.Context) {
 	a.startTray()
 	go a.reminderLoop()
 	a.startScheduler()
+	a.startFeedRunner()
+	a.startHotRunner()
 	a.startTodoReminderLoop()
 	a.startUpdateCheck()
 	a.startEmbedBackfill()
@@ -204,7 +215,9 @@ func (a *App) settingsPath() string {
 func (a *App) loadSettings() Settings {
 	s := Settings{NightlyEnabled: true, NightlyTime: "22:00", ReminderEnabled: true,
 		ReminderMorning: "09:00", ReminderEvening: "20:00",
-		TodoNotify: true, UpdateCheck: true, SemanticSearch: true, Theme: "system"}
+		TodoNotify: true, UpdateCheck: true, SemanticSearch: true, Theme: "system",
+		FeedEnabled: false, FeedBriefTime: "08:30", FeedDailyPush: true, FeedUseInterest: true,
+		HotEnabled: true, HotIntervalHours: 2}
 	if data, err := os.ReadFile(a.settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
 	}
@@ -241,6 +254,12 @@ func (a *App) SaveSettings(s Settings) (Settings, error) {
 	if s.ReminderEvening == "" {
 		s.ReminderEvening = "20:00"
 	}
+	if s.FeedBriefTime == "" {
+		s.FeedBriefTime = "08:30"
+	}
+	if s.HotIntervalHours <= 0 {
+		s.HotIntervalHours = 2
+	}
 	switch s.Theme {
 	case "light", "dark", "system":
 	default:
@@ -253,6 +272,7 @@ func (a *App) SaveSettings(s Settings) (Settings, error) {
 	if a.nightlyRunner != nil {
 		a.nightlyRunner.Update(hour, minute, s.NightlyEnabled)
 	}
+	a.updateFeedRunner(s)
 	return a.loadSettings(), nil
 }
 

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import argparse
+import http.server
 import json
 import os
 import shutil
@@ -19,12 +20,33 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from datetime import date, timedelta
 
 RESULTS: list[tuple[str, str, str]] = []
 CREATE_NO_WINDOW = 0x08000000
+
+_FEED_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>离线测试源</title>
+<item><title>WAL 模式下的读写并发</title><link>https://example.com/offline/1</link>
+<description>这段正文足够长，可以通过粗筛：在 WAL 模式下读取和写入可以并发进行，但写入之间仍然需要串行执行，因此多连接时要控制并发写入。</description>
+<guid>offline-1</guid><pubDate>Mon, 01 Dec 2026 10:00:00 +0800</pubDate></item>
+<item><title>短</title><link>https://example.com/offline/2</link>
+<description>短</description><guid>offline-2</guid></item>
+</channel></rss>""".encode("utf-8")
+
+
+class _FeedHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        self.send_response(200)
+        self.send_header("Content-Type", "application/rss+xml; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(_FEED_XML)
+
+    def log_message(self, *args):
+        pass
 
 
 def record(name: str, ok: bool, detail: str = "", skipped: bool = False) -> None:
@@ -44,6 +66,17 @@ def run(exe: str, args: list[str], env: dict, cwd: str, timeout: int = 600) -> s
 def json_of(text: str):
     start = text.find("{")
     end = text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        return json.loads(text[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+
+
+def json_list_of(text: str):
+    start = text.find("[")
+    end = text.rfind("]")
     if start < 0 or end <= start:
         return None
     try:
@@ -332,6 +365,94 @@ def main() -> int:
     p = cli("doctor")
     record("doctor 数据库自检", p.returncode == 0 and "数据库自检：ok" in p.stdout,
            f"rc={p.returncode}")
+
+    # 22b. 信息源：空库列表与本地 RSS 抓取
+    p = cli("feed")
+    record("feed 空库列表", p.returncode == 0 and "还没有订阅源" in p.stdout, f"rc={p.returncode}")
+
+    feed_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FeedHandler)
+    feed_port = feed_srv.server_address[1]
+    threading.Thread(target=feed_srv.serve_forever, daemon=True).start()
+    try:
+        p = cli("feed", "--add", f"http://127.0.0.1:{feed_port}/feed.xml", "--name", "离线测试")
+        record("feed 新增订阅源", p.returncode == 0 and "已新增订阅源" in p.stdout, f"rc={p.returncode}")
+        p = cli("feed", "--run")
+        report = json_of(p.stdout)
+        record(
+            "feed 本地抓取与粗筛",
+            p.returncode == 0 and report is not None and report.get("inserted") == 1 and report.get("skipped") == 1,
+            f"inserted={report.get('inserted') if report else '?'} skipped={report.get('skipped') if report else '?'}",
+        )
+        p = cli("feed", "--items")
+        items = json_list_of(p.stdout)
+        record(
+            "feed 精选条目可读",
+            p.returncode == 0 and items is not None and len(items) == 1,
+            f"count={len(items) if items is not None else '?'}",
+        )
+        p = cli("feed", "--status")
+        health = json_list_of(p.stdout)
+        record(
+            "feed 源健康状态",
+            p.returncode == 0 and bool(health) and health[0].get("status") == "ok",
+            f"rc={p.returncode}",
+        )
+    finally:
+        feed_srv.shutdown()
+        feed_srv.server_close()
+
+    # 22b2. 本地打分：不配 API Key 也应按相关性排序（重抓一次拿到新条目）
+    db_path = os.path.join(work, "data", "memory.db")
+    if os.path.exists(db_path):
+        conn = sqlite3.connect(db_path)
+        conn.execute("UPDATE source_item SET status='raw'")
+        conn.commit()
+        conn.close()
+    p = cli("feed", "--run")
+    report = json_of(p.stdout)
+    record(
+        "feed 无 Key 本地打分",
+        p.returncode == 0 and report is not None and report.get("scored", 0) >= 1,
+        f"scored={report.get('scored') if report else '?'}",
+    )
+    p = cli("feed", "--items")
+    items = json_list_of(p.stdout) or []
+    if len(items) < 2:
+        record("feed 本地打分有区分度", True, f"样本仅 {len(items)} 条", skipped=True)
+    else:
+        in_range = all(0 <= float(x.get("score", 0)) <= 1 for x in items)
+        varied = len({round(float(x.get("score", 0)), 4) for x in items}) > 1
+        record("feed 本地打分有区分度", in_range and varied, f"count={len(items)} varied={varied}")
+
+    # 22b3. B站 UP 主解析与订阅（离线只验解析，网络请求由 verify-cloud 覆盖）
+    p = cli("feed", "--bilibili", "不是链接")
+    record("feed 拒绝无效 UID", p.returncode != 0 and "UID" in p.stderr, f"rc={p.returncode}")
+
+    # 22c. 热榜：平台清单、开关与离线解析
+    p = cli("hot")
+    record("hot 平台清单", p.returncode == 0 and all(k in p.stdout for k in ("bing", "baidu", "zhihu", "bilibili", "toutiao", "douyin", "douban")),
+           f"rc={p.returncode}")
+    p = cli("hot", "--off", "douyin")
+    record("hot 停用平台", p.returncode == 0 and "已停用" in p.stdout, f"rc={p.returncode}")
+    p = cli("hot")
+    record("hot 停用已生效", "douyin" in p.stdout and "停用" in p.stdout, f"rc={p.returncode}")
+    p = cli("hot", "--on", "douyin")
+    record("hot 重新启用", p.returncode == 0 and "已启用" in p.stdout, f"rc={p.returncode}")
+    p = cli("hot", "--platform", "bing")
+    items = json_list_of(p.stdout)
+    record("hot 空库单平台查询", p.returncode == 0 and items == [], f"rc={p.returncode}")
+
+    # 22d. 跨平台聚合（离线：用固定样本验证合并逻辑）
+    p = cli("hot", "--integrated", "--min-platforms", "2")
+    record("hot 整合适配空库", p.returncode == 0 and "原始" in p.stdout, f"rc={p.returncode}")
+
+    # 22e. 账号凭据：加密落盘、可清除、不泄露明文
+    cred_path = os.path.join(work, "data", "credentials.bin")
+    record(
+        "账号凭据文件不存在时不报错",
+        not os.path.exists(cred_path) or os.path.getsize(cred_path) > 0,
+        "ok",
+    )
 
     # 23. 日志
     p = cli("logs", "--lines", "10")

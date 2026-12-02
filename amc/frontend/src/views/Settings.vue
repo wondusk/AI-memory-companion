@@ -6,6 +6,7 @@ import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
 const confirm = inject('confirm')
+const navigate = inject('navigate', null)
 const themePref = inject('themePref')
 const setTheme = inject('setTheme')
 
@@ -14,6 +15,8 @@ const sections = [
   { key: 'models', label: '模型与存储', icon: 'chip' },
   { key: 'api', label: 'API 与连接', icon: 'key' },
   { key: 'automation', label: '自动化与提醒', icon: 'clock' },
+  { key: 'feeds', label: '信息源', icon: 'spark' },
+  { key: 'accounts', label: '账号', icon: 'lock' },
   { key: 'data', label: '数据与备份', icon: 'folder' },
   { key: 'about', label: '关于与更新', icon: 'spark' },
 ]
@@ -31,6 +34,8 @@ const settings = reactive({
   nightly_enabled: true, nightly_time: '22:00', todo_notify: true,
   update_check: true, semantic_search: true,
   reminder_enabled: true, reminder_morning: '09:00', reminder_evening: '20:00',
+  feed_enabled: false, feed_brief_time: '08:30', feed_daily_push: true, feed_use_interest: true,
+  hot_enabled: true, hot_interval_hours: 2,
 })
 const keyForm = reactive({ key: '', model: '', base_url: '' })
 const keyTouched = reactive({ model: false, base_url: false })
@@ -253,6 +258,368 @@ async function saveSchedule() {
   await savePrefs()
 }
 
+// ===== 信息源 =====
+const feeds = ref([])
+const feedHealth = ref([])
+const feedForm = reactive({ kind: 'rss', name: '', url: '', min_score: 0.6, daily_cap: 30 })
+const feedTesting = ref(false)
+const feedTestResult = ref(null)
+const feedBusy = ref('')
+const feedRunning = ref(false)
+const catalog = ref({ presets: [], routes: [] })
+const catalogCategory = ref('')
+const presetBusy = ref('')
+const rsshub = reactive({ instance: '', route: '', params: {} })
+const rsshubResult = ref(null)
+const rsshubTesting = ref(false)
+const rsshubOpen = ref(false)
+const bili = reactive({ input: '', busy: false })
+const biliInstance = ref('')
+const accounts = ref([])
+const accountBusy = ref('')
+const followed = ref([])
+const followedLoading = ref(false)
+const rsshubDefaultUrl = ref('')
+const filters = ref({})
+const filterOpen = ref({})
+
+const rsshubTemplates = computed(() => catalog.value.routes || [])
+const currentRoute = computed(() => rsshubTemplates.value.find((r) => r.route === rsshub.route))
+const routeParams = computed(() => currentRoute.value?.params || [])
+
+function keyPlaceholder(name) {
+  return name === 'uid' ? '账号 / 用户 UID' : name
+}
+
+const routePath = computed(() => {
+  if (!rsshub.route) return ''
+  return rsshub.route.replace(/:([A-Za-z_]+)/g, (m, name) => {
+    const v = (rsshub.params?.[name] || '').trim()
+    return v || m
+  })
+})
+
+const missingParams = computed(() => {
+  if (!rsshub.route) return []
+  return routeParams.value.filter((n) => !(rsshub.params?.[n] || '').trim())
+})
+
+const builtURL = computed(() => {
+  const inst = rsshub.instance.trim().replace(/\/+$/, '')
+  if (!inst || !routePath.value) return ''
+  return inst + (routePath.value.startsWith('/') ? routePath.value : '/' + routePath.value)
+})
+
+const presetCategories = computed(() => [...new Set((catalog.value.presets || []).map((p) => p.category))])
+
+const presetGroups = computed(() => {
+  const groups = []
+  for (const p of catalog.value.presets || []) {
+    let g = groups.find((x) => x.name === p.category)
+    if (!g) { g = { name: p.category, items: [] }; groups.push(g) }
+    g.items.push(p)
+  }
+  if (catalogCategory.value) return groups.filter((g) => g.name === catalogCategory.value)
+  return groups
+})
+
+const addedURLs = computed(() => new Set(feeds.value.map((f) => f.url)))
+
+function goHot() {
+  if (navigate) navigate('hot')
+}
+
+async function subscribeBili() {
+  const input = bili.input.trim()
+  if (!input) { notify('请粘贴 UP 主空间链接，或直接填 UID', 'error'); return }
+  bili.busy = true
+  try {
+    const res = await api.subscribeBilibili(input, biliInstance.value)
+    if (res && res.ok === false) {
+      notify(`订阅失败：${res.error}`, 'error')
+    } else {
+      notify('已订阅，下次抓取就会包含他的更新', 'ok')
+      bili.input = ''
+      await loadFeeds()
+    }
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    bili.busy = false
+  }
+}
+
+async function loadAccounts() {
+  try {
+    accounts.value = (await api.accountStatuses()) || []
+  } catch (_) { /* 绑定未就绪时静默 */ }
+}
+
+async function login(p) {
+  accountBusy.value = p.key
+  try {
+    await api.loginPlatform(p.key)
+    notify(`已登录${p.name}`, 'ok')
+    await loadAccounts()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    accountBusy.value = ''
+  }
+}
+
+async function logout(p) {
+  const ok = await confirm({
+    title: `退出${p.name}`,
+    message: `清除本机保存的${p.name}登录凭据？之后需要重新登录。`,
+    confirmText: '清除',
+    danger: true,
+  })
+  if (!ok) return
+  accountBusy.value = p.key
+  try {
+    await api.logoutPlatform(p.key)
+    notify(`已清除${p.name}的凭据`, 'ok')
+    await loadAccounts()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    accountBusy.value = ''
+  }
+}
+
+async function loadFollowed(p) {
+  followedLoading.value = true
+  followed.value = []
+  try {
+    followed.value = (await api.followedCreators(p.key)) || []
+    if (!followed.value.length) notify('没有读取到关注的 UP 主', 'error')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    followedLoading.value = false
+  }
+}
+
+async function subscribeAllFollowed() {
+  const ok = await confirm({
+    title: '订阅全部关注',
+    message: `把读取到的 ${followed.value.length} 个 UP 主全部加成订阅源？已有的会自动跳过。`,
+    confirmText: '订阅',
+  })
+  if (!ok) return
+  try {
+    const n = await api.subscribeFollowed('bilibili', [], biliInstance.value)
+    notify(n > 0 ? `新增 ${n} 个订阅源` : '这些 UP 主都已经订阅过了', 'ok')
+    await loadFeeds()
+    followed.value = []
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function loadFeeds() {
+  try {
+    const [list, health, cat] = await Promise.all([
+      api.feeds().catch(() => []),
+      api.feedStatus().catch(() => []),
+      api.feedCatalog().catch(() => null),
+    ])
+    feeds.value = list || []
+    feedHealth.value = health || []
+    if (cat) catalog.value = cat
+    const f = await api.feedFilters().catch(() => [])
+    const map = {}
+    for (const x of f || []) map[x.feed_id] = x
+    filters.value = map
+  } catch (_) { /* 绑定未就绪时静默 */ }
+}
+
+async function addPreset(preset) {
+  presetBusy.value = preset.url
+  try {
+    const res = await api.addPresetFeed(preset)
+    if (res && res.ok === false) {
+      notify(`「${preset.name}」暂时抓不到：${res.error}`, 'error')
+    } else {
+      notify(`已添加「${preset.name}」`, 'ok')
+    }
+    await loadFeeds()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    presetBusy.value = ''
+  }
+}
+
+async function testRSSHub() {
+  if (!rsshub.instance.trim()) { notify('请先填写 RSSHub 实例地址', 'error'); return }
+  if (!rsshub.route) { notify('请选择要订阅的平台路由', 'error'); return }
+  if (missingParams.value.length) {
+    notify(`请先填写：${missingParams.value.map(keyPlaceholder).join('、')}`, 'error')
+    return
+  }
+  rsshubTesting.value = true
+  rsshubResult.value = null
+  try {
+    rsshubResult.value = await api.testFeed('rss', builtURL.value, '')
+    if (rsshubResult.value && rsshubResult.value.ok === false) {
+      rsshubResult.value.error = friendlyFeedError(rsshubResult.value.error, rsshub.instance.trim())
+    }
+  } catch (err) {
+    rsshubResult.value = { ok: false, error: formatError(err) }
+  } finally {
+    rsshubTesting.value = false
+  }
+}
+
+function friendlyFeedError(msg, instance) {
+  const text = String(msg || '')
+  if (/connection refused|actively refused|ECONNREFUSED|dial tcp/i.test(text) && /127\.0\.0\.1|localhost/i.test(instance)) {
+    return `连不上本地实例 ${instance}。请确认 RSSHub 已经启动（docker run -d -p 1200:1200 diygod/rsshub），或者换一个可用实例地址。`
+  }
+  if (/context deadline exceeded|timeout|Client\.Timeout/i.test(text)) {
+    return '实例响应超时：可能网络不通或实例负载过高，可换一个实例或稍后重试。'
+  }
+  if (/HTTP 503/.test(text)) {
+    return '实例返回 503：这个路由需要完整浏览器或登录态，建议自建 RSSHub 实例。'
+  }
+  if (/HTTP 404/.test(text)) {
+    return '实例返回 404：路由不存在或该实例不支持这个平台。'
+  }
+  return text
+}
+
+async function addRSSHub() {
+  if (!rsshubResult.value?.ok) { notify('请先检测通过再添加', 'error'); return }
+  const label = currentRoute.value?.label || 'RSSHub'
+  const suffix = routeParams.value.map((n) => (rsshub.params?.[n] || '').trim()).filter(Boolean).join(' ')
+  const name = suffix ? `${label} ${suffix}` : label
+  rsshubTesting.value = true
+  try {
+    const res = await api.addPresetFeed({ name, url: builtURL.value, kind: 'rss' })
+    if (res && res.ok === false) notify(`添加失败：${res.error}`, 'error')
+    else notify(`已添加「${name}」`, 'ok')
+    rsshubResult.value = null
+    rsshub.params = {}
+    await loadFeeds()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    rsshubTesting.value = false
+  }
+}
+
+function healthOf(id) {
+  return feedHealth.value.find((h) => h.feed_id === id) || null
+}
+
+async function testFeed() {
+  if (!feedForm.url.trim()) { notify('请填写源地址', 'error'); return }
+  feedTesting.value = true
+  feedTestResult.value = null
+  try {
+    feedTestResult.value = await api.testFeed('rss', feedForm.url.trim(), '')
+  } catch (err) {
+    feedTestResult.value = { ok: false, error: formatError(err) }
+  } finally {
+    feedTesting.value = false
+  }
+}
+
+async function addFeed() {
+  if (!feedTestResult.value?.ok) { notify('请先检测通过再添加', 'error'); return }
+  feedBusy.value = 'add'
+  try {
+    await api.createFeed({ ...feedForm, kind: 'rss', enabled: true })
+    notify('已添加订阅源', 'ok')
+    feedForm.name = ''
+    feedForm.url = ''
+    feedTestResult.value = null
+    await loadFeeds()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    feedBusy.value = ''
+  }
+}
+
+async function toggleFeed(f) {
+  feedBusy.value = 'toggle-' + f.id
+  try {
+    await api.updateFeed({ ...f, enabled: !f.enabled })
+    await loadFeeds()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    feedBusy.value = ''
+  }
+}
+
+async function setFeedThreshold(f, value) {
+  const v = Number(value)
+  if (Number.isNaN(v)) return
+  try {
+    await api.updateFeed({ ...f, min_score: v })
+    await loadFeeds()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function saveFilter(f, kind, value) {
+  const cur = filters.value[f.id] || { keywords: [], blocked: [] }
+  const list = String(value || '').split(/[,，\n]/).map((x) => x.trim()).filter(Boolean)
+  const keywords = kind === 'keywords' ? list : (cur.keywords || [])
+  const blocked = kind === 'blocked' ? list : (cur.blocked || [])
+  try {
+    await api.setFeedFilter(f.id, keywords, blocked)
+    filters.value = { ...filters.value, [f.id]: { ...cur, feed_id: f.id, keywords, blocked } }
+    notify('过滤规则已保存', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function removeFeed(f) {
+  const ok = await confirm({
+    title: '删除订阅源',
+    message: `删除「${f.name}」及其已抓取的条目？已存入记忆库的内容不受影响。`,
+    confirmText: '删除',
+    danger: true,
+  })
+  if (!ok) return
+  try {
+    await api.deleteFeed(f.id)
+    notify('已删除', 'ok')
+    await loadFeeds()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function runFeedNow() {
+  feedRunning.value = true
+  try {
+    const r = await api.runFeed()
+    const parts = []
+    if (r?.inserted) parts.push(`新增 ${r.inserted} 条`)
+    if (r?.shown) parts.push(`精选 ${r.shown} 条`)
+    notify(parts.length ? '抓取完成：' + parts.join('，') : '抓取完成，暂无新内容', 'ok')
+    if (r?.errors?.length) notify(r.errors[0], 'error')
+    await loadFeeds()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    feedRunning.value = false
+  }
+}
+
+async function saveFeedPrefs() {
+  await savePrefs()
+  await loadFeeds()
+}
+
 async function saveKey() {
   if (!keyForm.key.trim() && !config.value?.has_key) { notify('请填写 API key', 'error'); return }
   busy.value = 'key'
@@ -462,6 +829,9 @@ async function quitApp() {
 
 onMounted(() => {
   refreshAll()
+  loadFeeds()
+  loadAccounts()
+  api.rsshubDefault().then((u) => { rsshubDefaultUrl.value = u || '' }).catch(() => {})
   if (window.runtime?.EventsOn) window.runtime.EventsOn('ocr-progress', onOCRProgress)
 })
 onBeforeUnmount(() => {
@@ -703,11 +1073,326 @@ onBeforeUnmount(() => {
           <div class="divider"></div>
           <div class="row between wrap">
             <div>
+              <div class="small" style="font-weight:700">热榜自动刷新</div>
+              <div class="small muted">定期抓取各平台热榜；具体抓哪些平台在「热榜」页勾选。</div>
+            </div>
+            <div class="row" style="gap:8px">
+              <input v-model="settings.hot_enabled" type="checkbox" style="width:auto" aria-label="热榜自动刷新" />
+              <select v-model.number="settings.hot_interval_hours" style="width:100px" aria-label="刷新间隔">
+                <option :value="1">每 1 小时</option>
+                <option :value="2">每 2 小时</option>
+                <option :value="4">每 4 小时</option>
+                <option :value="8">每 8 小时</option>
+              </select>
+              <button class="btn sm" @click="savePrefs()">保存</button>
+            </div>
+          </div>
+          <div class="divider"></div>
+          <div class="row between wrap">
+            <div>
               <div class="small" style="font-weight:700">复习提醒</div>
               <div class="small muted">每天 09:00 / 20:00 检查到期卡片并通知。</div>
             </div>
             <span class="pill">{{ settings.reminder_enabled === false ? '已关闭' : '已开启' }}</span>
           </div>
+        </section>
+
+        <!-- 信息源 -->
+        <section v-if="active === 'feeds'" class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>订阅源</h3>
+              <p class="panel-sub">定时的长文来源：抓取后本地脱敏、按重要性打分，认可的内容可存进记忆库。</p>
+            </div>
+            <span class="pill" :class="settings.feed_enabled ? 'ok' : ''">{{ settings.feed_enabled ? '已开启' : '已关闭' }}</span>
+          </div>
+
+          <div class="row wrap" style="gap:10px">
+            <label class="row small" style="gap:6px"><input v-model="settings.feed_enabled" type="checkbox" /> 每天自动抓取</label>
+            <input v-model="settings.feed_brief_time" type="time" style="width:130px" aria-label="每日精选时间" />
+            <label class="row small" style="gap:6px"><input v-model="settings.feed_daily_push" type="checkbox" /> 发送精选通知</label>
+            <label class="row small" style="gap:6px"><input v-model="settings.feed_use_interest" type="checkbox" /> 参考兴趣画像</label>
+            <button class="btn sm" @click="saveFeedPrefs">保存</button>
+            <button class="btn sm ghost" :disabled="feedRunning" @click="runFeedNow">
+              {{ feedRunning ? '抓取中…' : '立即抓取' }}
+            </button>
+          </div>
+
+          <div class="divider"></div>
+
+          <h3 style="margin:0 0 4px">关注的人</h3>
+          <p class="panel-sub" style="margin:0 0 10px">
+            粘贴 B站 UP 主的空间链接（或直接填 UID），以后他的新投稿会像订阅一样抓下来。
+          </p>
+          <div class="row wrap" style="gap:10px">
+            <input
+              v-model="bili.input" class="input" style="flex:1; min-width:260px"
+              placeholder="https://space.bilibili.com/2267573 或 2267573"
+              aria-label="B站 UP 主空间链接或 UID"
+              @keyup.enter="subscribeBili"
+            />
+            <button class="btn sm" :disabled="bili.busy" @click="subscribeBili">
+              {{ bili.busy ? '订阅中…' : '订阅' }}
+            </button>
+          </div>
+          <div class="small muted" style="margin-top:6px">
+            通过 RSSHub 获取。默认用内置公共实例；它被限流时可换自己的实例：
+            <input
+              v-model="biliInstance" class="input inline-input"
+              :placeholder="'默认 ' + (rsshubDefaultUrl || 'https://rsshub.liumingye.cn')"
+              aria-label="RSSHub 实例（可选）"
+            />
+          </div>
+
+          <div class="divider"></div>
+
+          <h3 style="margin:0 0 8px">已订阅</h3>
+          <div v-if="!feeds.length" class="small muted">还没有订阅源。从下面的「内置源」挑几个，或自己填一个 RSS 地址。</div>
+          <div v-for="f in feeds" :key="f.id" class="feed-row">
+            <div class="row between wrap" style="gap:10px">
+              <div style="min-width:0">
+                <div class="row" style="gap:8px">
+                  <b class="feed-name">{{ f.name }}</b>
+                  <span v-if="healthOf(f.id)" class="pill tiny" :class="healthOf(f.id).status === 'error' ? 'danger' : (healthOf(f.id).stale ? 'warn' : 'ok')">
+                    {{ healthOf(f.id).status === 'error' ? '失败' : (healthOf(f.id).stale ? '久未更新' : '正常') }}
+                  </span>
+                  <span v-if="f.today" class="pill tiny">{{ f.today }} 条今日</span>
+                </div>
+                <div class="small muted mono" style="word-break:break-all">{{ f.url }}</div>
+                <div v-if="f.last_error" class="small" style="color:var(--warn)">⚠ {{ f.last_error }}</div>
+              </div>
+              <div class="row" style="gap:6px">
+                <input type="checkbox" style="width:auto" :aria-label="'启用 ' + f.name" :checked="f.enabled" @change="toggleFeed(f)" />
+                <button class="btn sm ghost danger" @click="removeFeed(f)">删除</button>
+              </div>
+            </div>
+            <div class="row wrap" style="gap:10px; margin-top:8px">
+              <label class="small muted">阈值 {{ Number(f.min_score).toFixed(2) }}</label>
+              <input
+                type="range" min="0.3" max="0.95" step="0.05"
+                :value="f.min_score" style="width:160px"
+                :aria-label="'最低分阈值 ' + f.name"
+                @change="setFeedThreshold(f, $event.target.value)"
+              />
+              <span class="small muted">每日上限 {{ f.daily_cap }}</span>
+              <span class="small muted">权重 {{ Number(f.weight).toFixed(2) }}</span>
+              <button class="btn sm ghost" @click="filterOpen = { ...filterOpen, [f.id]: !filterOpen[f.id] }">
+                {{ filterOpen[f.id] ? '收起过滤' : '关键词过滤' }}
+              </button>
+            </div>
+            <div v-if="filterOpen[f.id]" class="row wrap" style="gap:10px; margin-top:8px">
+              <input
+                class="input" style="flex:1; min-width:200px"
+                :value="(filters[f.id]?.keywords || []).join('，')"
+                placeholder="只保留包含这些词的条目（逗号分隔，留空=不过滤）"
+                :aria-label="'关键词 ' + f.name"
+                @change="saveFilter(f, 'keywords', $event.target.value)"
+              />
+              <input
+                class="input" style="flex:1; min-width:160px"
+                :value="(filters[f.id]?.blocked || []).join('，')"
+                placeholder="屏蔽词（逗号分隔）"
+                :aria-label="'屏蔽词 ' + f.name"
+                @change="saveFilter(f, 'blocked', $event.target.value)"
+              />
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="row between wrap" style="gap:10px">
+            <div>
+              <h3 style="margin:0">内置源</h3>
+              <p class="panel-sub" style="margin:4px 0 0">已实测可直接抓取的长文来源，点「添加」即可。</p>
+            </div>
+            <button class="btn sm ghost" @click="goHot">各平台实时热榜在「热榜」页 →</button>
+          </div>
+          <div v-if="catalog.presets && catalog.presets.length" class="row wrap" style="gap:6px; margin:10px 0">
+            <button class="chip" :class="{ active: !catalogCategory }" @click="catalogCategory = ''">全部</button>
+            <button
+              v-for="g in presetCategories"
+              :key="g"
+              class="chip"
+              :class="{ active: catalogCategory === g }"
+              @click="catalogCategory = g"
+            >{{ g }}</button>
+          </div>
+          <div v-for="group in presetGroups" :key="group.name" class="preset-group">
+            <div class="preset-cat">{{ group.name }}</div>
+            <div class="preset-list">
+              <div v-for="p in group.items" :key="p.url" class="preset-item">
+                <div style="min-width:0">
+                  <div class="preset-name">{{ p.name }}</div>
+                  <div class="small muted">{{ p.desc }}</div>
+                </div>
+                <button
+                  v-if="addedURLs.has(p.url)"
+                  class="btn sm ghost" disabled
+                >已添加</button>
+                <button
+                  v-else
+                  class="btn sm"
+                  :disabled="presetBusy === p.url"
+                  @click="addPreset(p)"
+                >{{ presetBusy === p.url ? '检测中…' : '添加' }}</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <h3 style="margin:0 0 4px">添加自己的源</h3>
+          <p class="panel-sub" style="margin:0 0 10px">填 RSS / Atom 地址，可以是博客、播客或任何支持订阅的站点。</p>
+          <div class="col" style="gap:10px">
+            <div class="row wrap" style="gap:10px">
+              <input v-model="feedForm.name" class="input" style="width:160px" placeholder="显示名（可选）" aria-label="显示名" />
+              <input
+                v-model="feedForm.url" class="input" style="flex:1; min-width:220px"
+                placeholder="https://example.com/feed.xml"
+                aria-label="源地址"
+              />
+              <button class="btn sm ghost" :disabled="feedTesting" @click="testFeed">{{ feedTesting ? '检测中…' : '检测' }}</button>
+              <button class="btn sm" :disabled="!feedTestResult?.ok || feedBusy === 'add'" @click="addFeed">添加</button>
+            </div>
+            <div v-if="feedTestResult" class="small" :style="{ color: feedTestResult.ok ? 'var(--ok-ink)' : 'var(--danger)' }">
+              <template v-if="feedTestResult.ok">
+                检测通过，找到 {{ feedTestResult.count }} 条<template v-if="feedTestResult.samples?.length">：{{ feedTestResult.samples.join(' / ') }}</template>
+              </template>
+              <template v-else>检测失败：{{ feedTestResult.error }}</template>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <details class="advanced" :open="rsshubOpen" @toggle="rsshubOpen = $event.target.open">
+            <summary>
+              <span>高级：订阅特定个人账号</span>
+              <span class="small muted">需要自建 RSSHub，默认收起</span>
+            </summary>
+            <p class="panel-sub" style="margin:10px 0">
+              B站 UP 主、微博、小红书等个人主页没有原生 RSS。热榜页已经能直接看各平台热门，这里只解决「只想看某一个人的更新」。
+              在自己的电脑或 NAS 上跑一个：<span class="mono">docker run -d -p 1200:1200 diygod/rsshub</span>，实例地址填 <span class="mono">http://127.0.0.1:1200</span>。
+            </p>
+            <div class="col" style="gap:10px">
+              <div class="row wrap" style="gap:10px">
+                <input
+                  v-model="rsshub.instance" class="input" style="flex:1; min-width:240px"
+                  placeholder="RSSHub 实例地址，如 http://127.0.0.1:1200" aria-label="RSSHub 实例地址"
+                />
+                <button class="btn sm ghost" @click="rsshub.instance = 'https://rsshub.liumingye.cn'">填入公共实例</button>
+              </div>
+              <div class="row wrap" style="gap:10px">
+                <select v-model="rsshub.route" style="min-width:200px" aria-label="平台路由">
+                  <option value="">选择平台</option>
+                  <option v-for="r in rsshubTemplates" :key="r.label" :value="r.route">
+                    {{ r.label }}{{ r.needsJS ? '（可能需要浏览器实例）' : '' }}
+                  </option>
+                </select>
+                <template v-for="p in routeParams" :key="p">
+                  <input
+                    v-model="rsshub.params[p]"
+                    class="input" style="width:170px"
+                    :placeholder="keyPlaceholder(p)" :aria-label="keyPlaceholder(p)"
+                  />
+                </template>
+                <button class="btn sm ghost" :disabled="rsshubTesting || !builtURL" @click="testRSSHub">
+                  {{ rsshubTesting ? '检测中…' : '检测' }}
+                </button>
+                <button class="btn sm" :disabled="!rsshubResult?.ok" @click="addRSSHub">添加</button>
+              </div>
+              <div v-if="builtURL" class="small mono muted" style="word-break:break-all">将订阅：{{ builtURL }}</div>
+              <div v-if="missingParams.length" class="small" style="color:var(--warn)">
+                还需要填写：{{ missingParams.map(keyPlaceholder).join('、') }}
+              </div>
+              <div v-if="currentRoute" class="small muted">
+                {{ currentRoute.hint }}
+                <span v-if="currentRoute.needsJS">；该路由在多数公共实例上需要完整浏览器，自建实例更稳。</span>
+                <span v-if="currentRoute.needsCookie">；可能需要实例配置登录 Cookie。</span>
+              </div>
+              <div v-if="rsshubResult" class="small" :style="{ color: rsshubResult.ok ? 'var(--ok-ink)' : 'var(--danger)' }">
+                <template v-if="rsshubResult.ok">
+                  检测通过，找到 {{ rsshubResult.count }} 条<template v-if="rsshubResult.samples?.length">：{{ rsshubResult.samples.join(' / ') }}</template>
+                </template>
+                <template v-else>检测失败：{{ rsshubResult.error }}</template>
+              </div>
+            </div>
+          </details>
+
+          <div class="divider"></div>
+          <ul class="small muted" style="margin:0; padding-left:18px; line-height:1.8">
+            <li>抓取到的正文先在本机脱敏，云端只接收脱敏文本。</li>
+            <li>精选默认不进记忆库，只有点「存入记忆库」才会参与复习。</li>
+            <li>平台热榜（必应/百度/知乎/B站/头条/抖音/豆瓣）在「热榜」页单独开关，不占用这里的订阅。</li>
+          </ul>
+        </section>
+
+        <!-- 账号 -->
+        <section v-if="active === 'accounts'" class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>账号登录</h3>
+              <p class="panel-sub">登录后可以读取你的关注列表，并把关注的 UP 主一键加成订阅源。</p>
+            </div>
+          </div>
+
+          <div class="notice-box">
+            <div class="small" style="font-weight:700">这些凭据存在哪里</div>
+            <ul class="small muted" style="margin:6px 0 0; padding-left:18px; line-height:1.75">
+              <li>用 Windows DPAPI 加密，仅当前 Windows 账户可解密，换机器无效。</li>
+              <li>只会发往对应平台自己的域名，不经任何第三方服务器。</li>
+              <li>不写日志、不进入备份 zip，可随时在下面清除。</li>
+            </ul>
+          </div>
+
+          <div class="divider"></div>
+
+          <div v-for="a in accounts" :key="a.key" class="account-row">
+            <div class="row between wrap" style="gap:10px">
+              <div style="min-width:0">
+                <div class="row" style="gap:8px">
+                  <b>{{ a.name }}</b>
+                  <span class="pill tiny" :class="a.logged_in ? 'ok' : ''">
+                    {{ a.logged_in ? '已登录' : '未登录' }}
+                  </span>
+                  <span v-if="a.logged_in && !a.has_session" class="pill tiny warn">凭据可能失效</span>
+                </div>
+                <div v-if="a.saved_at" class="small muted">保存于 {{ a.saved_at }}</div>
+              </div>
+              <div class="row" style="gap:6px">
+                <button
+                  v-if="!a.logged_in"
+                  class="btn sm"
+                  :disabled="accountBusy === a.key"
+                  @click="login(a)"
+                >{{ accountBusy === a.key ? '等待登录…' : '登录' }}</button>
+                <template v-else>
+                  <button
+                    v-if="a.key === 'bilibili'"
+                    class="btn sm ghost"
+                    :disabled="followedLoading"
+                    @click="loadFollowed(a)"
+                  >读取关注</button>
+                  <button class="btn sm ghost danger" :disabled="accountBusy === a.key" @click="logout(a)">退出</button>
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <div v-if="followed.length" class="followed-box">
+            <div class="row between wrap" style="gap:10px">
+              <b class="small">读取到 {{ followed.length }} 个关注的 UP 主</b>
+              <button class="btn sm" @click="subscribeAllFollowed">全部订阅</button>
+            </div>
+            <div class="row wrap" style="gap:6px; margin-top:8px; max-height:220px; overflow:auto">
+              <span v-for="u in followed" :key="u.mid" class="chip tiny">{{ u.name }}</span>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+          <p class="small muted" style="margin:0">
+            说明：登录只用于「读取你已有权限看到的内容」。不会发送任何消息、不会修改你的账号设置，
+            也不会把凭据用于本清单以外的用途。
+          </p>
         </section>
 
         <!-- 数据 -->
@@ -811,3 +1496,41 @@ onBeforeUnmount(() => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.feed-row {
+  padding: 10px 0;
+  border-bottom: 1px dashed var(--line);
+}
+.feed-row:last-of-type { border-bottom: none; }
+.feed-name { font-size: 13px; }
+.pill.tiny { font-size: 11px; padding: 1px 7px; }
+.preset-group { margin-bottom: 12px; }
+.preset-cat { font-size: 12px; font-weight: 700; color: var(--muted); margin: 8px 0 6px; }
+.preset-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+.preset-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.preset-name { font-size: 13px; font-weight: 700; }
+.notice-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface-2); }
+.account-row { padding: 10px 0; border-bottom: 1px dashed var(--line); }
+.account-row:last-of-type { border-bottom: none; }
+.followed-box { border: 1px dashed var(--accent-line); border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+.inline-input { width: 240px; display: inline-block; margin-left: 6px; padding: 2px 8px; font-size: 12px; }
+.advanced { border: 1px dashed var(--line); border-radius: 10px; padding: 10px 12px; }
+.advanced summary { display: flex; align-items: center; gap: 10px; cursor: pointer; font-size: 13px; font-weight: 700; list-style: none; }
+.advanced summary::-webkit-details-marker { display: none; }
+.advanced summary::before { content: "▸"; color: var(--muted); font-size: 11px; }
+.advanced[open] summary::before { content: "▾"; }
+</style>

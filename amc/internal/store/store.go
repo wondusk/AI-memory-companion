@@ -15,7 +15,7 @@ import (
 const SchemaVersion = 2
 
 // LatestSchemaVersion 是 Go 版迁移后的当前版本。
-const LatestSchemaVersion = 6
+const LatestSchemaVersion = 8
 
 var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS segment (
@@ -235,6 +235,22 @@ func InitDB(db *sql.DB) error {
 			return err
 		}
 	}
+	if *version < 7 {
+		if err := migrateV6ToV7(db); err != nil {
+			return err
+		}
+		if err := writeVersion(db, 7); err != nil {
+			return err
+		}
+	}
+	if *version < 8 {
+		if err := migrateV7ToV8(db); err != nil {
+			return err
+		}
+		if err := writeVersion(db, 8); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -305,6 +321,100 @@ func migrateV2ToV3(db *sql.DB) error {
 	}
 	_, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_document_pending ON document(status, archived, attempts)")
 	return err
+}
+
+// migrateV6ToV7 增加外部信息源：订阅源、条目，以及 segment 回指列。
+func migrateV6ToV7(db *sql.DB) error {
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS source_feed (
+		    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+		    kind          TEXT NOT NULL,
+		    name          TEXT NOT NULL,
+		    url           TEXT NOT NULL DEFAULT '',
+		    config_json   TEXT NOT NULL DEFAULT '{}',
+		    enabled       INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+		    weight        REAL NOT NULL DEFAULT 1.0,
+		    min_score     REAL NOT NULL DEFAULT 0.6,
+		    daily_cap     INTEGER NOT NULL DEFAULT 30,
+		    etag          TEXT NOT NULL DEFAULT '',
+		    last_modified TEXT NOT NULL DEFAULT '',
+		    last_fetch_at TEXT,
+		    last_status   TEXT NOT NULL DEFAULT '',
+		    last_error    TEXT NOT NULL DEFAULT '',
+		    created_at    TEXT NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS source_item (
+		    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		    feed_id      INTEGER NOT NULL REFERENCES source_feed(id) ON DELETE CASCADE,
+		    external_id  TEXT NOT NULL,
+		    url          TEXT NOT NULL DEFAULT '',
+		    author       TEXT NOT NULL DEFAULT '',
+		    title        TEXT NOT NULL DEFAULT '',
+		    body_masked  TEXT NOT NULL DEFAULT '',
+		    published_at TEXT NOT NULL,
+		    fetched_at   TEXT NOT NULL,
+		    status       TEXT NOT NULL DEFAULT 'raw'
+		                 CHECK (status IN ('raw','skipped','scored','shown','promoted','muted')),
+		    score        REAL NOT NULL DEFAULT 0,
+		    reason       TEXT NOT NULL DEFAULT '',
+		    tags         TEXT NOT NULL DEFAULT '[]',
+		    node_ids     TEXT NOT NULL DEFAULT '[]',
+		    content_hash TEXT NOT NULL DEFAULT '',
+		    UNIQUE(feed_id, external_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_source_item_day ON source_item(status, published_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_source_item_feed ON source_item(feed_id, published_at)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("信息源表迁移失败: %w", err)
+		}
+	}
+	return addColumnIfMissing(db, "segment", "source_item_id", "INTEGER")
+}
+
+// migrateV7ToV8 增加各平台热榜：平台配置与条目快照。
+func migrateV7ToV8(db *sql.DB) error {
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS hot_platform (
+		    key          TEXT PRIMARY KEY,
+		    name         TEXT NOT NULL,
+		    enabled      INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+		    last_fetch_at TEXT,
+		    last_status  TEXT NOT NULL DEFAULT '',
+		    last_error   TEXT NOT NULL DEFAULT '',
+		    item_count   INTEGER NOT NULL DEFAULT 0
+		)`,
+		`CREATE TABLE IF NOT EXISTS hot_item (
+		    platform    TEXT NOT NULL,
+		    rank        INTEGER NOT NULL,
+		    external_id TEXT NOT NULL,
+		    title       TEXT NOT NULL,
+		    url         TEXT NOT NULL DEFAULT '',
+		    summary     TEXT NOT NULL DEFAULT '',
+		    heat        TEXT NOT NULL DEFAULT '',
+		    extra       TEXT NOT NULL DEFAULT '',
+		    fetched_at  TEXT NOT NULL,
+		    score       REAL NOT NULL DEFAULT 0,
+		    reason      TEXT NOT NULL DEFAULT '',
+		    PRIMARY KEY (platform, external_id)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_hot_item_platform ON hot_item(platform, rank)`,
+		`CREATE INDEX IF NOT EXISTS idx_hot_item_fetched ON hot_item(fetched_at)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("热榜表迁移失败: %w", err)
+		}
+	}
+	// 早期版本的 hot_item 没有评分列，补上以便已有库平滑升级。
+	for _, col := range []struct{ name, ddl string }{
+		{"score", "REAL NOT NULL DEFAULT 0"},
+		{"reason", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := addColumnIfMissing(db, "hot_item", col.name, col.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {

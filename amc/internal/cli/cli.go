@@ -85,6 +85,10 @@ func Run(argv []string) int {
 		err = cmdUsage(args)
 	case "doctor":
 		err = cmdDoctor(args)
+	case "feed":
+		err = cmdFeed(args)
+	case "hot":
+		err = cmdHot(args)
 	case "index":
 		err = cmdIndex(args)
 	case "audio":
@@ -120,7 +124,7 @@ func IsCommand(name string) bool {
 	case "ingest", "list", "show", "edit", "delete", "import",
 		"nightly", "review", "chat", "ocr", "screen", "stats",
 		"demo", "transcribe", "record", "index", "audio", "logs",
-		"doc", "handwriting", "embed", "usage", "doctor":
+		"doc", "handwriting", "embed", "usage", "doctor", "feed", "hot":
 		return true
 	}
 	return false
@@ -160,6 +164,8 @@ func usage() {
   amc usage [--since 2026-11-01] [--task chat] [--csv]
   amc doctor [--restore <备份.zip>]
   amc embed [--status] [--download] [--backfill] [--limit 64]
+  amc feed [--add <RSS> --name 名称] [--remove ID] [--run] [--items] [--status] [--date 2026-12-01]
+  amc hot [--platform bing] [--refresh] [--on bing] [--off douyin]
   amc demo [--db data/demo.db]
 
 环境变量：MEMORY_DB、ANTHROPIC_AUTH_TOKEN、DEEPSEEK_MODEL`)
