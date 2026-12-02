@@ -15,6 +15,10 @@ var (
 	phoneRe  = regexp.MustCompile(`1[3-9]\d{9}`)
 	emailRe  = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	bank19Re = regexp.MustCompile(`\d{19}`)
+
+	// 采集文本规整用的两条正则提到包级，避免每次 OCR 结果都重复编译。
+	collapseSpaceRe = regexp.MustCompile(`[ \t]+`)
+	collapseBlankRe = regexp.MustCompile(`\n{3,}`)
 )
 
 var kindLabels = map[string]string{
@@ -264,8 +268,8 @@ func NormalizeCapturedText(text string) string {
 		out = append(out, r)
 	}
 	s := string(out)
-	s = regexp.MustCompile(`[ \t]+`).ReplaceAllString(s, " ")
-	s = regexp.MustCompile(`\n{3,}`).ReplaceAllString(s, "\n\n")
+	s = collapseSpaceRe.ReplaceAllString(s, " ")
+	s = collapseBlankRe.ReplaceAllString(s, "\n\n")
 	return strings.TrimSpace(s)
 }
 

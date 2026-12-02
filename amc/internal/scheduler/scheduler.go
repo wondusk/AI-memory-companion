@@ -195,9 +195,11 @@ func priority(node DueNode, today time.Time) float64 {
 	return base * (1 + 0.2*float64(node.Lapses))
 }
 
+var whitespaceRe = regexp.MustCompile(`\s+`)
+
 func fallbackCard(node DueNode) (string, string, string) {
 	cardType := CardTypeFor(node.Step)
-	snippet := strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(node.Content, " "))
+	snippet := strings.TrimSpace(whitespaceRe.ReplaceAllString(node.Content, " "))
 	if r := []rune(snippet); len(r) > 48 {
 		snippet = string(r[:48]) + "…"
 	}
