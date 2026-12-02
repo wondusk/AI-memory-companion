@@ -31,10 +31,11 @@ if ($null -eq $engine) {
     $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($lang)
 }
 if ($null -eq $engine) {
-    throw "没有可用的 Windows OCR 语言包，请在系统设置中安装中文 OCR 语言"
+    Write-Error -ErrorAction Stop "AMC_ERR_NO_WINDOWS_OCR_LANGUAGE"
 }
 
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-# 逐行输出：$result.Text 会把整屏拼成一行，导致按行的敏感过滤误杀整屏。
+# Emit one line per OCR line: $result.Text collapses the whole screen into a single
+# line, which makes per-line sensitive-content filtering drop the entire screen.
 foreach ($line in $result.Lines) { $line.Text }

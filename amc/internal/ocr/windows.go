@@ -52,7 +52,9 @@ func (e *WindowsEngine) RecognizePNG(png []byte) (string, error) {
 	}
 	scriptPath := script.Name()
 	defer os.Remove(scriptPath)
-	if _, err := script.WriteString(windowsScript); err != nil {
+	// Windows PowerShell 5.1 默认按系统 ANSI 码页解码 .ps1，无 BOM 的 UTF-8 在非中文区域会解析出错；
+	// 写入 UTF-8 BOM 让它在任何区域设置下都能正确识别脚本。
+	if _, err := script.Write(append([]byte{0xEF, 0xBB, 0xBF}, windowsScript...)); err != nil {
 		script.Close()
 		return "", err
 	}
@@ -78,9 +80,20 @@ func (e *WindowsEngine) RecognizePNG(png []byte) (string, error) {
 		if message == "" {
 			message = err.Error()
 		}
-		return "", &Error{"Windows OCR 失败: " + message}
+		return "", &Error{"Windows OCR 失败: " + translateWindowsOCRError(message)}
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// 脚本里只写 ASCII，避免 Windows PowerShell 在非中文区域按 ANSI 解码多字节字符出错。
+const errNoWindowsOCRLanguage = "AMC_ERR_NO_WINDOWS_OCR_LANGUAGE"
+
+// translateWindowsOCRError 把脚本标记码翻译成可读原因，其余原样返回。
+func translateWindowsOCRError(message string) string {
+	if strings.Contains(message, errNoWindowsOCRLanguage) {
+		return "没有可用的 Windows OCR 语言包，请在系统设置中安装中文 OCR 语言"
+	}
+	return message
 }
 
 // WindowsAvailable 检查系统 OCR 是否可用。
