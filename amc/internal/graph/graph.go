@@ -348,11 +348,10 @@ func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 	if err != nil {
 		return report, err
 	}
-	defer func() {
-		if err != nil {
-			_ = tx.Rollback()
-		}
-	}()
+	// Commit 之后的 Rollback 是安全的 no-op；这里不额外用 err 判断，
+	// 否则 err2 分支（getNodeTx/insertNodeTx）提前返回时外层 err 仍为 nil，
+	// 事务既没提交也没回滚，会一直占着连接与 SQLite 写锁。
+	defer func() { _ = tx.Rollback() }()
 
 	dayID, err := ensureDayNodeTx(tx, opt.DateStr, opt.Summary, opt.Now)
 	if err != nil {

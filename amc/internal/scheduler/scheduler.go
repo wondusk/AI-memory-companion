@@ -554,6 +554,9 @@ func DeleteNode(db *sql.DB, nodeID int64) (bool, error) {
 		summaries = append(summaries, s)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
 	for _, s := range summaries {
 		var ids []int64
 		if err := json.Unmarshal([]byte(s.ids), &ids); err != nil {

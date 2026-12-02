@@ -348,6 +348,9 @@ func deleteDocumentNodes(tx *sql.Tx, documentID int64) error {
 		summaries = append(summaries, s)
 	}
 	sumRows.Close()
+	if err := sumRows.Err(); err != nil {
+		return err
+	}
 	for _, s := range summaries {
 		var nodeIDs []int64
 		if err := json.Unmarshal([]byte(s.ids), &nodeIDs); err != nil {

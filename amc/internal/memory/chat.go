@@ -243,6 +243,9 @@ func (a *ChatAgent) listDue(limit int) (map[string]any, error) {
 		}
 		nodes = append(nodes, briefFromRow(a.DB, id, nodeType, title, summary, content, importance, due.String, updatedAt))
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	return map[string]any{"today": today, "nodes": nodes}, nil
 }
 
@@ -271,6 +274,9 @@ func (a *ChatAgent) listRecent(limit int) (map[string]any, error) {
 			return nil, err
 		}
 		nodes = append(nodes, briefFromRow(a.DB, id, nodeType, title, summary, content, importance, due.String, updatedAt))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	return map[string]any{"nodes": nodes}, nil
 }
