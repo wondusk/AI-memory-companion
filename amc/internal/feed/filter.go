@@ -2,8 +2,6 @@ package feed
 
 import (
 	"strings"
-
-	"amc/internal/textutil"
 )
 
 // FilterConfig 是粗筛规则，纯数据，方便在设置里暴露。
@@ -88,7 +86,4 @@ func Dedup(items []Fetched) []Fetched {
 	return out
 }
 
-// NearDuplicate 判断新条目是否与已有条目近似（同源转载）。
-func NearDuplicate(a, b string) bool {
-	return textutil.Similarity(a, b) >= 0.92
-}
+

@@ -333,6 +333,16 @@ def main() -> int:
     p = cli("screen", "--once", "--dry-run", "--ocr-backend", "windows", timeout=180)
     record("screen --ocr-backend windows", p.returncode == 0, f"rc={p.returncode} {(p.stderr or '').strip()[:60]}")
 
+    # 19b. 本地引擎缺失时 auto 必须回退系统 OCR（便携版主路径）
+    engines = (json_of(cli("ocr", "--list-engines").stdout or "") or {}).get("engines") or []
+    if not engines:
+        p = cli("screen", "--once", "--dry-run", timeout=180)
+        output = (p.stderr or "") + (p.stdout or "")
+        record("screen auto 回退系统 OCR（无本地引擎）", p.returncode == 0 and "回退 Windows 系统 OCR" in output,
+               f"rc={p.returncode} {output.strip()[:80]}")
+    else:
+        record("screen auto 回退系统 OCR（无本地引擎）", True, "已安装本地引擎，跳过", skipped=True)
+
     # 20. Vosk 转写（构建未启用 ASR 时跳过）
     asr_available = True
     if have_model:
@@ -424,9 +434,7 @@ def main() -> int:
         varied = len({round(float(x.get("score", 0)), 4) for x in items}) > 1
         record("feed 本地打分有区分度", in_range and varied, f"count={len(items)} varied={varied}")
 
-    # 22b3. B站 UP 主解析与订阅（离线只验解析，网络请求由 verify-cloud 覆盖）
-    p = cli("feed", "--bilibili", "不是链接")
-    record("feed 拒绝无效 UID", p.returncode != 0 and "UID" in p.stderr, f"rc={p.returncode}")
+    # 22b3. B站 UP 主解析（订阅已移除，只保留解析工具的单元覆盖在 Go 测试里）
 
     # 22c. 热榜：平台清单、开关与离线解析
     p = cli("hot")
@@ -446,13 +454,13 @@ def main() -> int:
     p = cli("hot", "--integrated", "--min-platforms", "2")
     record("hot 整合适配空库", p.returncode == 0 and "原始" in p.stdout, f"rc={p.returncode}")
 
-    # 22e. 账号凭据：加密落盘、可清除、不泄露明文
-    cred_path = os.path.join(work, "data", "credentials.bin")
-    record(
-        "账号凭据文件不存在时不报错",
-        not os.path.exists(cred_path) or os.path.getsize(cred_path) > 0,
-        "ok",
-    )
+    # 22e. 推荐偏好：热榜本地打分（无 Key）按关心/不关心词调整排序
+    cli("hot", "--refresh", timeout=180)  # 尽力抓取；离线网络不可用时下面按空表判过
+    p = cli("hot", "--score", "--interest", "大模型", "--blocked", "明星")
+    ranked = json_list_of(p.stdout)
+    ok_score = p.returncode == 0 and isinstance(ranked, list)
+    detail = f"rc={p.returncode} rows={len(ranked) if isinstance(ranked, list) else 'n/a'}"
+    record("hot --score 本地偏好打分", ok_score, detail)
 
     # 23. 日志
     p = cli("logs", "--lines", "10")

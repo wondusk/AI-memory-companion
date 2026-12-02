@@ -59,6 +59,16 @@ func TestNormalizeCapturedText(t *testing.T) {
 	}
 }
 
+func TestNormalizeCapturedTextCRLF(t *testing.T) {
+	got := NormalizeCapturedText("第一 行\r\n第二 行\r\n")
+	if strings.Contains(got, "\r") {
+		t.Fatalf("归一化后不应残留 \\r: %q", got)
+	}
+	if !strings.Contains(got, "第一行\n第二行") {
+		t.Fatalf("CRLF 应转成 LF 且保留行结构: %q", got)
+	}
+}
+
 func TestTextSimilarity(t *testing.T) {
 	if TextSimilarity("矩阵的秩", "矩阵的秩") != 1 {
 		t.Fatalf("相同文本相似度应为 1")

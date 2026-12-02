@@ -237,6 +237,9 @@ func hasBoundedMatch(text string, re *regexp.Regexp, boundary func(byte) bool) b
 
 // NormalizeCapturedText 去掉中文识别结果里字符之间多余的空格。
 func NormalizeCapturedText(text string) string {
+	// Windows OCR 经 PowerShell 输出时是 CRLF；统一成 LF，避免 \r 混进片段与提示词。
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
 	runes := []rune(text)
 	var out []rune
 	for i, r := range runes {

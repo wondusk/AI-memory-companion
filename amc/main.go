@@ -42,6 +42,7 @@ func main() {
 		MinWidth:          420,
 		MinHeight:         480,
 		Frameless:         true,
+		WindowStartState:  options.Maximised,
 		StartHidden:       hasBackgroundFlag(os.Args[1:]),
 		HideWindowOnClose: true,
 		SingleInstanceLock: &options.SingleInstanceLock{
@@ -74,9 +75,9 @@ func initialBackgroundColour(a *App) *options.RGBA {
 		theme = systemTheme()
 	}
 	if theme == "dark" {
-		return &options.RGBA{R: 23, G: 22, B: 20, A: 255}
+		return &options.RGBA{R: 27, G: 32, B: 28, A: 255}
 	}
-	return &options.RGBA{R: 246, G: 241, B: 232, A: 255}
+	return &options.RGBA{R: 246, G: 248, B: 245, A: 255}
 }
 
 func systemTheme() string {

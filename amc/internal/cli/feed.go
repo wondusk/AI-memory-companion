@@ -20,8 +20,6 @@ func cmdFeed(args []string) error {
 	name := fs.String("name", "", "订阅源显示名")
 	provider := fs.String("provider", "", "JSON 数据源预设：daily60s|history|poetry|bingwallpaper")
 	preset := fs.String("preset", "", "按内置源名称一键添加，如「历史上的今天」")
-	bili := fs.String("bilibili", "", "订阅 B 站 UP 主：UID 或空间链接")
-	instance := fs.String("rsshub", "", "RSSHub 实例地址（默认内置公共实例）")
 	remove := fs.Int64("remove", 0, "删除订阅源 ID")
 	run := fs.Bool("run", false, "立即抓取并打分")
 	items := fs.Bool("items", false, "查看某天精选")
@@ -66,25 +64,6 @@ func cmdFeed(args []string) error {
 			}
 			return fmt.Errorf("没有名为 %q 的内置源；可用：%s", *preset, strings.Join(names, "、"))
 		}
-	case strings.TrimSpace(*bili) != "":
-		uid, ok := feed.ParseBilibiliUID(*bili)
-		if !ok {
-			return fmt.Errorf("没找到 UID：可以填纯数字，或直接粘贴 UP 主空间链接")
-		}
-		inst := strings.TrimSpace(*instance)
-		if inst == "" {
-			inst = feed.DefaultRSSHub
-		}
-		url := feed.BuildRSSHubURL(inst, "/bilibili/user/video/"+uid)
-		name := "B站 UP " + uid
-		if owner := feed.FetchFeedTitle(context.Background(), url); owner != "" {
-			name = owner
-		}
-		f := feed.Feed{Kind: feed.KindRSS, Name: name, URL: url, Enabled: true, Weight: 1.4}
-		if err := s.CreateFeed(&f); err != nil {
-			return err
-		}
-		fmt.Printf("已订阅「%s」\n  地址：%s\n", name, url)
 	case *remove > 0:
 		if err := s.DeleteFeed(*remove); err != nil {
 			return err

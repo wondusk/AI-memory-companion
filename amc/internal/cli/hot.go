@@ -4,11 +4,25 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"sort"
+	"strings"
 	"time"
 
 	"amc/internal/feed"
 	"amc/internal/privacy"
 )
+
+func splitWords(csv string) []string {
+	var out []string
+	for _, w := range strings.FieldsFunc(csv, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；'
+	}) {
+		if w = strings.TrimSpace(w); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
+}
 
 // cmdHot 管理各平台热榜。
 func cmdHot(args []string) error {
@@ -19,6 +33,9 @@ func cmdHot(args []string) error {
 	off := fs.String("off", "", "停用平台")
 	integrated := fs.Bool("integrated", false, "查看整合后的热点事件（跨平台去重）")
 	minPlat := fs.Int("min-platforms", 1, "integrated 模式下只看至少 N 个平台都报道的事件")
+	score := fs.Bool("score", false, "用本地打分（兴趣+偏好）给当前热榜排序并输出")
+	interest := fs.String("interest", "", "临时关心词，逗号分隔（配合 --score）")
+	blocked := fs.String("blocked", "", "临时不关心词，逗号分隔（配合 --score）")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -48,6 +65,42 @@ func cmdHot(args []string) error {
 		report, err := (&feed.HotRunner{Store: s}).Run(ctx, nil)
 		printJSON(report)
 		return err
+	case *score:
+		items, err := s.AllItems(20)
+		if err != nil {
+			return err
+		}
+		batch := make([]feed.HotScoreItem, 0, len(items))
+		for _, it := range items {
+			batch = append(batch, feed.HotScoreItem{
+				Platform: it.Platform, ID: it.ID, Title: it.Title, Summary: it.Summary, Rank: it.Rank,
+			})
+		}
+		in := feed.HotScoreInput{
+			InterestWords: splitWords(*interest),
+			BlockedWords:  splitWords(*blocked),
+		}
+		scores, err := feed.ScoreHot(nil, in, batch)
+		if err != nil {
+			return err
+		}
+		type ranked struct {
+			Platform string  `json:"platform"`
+			Title    string  `json:"title"`
+			Rank     int     `json:"rank"`
+			Score    float64 `json:"score"`
+			Reason   string  `json:"reason"`
+		}
+		out := make([]ranked, 0, len(items))
+		for _, it := range items {
+			sc, ok := scores[it.Platform+"|"+it.ID]
+			if !ok {
+				continue
+			}
+			out = append(out, ranked{Platform: it.Platform, Title: it.Title, Rank: it.Rank, Score: sc.Score, Reason: sc.Reason})
+		}
+		sort.SliceStable(out, func(i, j int) bool { return out[i].Score > out[j].Score })
+		return printJSON(out)
 	case *integrated:
 		items, err := s.AllItems(30)
 		if err != nil {
@@ -103,9 +156,4 @@ func cmdHot(args []string) error {
 	return nil
 }
 
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}
+

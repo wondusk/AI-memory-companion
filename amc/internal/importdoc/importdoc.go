@@ -3,7 +3,6 @@ package importdoc
 
 import (
 	"archive/zip"
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"encoding/xml"
@@ -111,40 +110,6 @@ func extractPDFSections(path, title string) (string, []document.SectionInput, er
 		return "", nil, fmt.Errorf("PDF 没有可提取的文本（扫描版请先 OCR）")
 	}
 	return title, sections, nil
-}
-
-func extractPDF(path string) (string, error) {
-	f, reader, err := pdf.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("打开 PDF 失败：%w", err)
-	}
-	defer f.Close()
-	var buf bytes.Buffer
-	plain, err := reader.GetPlainText()
-	if err != nil {
-		return "", fmt.Errorf("读取 PDF 文本失败：%w", err)
-	}
-	if _, err := io.Copy(&buf, plain); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
-}
-
-func extractPDFLegacy(path string) (string, error) {
-	f, reader, err := pdf.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("打开 PDF 失败：%w", err)
-	}
-	defer f.Close()
-	var buf bytes.Buffer
-	plain, err := reader.GetPlainText()
-	if err != nil {
-		return "", fmt.Errorf("读取 PDF 文本失败：%w", err)
-	}
-	if _, err := io.Copy(&buf, plain); err != nil {
-		return "", err
-	}
-	return buf.String(), nil
 }
 
 func extractDOCX(path string) (string, error) {

@@ -105,6 +105,19 @@ func ResolveEngineDir(engine, override string) (string, string, error) {
 	return engine, dir, nil
 }
 
+// ResolveAuto 解析 auto 引擎：优先本地 Rapid/Paddle，缺失时回退 Windows 系统 OCR。
+// 发布版不捆绑本地引擎，所有截图入口都必须经过这里，否则便携版只能报“没有可用的本地 OCR”。
+func ResolveAuto() (engine, dir string, err error) {
+	name, resolvedDir, rerr := ResolveEngineDir("auto", "")
+	if rerr == nil {
+		return name, resolvedDir, nil
+	}
+	if WindowsAvailable() {
+		return "windows", "", nil
+	}
+	return "", "", &Error{"没有可用的 OCR 引擎：未安装 Rapid/Paddle，系统也没有可用的 Windows OCR 语言包"}
+}
+
 // rootDir 与 config.RootDir 保持一致（AMC_HOME > 项目目录 > exe 目录）。
 func rootDir() string {
 	return config.RootDir()

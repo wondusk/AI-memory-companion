@@ -15,7 +15,7 @@ import (
 const SchemaVersion = 2
 
 // LatestSchemaVersion 是 Go 版迁移后的当前版本。
-const LatestSchemaVersion = 8
+const LatestSchemaVersion = 9
 
 var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS segment (
@@ -251,6 +251,14 @@ func InitDB(db *sql.DB) error {
 			return err
 		}
 	}
+	if *version < 9 {
+		if err := migrateV8ToV9(db); err != nil {
+			return err
+		}
+		if err := writeVersion(db, 9); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -417,8 +425,33 @@ func migrateV7ToV8(db *sql.DB) error {
 	return nil
 }
 
-func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {
-	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+// migrateV8ToV9 增加推荐偏好：主题级正/负反馈与热榜静音。
+func migrateV8ToV9(db *sql.DB) error {
+	for _, stmt := range []string{
+		// token 是主题词（bigram 或关键词），weight 为正表示关心、负表示不关心。
+		`CREATE TABLE IF NOT EXISTS preference (
+		    token       TEXT PRIMARY KEY,
+		    weight      REAL NOT NULL DEFAULT 0,
+		    updated_at  TEXT NOT NULL
+		)`,
+		// 用户明确静音的单条内容（精选条目或热榜条目），可恢复。
+		`CREATE TABLE IF NOT EXISTS muted_item (
+		    kind        TEXT NOT NULL,
+		    ref         TEXT NOT NULL,
+		    title       TEXT NOT NULL DEFAULT '',
+		    muted_at    TEXT NOT NULL,
+		    PRIMARY KEY (kind, ref)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_muted_item_kind ON muted_item(kind)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("推荐偏好表迁移失败: %w", err)
+		}
+	}
+	return nil
+}
+
+func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {	rows, err := db.Query("PRAGMA table_info(" + table + ")")
 	if err != nil {
 		return err
 	}

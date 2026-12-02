@@ -115,7 +115,4 @@ func ParseTime(value string) (int, int, bool) {
 	return t.Hour(), t.Minute(), true
 }
 
-// FormatTime 格式化小时分钟。
-func FormatTime(hour, minute int) string {
-	return time.Date(2000, 1, 1, hour, minute, 0, 0, time.UTC).Format("15:04")
-}
+

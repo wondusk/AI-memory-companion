@@ -109,6 +109,21 @@ function openItem(it) {
   api.openURL(it.url).catch((err) => notify(formatError(err), 'error'))
 }
 
+async function feedbackIt(it, useful) {
+  const platform = it.platform || active.value
+  try {
+    await api.hotFeedback(platform, it.external_id, it.title, useful)
+    if (!useful) {
+      items.value = items.value.filter((x) => x.external_id !== it.external_id)
+      notify('已静音，可在设置 → 推荐偏好里恢复', 'ok')
+    } else {
+      notify('已记录，类似主题会更靠前', 'ok')
+    }
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
 function statusPill(p) {
   if (p.last_status === 'error') return { cls: 'danger', text: '失败' }
   if (!p.last_fetch_at) return { cls: '', text: '未抓取' }
@@ -198,14 +213,18 @@ onMounted(async () => {
       </div>
 
       <div v-else class="card list-card">
-        <div v-for="it in items" :key="it.external_id" class="hot-row" @click="openItem(it)">
+        <div v-for="it in items" :key="it.external_id" class="hot-row">
           <span class="rank" :class="{ top: it.rank <= 3 }">{{ it.rank }}</span>
-          <div class="hot-main">
+          <div class="hot-main" @click="openItem(it)">
             <div class="hot-title">{{ it.title }}</div>
             <div v-if="it.summary" class="small muted hot-sum">{{ it.summary }}</div>
             <div v-if="it.reason" class="small hot-reason">「{{ it.reason }}」</div>
           </div>
           <span v-if="heatText(it.heat)" class="small muted heat">{{ heatText(it.heat) }}</span>
+          <span class="hot-actions">
+            <button class="btn xs ghost" title="有用：类似主题会更靠前" @click.stop="feedbackIt(it, true)">有用</button>
+            <button class="btn xs ghost" title="静音：可在设置里恢复" @click.stop="feedbackIt(it, false)">没用</button>
+          </span>
         </div>
       </div>
     </div>
@@ -229,7 +248,10 @@ onMounted(async () => {
 .hot-row:hover { background: var(--surface-2); }
 .rank { width: 26px; text-align: right; font-weight: 800; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .rank.top { color: var(--accent-ink); }
-.hot-main { min-width: 0; flex: 1; }
+.hot-main { min-width: 0; flex: 1; cursor: pointer; }
+.hot-actions { display: flex; gap: 4px; opacity: 0.55; transition: opacity .15s; }
+.hot-row:hover .hot-actions { opacity: 1; }
+.btn.xs { padding: 1px 7px; font-size: 11px; }
 .hot-title { font-size: 14px; font-weight: 600; line-height: 1.45; }
 .hot-sum { margin-top: 2px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .hot-reason { margin-top: 4px; color: var(--accent-ink); }

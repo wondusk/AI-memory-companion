@@ -8,7 +8,6 @@ require (
 	github.com/bodgit/sevenzip v1.6.5
 	github.com/gen2brain/malgo v0.11.28
 	github.com/ledongthuc/pdf v0.0.0-20261125152515-e8918f005efa
-	github.com/wailsapp/go-webview2 v1.0.22
 	github.com/wailsapp/wails/v2 v2.17.1
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.63.0
@@ -49,6 +48,7 @@ require (
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	github.com/valyala/bytebufferpool v1.0.0 // indirect
 	github.com/valyala/fasttemplate v1.2.2 // indirect
+	github.com/wailsapp/go-webview2 v1.0.22 // indirect
 	go4.org v0.0.0-20260112195520-a5071408f32f // indirect
 	golang.org/x/crypto v0.57.0 // indirect
 	golang.org/x/net v0.60.0 // indirect

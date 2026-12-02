@@ -108,11 +108,6 @@ func ConsolidateDay(db *sql.DB, client *llm.Client, dateStr string, maxDetailRou
 	return report, nil
 }
 
-// PendingDocumentIDs 暴露给 nightly。
-func PendingDocumentIDs(db *sql.DB, maxAttempts int) ([]int64, error) {
-	return document.PendingDocumentIDs(db, maxAttempts)
-}
-
 // PartsJSON 序列化 parts。
 func PartsJSON(parts []graph.MemoryPart) string {
 	out := make([]map[string]any, 0, len(parts))

@@ -121,9 +121,9 @@ async function feedback(item, useful) {
     await api.feedFeedback(item.id, useful)
     if (!useful) {
       items.value = items.value.filter((it) => it.id !== item.id)
-      notify('已静音并调低该源权重', 'ok')
+      notify('已静音并调低相关主题，可在设置 → 推荐偏好里恢复', 'ok')
     } else {
-      notify('已记录，会提高该源权重', 'ok')
+      notify('已记录，类似主题会更靠前', 'ok')
     }
   } catch (err) {
     notify(formatError(err), 'error')

@@ -699,9 +699,24 @@ func cmdScreen(args []string) error {
 	case "windows":
 		engine = ocr.NewWindows()
 	default:
-		name, dir, err := ocr.ResolveEngineDir(*engineName, "")
-		if err != nil {
-			return err
+		name, dir := *engineName, ""
+		if name == "" || name == "auto" {
+			var rerr error
+			name, dir, rerr = ocr.ResolveAuto()
+			if rerr != nil {
+				return rerr
+			}
+		} else if name != "windows" {
+			var rerr error
+			name, dir, rerr = ocr.ResolveEngineDir(name, "")
+			if rerr != nil {
+				return rerr
+			}
+		}
+		if name == "windows" {
+			fmt.Fprintln(os.Stderr, "未找到可用的本地 OCR 引擎，已回退 Windows 系统 OCR")
+			engine = ocr.NewWindows()
+			break
 		}
 		local = ocr.New(name, dir, true, 0)
 		if err := local.Start(); err != nil {
