@@ -101,7 +101,15 @@ func (jsonFetcher) Fetch(ctx context.Context, f *Feed, _ time.Time) ([]Fetched, 
 }
 
 func mapJSON(spec jsonSpec, root any, now time.Time) ([]Fetched, error) {
-	date := spec.FixedDate
+	// FixedDate 指向根对象里的日期字段（如 daily60s 的 "data.date"），
+	// 必须经 jsonPath 解析成真实值；直接把路径字符串当日期会让
+	// parseLooseDate 解析失败并回落到 now，发布日期就变成了抓取时间。
+	var date string
+	if spec.FixedDate != "" {
+		if v := jsonPath(root, spec.FixedDate); v != nil {
+			date = strings.TrimSpace(fmt.Sprint(v))
+		}
+	}
 	if date == "" && spec.Date != "" {
 		if v := jsonPath(root, spec.Date); v != nil {
 			date = strings.TrimSpace(fmt.Sprint(v))

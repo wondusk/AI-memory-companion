@@ -13,6 +13,8 @@ def test_all_tables_created(conn):
         "placeholder_map",
         "consolidation_report",
         "document",
+        "chat_source",
+        "chat_message",
     } <= tables
 
 
@@ -21,4 +23,4 @@ def test_schema_version_recorded(conn):
         "SELECT value FROM schema_meta WHERE key = 'version'"
     ).fetchone()
 
-    assert row["value"] == "2"
+    assert row["value"] == "3"

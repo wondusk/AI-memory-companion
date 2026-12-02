@@ -61,9 +61,10 @@ def test_v1_database_is_migrated_and_data_preserved(tmp_path):
             "part_index",
         }
         assert "document_id" in _columns(conn, "segment")
+        assert "chat_meta" in _columns(conn, "segment")
         assert conn.execute(
             "SELECT value FROM schema_meta WHERE key = 'version'"
-        ).fetchone()["value"] == "2"
+        ).fetchone()["value"] == "3"
         assert conn.execute(
             "SELECT title, summary FROM node"
         ).fetchone()["title"] == "旧节点"
@@ -79,6 +80,6 @@ def test_v1_database_is_migrated_and_data_preserved(tmp_path):
         init_db(conn)
         assert conn.execute(
             "SELECT value FROM schema_meta WHERE key = 'version'"
-        ).fetchone()["value"] == "2"
+        ).fetchone()["value"] == "3"
     finally:
         conn.close()
