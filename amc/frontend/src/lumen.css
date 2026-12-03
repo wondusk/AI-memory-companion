@@ -29,6 +29,8 @@ html[data-mode="dark"] {
   --ink: #e7ebe8;
   --muted: color-mix(in srgb, var(--ink) 52%, var(--bg));
   --warm: color-mix(in srgb, var(--accent) 10%, #201d18);
+  /* 深色下聚焦框用略亮的表面色，避免沿用浅色主题的白色导致白底白字 */
+  --input-focus-bg: color-mix(in srgb, var(--surface) 82%, var(--accent) 18%);
 }
 html[data-mode="dark"][data-theme="sage"] { --accent: #8fc6a5; }
 html[data-mode="dark"][data-theme="sky"] { --accent: #8fbedd; }
@@ -96,7 +98,7 @@ html[data-mode="dark"][data-theme="peach"] { --accent: #e0a8a0; }
   --btn-hover-bg: var(--tint);
   --btn-hover-line: color-mix(in srgb, var(--accent) 34%, var(--line));
   --input-bg: var(--surface);
-  --input-focus-bg: #ffffff;
+  --input-focus-bg: color-mix(in srgb, var(--surface) 90%, var(--accent) 10%);
   --placeholder: var(--muted);
   --scrollbar: color-mix(in srgb, var(--line) 72%, var(--ink) 6%);
   --scrollbar-hover: color-mix(in srgb, var(--muted) 45%, var(--line));
