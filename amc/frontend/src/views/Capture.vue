@@ -10,6 +10,7 @@ const navigate = inject('navigate')
 const tab = ref('screen')
 const tabs = [
   { key: 'screen', label: '屏幕读取', icon: 'monitor' },
+  { key: 'chat', label: '聊天读取', icon: 'chat' },
   { key: 'audio', label: '录音', icon: 'mic' },
   { key: 'docs', label: '文档导入', icon: 'file' },
   { key: 'exclusions', label: '排除规则', icon: 'lock' },
@@ -32,6 +33,12 @@ const docPath = ref('')
 const exclusions = ref(null)
 const exclKind = ref('process')
 const exclValue = ref('')
+
+const chatPages = ref(30)
+const chatMin = ref(0.3)
+const chatResult = ref(null)
+const chatSelected = ref([])
+const chatWriteInfo = ref('')
 
 let timer = null
 let polling = false
@@ -148,6 +155,66 @@ async function checkOCR() {
   try {
     const info = await api.checkOCR()
     notify(`OCR 引擎：${info.engine}\n目录：${info.engine_dir}\nmkldnn：${info.mkldnn === null ? '不适用' : info.mkldnn ? '开' : '关'}`, 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = ''
+  }
+}
+
+function chatIsSelected(fp) {
+  return chatSelected.value.includes(fp)
+}
+
+function chatToggle(fp) {
+  const arr = chatSelected.value
+  const i = arr.indexOf(fp)
+  if (i >= 0) arr.splice(i, 1)
+  else arr.push(fp)
+}
+
+function chatSelectAll() {
+  if (chatResult.value) chatSelected.value = (chatResult.value.candidates || []).map((c) => c.fingerprint)
+}
+
+function chatSelectNone() {
+  chatSelected.value = []
+}
+
+async function previewChat() {
+  busy.value = 'chat'
+  chatResult.value = null
+  chatWriteInfo.value = ''
+  try {
+    notify('3 秒后开始滚动读取，请切到微信/QQ 的聊天窗口并保持可见、不要最小化', 'ok')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    const res = await api.chatScanPreview(chatPages.value, chatMin.value)
+    chatResult.value = res
+    chatSelected.value = (res.candidates || []).map((c) => c.fingerprint)
+    const n = (res.candidates || []).length
+    notify(n ? `已识别 ${res.pages} 页，筛出 ${n} 条候选，请勾选后写入` : '没有达到阈值的高价值消息', n ? 'ok' : 'error')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function writeChat() {
+  const res = chatResult.value
+  if (!res) return
+  const texts = (res.candidates || [])
+    .filter((c) => chatSelected.value.includes(c.fingerprint))
+    .map((c) => c.text)
+  if (!texts.length) {
+    notify('请至少勾选一条', 'error')
+    return
+  }
+  busy.value = 'chatwrite'
+  try {
+    const out = await api.chatWriteCandidates(texts)
+    chatWriteInfo.value = `已写入 ${out.written} 条，nightly 整合后可在记忆库查看`
+    notify(`已写入 ${out.written} 条消息到记忆库`, 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -369,6 +436,62 @@ onBeforeUnmount(() => {
             <span class="empty-icon"><AppIcon name="scan" :size="20" /></span>
             <div class="small">启动后，采集到的脱敏文本会显示在这里。</div>
           </div>
+        </section>
+      </div>
+    </template>
+
+    <template v-if="tab === 'chat'">
+      <div class="capture-grid">
+        <section class="panel">
+          <div class="panel-head">
+            <div><h3>读取当前聊天窗口</h3><p class="panel-sub">滚动 OCR 当前前台聊天窗口，本地按重要度筛选，确认后写入记忆。</p></div>
+            <span class="pill">微信 / QQ</span>
+          </div>
+          <div class="row" style="align-items:flex-end">
+            <div class="field" style="width:140px"><label>最大滚动页数</label><input v-model.number="chatPages" type="number" min="1" max="200" /></div>
+            <div class="field" style="width:140px"><label>最低重要度</label><input v-model.number="chatMin" type="number" min="0" max="1" step="0.05" /></div>
+          </div>
+          <div class="row wrap" style="margin-top:12px">
+            <button class="btn primary" :disabled="!!busy" @click="previewChat">
+              <AppIcon name="scan" :size="14" /> {{ busy === 'chat' ? '读取中…' : '预览当前聊天' }}
+            </button>
+            <button class="btn" :disabled="!!busy || !chatResult || !(chatResult.candidates || []).length" @click="writeChat">
+              写入已选（{{ chatSelected.length }}）
+            </button>
+          </div>
+          <div class="notice" style="margin-top:12px">
+            <AppIcon name="lock" :size="14" />
+            <span class="grow">只做输入模拟 + 截图 OCR，不读聊天进程内存；截图只在内存、入库统一脱敏。点击后会留 3 秒让你切到目标窗口。</span>
+          </div>
+          <p class="small muted" style="margin:10px 0 0">默认写入前预览确认；被判定为闲聊/打卡/表情的消息会自动剔除。</p>
+        </section>
+
+        <section class="panel">
+          <div class="panel-head">
+            <div>
+              <h3>候选消息</h3>
+              <p class="panel-sub">
+                {{ chatResult ? `窗口：${chatResult.window || '—'}，页数 ${chatResult.pages}，字符 ${chatResult.chars}` : '点击左侧「预览当前聊天」后，这里列出值得写入的记忆' }}
+              </p>
+            </div>
+            <span v-if="chatResult" class="pill">{{ (chatResult.candidates || []).length }} 条</span>
+          </div>
+          <div v-if="chatResult" class="row wrap" style="margin-bottom:8px">
+            <button class="btn ghost sm" @click="chatSelectAll">全选</button>
+            <button class="btn ghost sm" @click="chatSelectNone">全不选</button>
+          </div>
+          <div v-if="chatResult && (chatResult.candidates || []).length" class="chat-cands" style="max-height:360px;overflow:auto;display:flex;flex-direction:column;gap:8px">
+            <label v-for="c in chatResult.candidates" :key="c.fingerprint" class="row" style="align-items:flex-start;gap:8px;padding:8px;border:1px solid var(--line);border-radius:var(--control-radius)">
+              <input type="checkbox" style="width:auto;margin-top:3px" :checked="chatIsSelected(c.fingerprint)" @change="chatToggle(c.fingerprint)" />
+              <span class="grow" style="white-space:pre-wrap">{{ c.text }}</span>
+              <span class="pill tiny">{{ (c.importance * 100).toFixed(0) }}</span>
+            </label>
+          </div>
+          <div v-else-if="chatResult" class="empty" style="padding:28px 10px">
+            <span class="empty-icon"><AppIcon name="chat" :size="20" /></span>
+            <div class="small">没有达到重要度阈值的内容。可调低「最低重要度」或增大页数再试。</div>
+          </div>
+          <div v-if="chatWriteInfo" class="notice ok" style="margin-top:10px">{{ chatWriteInfo }}</div>
         </section>
       </div>
     </template>

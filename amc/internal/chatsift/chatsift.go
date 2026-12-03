@@ -1,0 +1,219 @@
+// Package chatsift 对聊天消息做纯本地的重要性打分（无网络、无 LLM），
+// 用于「读取聊天窗口」时决定哪些消息值得写入记忆库。
+//
+// 规则移植自 Python 版 backend/highpriority_filter.py：
+//   - 基础分来自长度与内容密度；
+//   - 加分来自链接 / 数字 / 动作词 / 时间词、重点群、关注人、高优先级词；
+//   - 明显闲聊（短招呼、表情、打卡）直接判 0。
+package chatsift
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode"
+)
+
+// 明显闲聊 / 打卡 / 表情，命中则判 0。
+var lowValuePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)^(收到|好的|ok|好嘞|嗯嗯?|谢谢?|感谢|赞|cool|nice|加一|\+1|顶)$`),
+	regexp.MustCompile(`^\d*\s*(收|打卡|签到|已读|已看)$`),
+	regexp.MustCompile(`^(早上好|晚上好|中午好|晚安|早安|午安)$`),
+	regexp.MustCompile(`(今日打卡|每日打卡)`),
+}
+
+// 高价值特征：出现就加分。
+var highValuePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`(?i)https?://\S+`),
+	regexp.MustCompile(`\b\d{1,3}(?:,\d{3})+\b`),
+	regexp.MustCompile(`(?i)\b\d+(?:\.\d+)?\s*(%|万|亿|元|人|天|版本|GB|TB|M|K)\b`),
+	regexp.MustCompile(`(更新|升级|发布|上线|开售|降价|涨价|融资|收购|合并|裁员|召回|漏洞|修复)`),
+	regexp.MustCompile(`(?i)(今天|明天|本周|下周|截止|截点|deadline|ddl)`),
+}
+
+// DefaultPriorityWords 是默认高优先级主题词。
+var DefaultPriorityWords = []string{
+	"AI", "人工智能", "大模型", "模型", "算法", "初创", "融资", "招聘",
+	"会议", "报告", "论文", "教程", "源码", "开源", "github",
+	"重要", "紧急", "注意", "提醒", "别忘了", "务必",
+}
+
+// singleStop 是用于算密度时扣除的单字停用词（多字词不会命中单字）。
+var singleStop = map[rune]bool{
+	'的': true, '了': true, '吗': true, '吧': true, '呢': true, '啊': true,
+	'哦': true, '嗯': true, '是': true, '在': true, '有': true, '也': true,
+	'就': true, '都': true, '和': true, '与': true, '而': true, '或': true,
+	'及': true, '被': true, '把': true, '让': true, '对': true, '从': true, '到': true,
+}
+
+// Rules 是一次打分使用的配置。
+type Rules struct {
+	Groups        []string
+	Contacts      []string
+	PriorityWords []string
+	LowValue      bool
+}
+
+// DefaultRules 返回默认规则（带默认高优先级词，开启闲聊丢弃）。
+func DefaultRules() Rules {
+	return Rules{
+		PriorityWords: append([]string(nil), DefaultPriorityWords...),
+		LowValue:      true,
+	}
+}
+
+// Scored 是一条通过筛选的消息。
+type Scored struct {
+	Text        string  `json:"text"`
+	Importance  float64 `json:"importance"`
+	Fingerprint string  `json:"fingerprint"`
+}
+
+func normalizeSpace(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func densityFactor(text string) float64 {
+	kept := 0
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		if singleStop[r] {
+			continue
+		}
+		kept++
+	}
+	v := float64(kept) / 40.0
+	if v > 1.0 {
+		v = 1.0
+	}
+	return v
+}
+
+func anyMatch(patterns []*regexp.Regexp, text string) bool {
+	for _, p := range patterns {
+		if p.MatchString(text) {
+			return true
+		}
+	}
+	return false
+}
+
+// Score 返回一条消息的 0~1 重要度分。
+func (r Rules) Score(text, group, sender string) float64 {
+	t := normalizeSpace(text)
+	low := strings.ToLower(t)
+
+	if r.LowValue && anyMatch(lowValuePatterns, t) {
+		return 0
+	}
+
+	score := 0.35 * densityFactor(t)
+
+	highHits := 0
+	for _, p := range highValuePatterns {
+		if p.MatchString(t) {
+			highHits++
+		}
+	}
+	score += 0.3 * minf(1.0, float64(highHits)/2.0)
+
+	if group != "" && containsAnyFold(group, r.Groups) {
+		score += 0.2
+	}
+	if sender != "" && containsAnyFold(sender, r.Contacts) {
+		score += 0.2
+	}
+	if hits := countPriority(low, r.PriorityWords); hits > 0 {
+		score += 0.15 * minf(1.0, float64(hits))
+	}
+
+	switch n := len([]rune(t)); {
+	case n <= 2:
+		score *= 0.3
+	case n < 10:
+		score *= 0.7
+	}
+
+	return clamp01(score)
+}
+
+// CandidatesFromCaptures 把多页 OCR 文本切成行，逐条打分、去重、按分数降序返回 >= min 的候选。
+func CandidatesFromCaptures(captures []string, min float64, r Rules) []Scored {
+	seen := map[string]bool{}
+	out := make([]Scored, 0, len(captures)*4)
+	for _, page := range captures {
+		for _, line := range strings.Split(page, "\n") {
+			line = strings.TrimSpace(line)
+			if len([]rune(line)) < 3 {
+				continue
+			}
+			score := r.Score(line, "", "")
+			if score < min {
+				continue
+			}
+			fp := Fingerprint(line, "", "")
+			if seen[fp] {
+				continue
+			}
+			seen[fp] = true
+			out = append(out, Scored{Text: line, Importance: score, Fingerprint: fp})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Importance > out[j].Importance })
+	return out
+}
+
+// Fingerprint 生成稳定指纹：同一消息无论何时 OCR 到都对应同一指纹。
+func Fingerprint(text, group, sender string) string {
+	compact := strings.ToLower(strings.Join(strings.Fields(normalizeSpace(text)), ""))
+	raw := group + "|" + sender + "|" + compact
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func containsAnyFold(hay string, needles []string) bool {
+	h := strings.ToLower(hay)
+	for _, n := range needles {
+		if n == "" {
+			continue
+		}
+		if strings.Contains(h, strings.ToLower(n)) {
+			return true
+		}
+	}
+	return false
+}
+
+func countPriority(lowText string, words []string) int {
+	n := 0
+	for _, w := range words {
+		if w == "" {
+			continue
+		}
+		if strings.Contains(lowText, strings.ToLower(w)) {
+			n++
+		}
+	}
+	return n
+}
+
+func minf(a, b float64) float64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func clamp01(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}

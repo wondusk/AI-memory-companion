@@ -414,8 +414,8 @@ func IngestCapturedText(db *sql.DB, text, source string, opt IngestOptions) (Ing
 
 	if opt.Dedup {
 		sources := []string{"microphone", "system"}
-		if source == "screen" {
-			sources = []string{"screen"}
+		if source == "screen" || source == "chat" {
+			sources = []string{source}
 		}
 		marks := strings.TrimSuffix(strings.Repeat("?,", len(sources)), ",")
 		args := make([]any, len(sources))

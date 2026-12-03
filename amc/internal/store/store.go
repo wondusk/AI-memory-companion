@@ -1,4 +1,4 @@
-// Package store 提供 SQLite 存储层：schema v2、连接与幂等迁移。
+// Package store 提供 SQLite 存储层：schema v9、连接与幂等迁移。
 package store
 
 import (
@@ -157,7 +157,7 @@ func Connect(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// InitDB 创建表并执行 v1→v2 迁移。
+// InitDB 创建基线表并幂等 ensure 到 LatestSchemaVersion，可安全打开任何来源的旧库。
 func InitDB(db *sql.DB) error {
 	for _, stmt := range schemaStatements {
 		if _, err := db.Exec(stmt); err != nil {

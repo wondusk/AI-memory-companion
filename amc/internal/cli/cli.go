@@ -16,6 +16,7 @@ import (
 	"amc/internal/asr"
 	"amc/internal/backup"
 	"amc/internal/capture"
+	"amc/internal/chatsift"
 	"amc/internal/config"
 	"amc/internal/demo"
 	"amc/internal/docgen"
@@ -75,6 +76,8 @@ func Run(argv []string) int {
 		err = cmdReview(args)
 	case "chat":
 		err = cmdChat(args)
+	case "chatcap":
+		err = cmdChatCap(args)
 	case "ocr":
 		err = cmdOCR(args)
 	case "screen":
@@ -122,7 +125,7 @@ func Run(argv []string) int {
 func IsCommand(name string) bool {
 	switch name {
 	case "ingest", "list", "show", "edit", "delete", "import",
-		"nightly", "review", "chat", "ocr", "screen", "stats",
+		"nightly", "review", "chat", "chatcap", "ocr", "screen", "stats",
 		"demo", "transcribe", "record", "index", "audio", "logs",
 		"doc", "handwriting", "embed", "usage", "doctor", "feed", "hot":
 		return true
@@ -153,6 +156,7 @@ func usage() {
   amc nightly [--date 2026-11-30] [--offline]
   amc review [--offline] [--list]
   amc chat --question "..."
+  amc chatcap [--min 0.3] [--max-pages 30] [--write]   # 滚动读取当前前台聊天窗口
   amc ocr [--engine auto|paddle|rapid|windows|umi]
   amc ocr --install [--paddle-from <dir>] [--rapid-from <dir>]
   amc ocr --list-engines
@@ -609,6 +613,85 @@ func cmdChat(args []string) error {
 		}
 		fmt.Println(result.Answer)
 	}
+}
+
+// cmdChatCap 滚动读取当前前台聊天窗口，按本地重要度筛选后预览或写入。
+func cmdChatCap(args []string) error {
+	fs := flag.NewFlagSet("chatcap", flag.ContinueOnError)
+	minScore := fs.Float64("min", 0.3, "最低重要度阈值")
+	maxPages := fs.Int("max-pages", 30, "最大滚动页数")
+	write := fs.Bool("write", false, "预览后直接写入记忆（默认只预览）")
+	backend := fs.String("ocr-backend", "local", "local/umi/windows")
+	engineName := fs.String("ocr-engine", "auto", "paddle/rapid/auto")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	db, _, err := connect()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	var engine interface {
+		RecognizePNG([]byte) (string, error)
+	}
+	var local *ocr.Engine
+	switch *backend {
+	case "umi":
+		engine = ocr.NewUmi("")
+	case "windows":
+		engine = ocr.NewWindows()
+	default:
+		name, dir := *engineName, ""
+		if name == "" || name == "auto" {
+			name, dir, err = ocr.ResolveAuto()
+		} else if name != "windows" {
+			name, dir, err = ocr.ResolveEngineDir(name, "")
+		}
+		if err != nil {
+			return err
+		}
+		if name == "windows" {
+			fmt.Fprintln(os.Stderr, "未找到本地 OCR 引擎，回退 Windows 系统 OCR")
+			engine = ocr.NewWindows()
+			break
+		}
+		local = ocr.New(name, dir, true, 0)
+		if err := local.Start(); err != nil {
+			return err
+		}
+		defer local.Close()
+		engine = local
+	}
+
+	info, err := capture.ForegroundWindowInfo()
+	if err != nil {
+		return err
+	}
+	if info == nil {
+		return fmt.Errorf("没有可读取的前台窗口，请先把微信/QQ 聊天窗口切到前台")
+	}
+	scan := &capture.ScrollScan{OCREngine: engine, MinChars: 6}
+	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: *maxPages, DryRun: true})
+	if err != nil {
+		return err
+	}
+	cands := chatsift.CandidatesFromCaptures(res.Captures, *minScore, chatsift.DefaultRules())
+	fmt.Printf("窗口：%s；页数：%d；字符：%d；候选：%d\n", info.Title, res.Pages, res.Chars, len(cands))
+	for _, c := range cands {
+		fmt.Printf("[%.2f] %s\n", c.Importance, c.Text)
+	}
+	if *write && len(cands) > 0 {
+		written := 0
+		for _, c := range cands {
+			r, ierr := capture.IngestCapturedText(db, c.Text, "chat", capture.IngestOptions{Dedup: true, MinChars: 6})
+			if ierr == nil && r.SegmentID > 0 {
+				written++
+			}
+		}
+		fmt.Printf("已写入 %d 条\n", written)
+	}
+	return nil
 }
 
 func cmdOCR(args []string) error {

@@ -1,0 +1,131 @@
+package main
+
+import (
+	"fmt"
+	"strings"
+
+	"amc/internal/capture"
+	"amc/internal/chatsift"
+)
+
+// ChatCandidate 是预览时列出的一条候选消息。
+type ChatCandidate struct {
+	Text        string  `json:"text"`
+	Importance  float64 `json:"importance"`
+	Fingerprint string  `json:"fingerprint"`
+}
+
+// ChatScanResult 是「读取当前聊天窗口」的预览结果。
+type ChatScanResult struct {
+	Window     string          `json:"window"`
+	Pages      int             `json:"pages"`
+	Chars      int             `json:"chars"`
+	Candidates []ChatCandidate `json:"candidates"`
+}
+
+// ChatWriteResult 是写入结果。
+type ChatWriteResult struct {
+	Written    int     `json:"written"`
+	SegmentIDs []int64 `json:"segment_ids"`
+}
+
+// chatEngine 复用一个 OCR 引擎：采集在跑就借用运行中的，否则临时创建一个。
+func (a *App) chatEngine() (interface {
+	RecognizePNG([]byte) (string, error)
+}, func(), error) {
+	a.mu.Lock()
+	running := a.ocrEngine
+	a.mu.Unlock()
+	if running != nil {
+		return running, func() {}, nil
+	}
+	name, dir, err := resolveScreenEngine("auto")
+	if err != nil {
+		return nil, nil, err
+	}
+	created, local, err := newScreenEngine(name, dir, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	closer := func() {
+		if local != nil {
+			local.Close()
+		}
+	}
+	return created, closer, nil
+}
+
+// ChatScanPreview 对当前前台聊天窗口做滚动 OCR，返回按重要度筛选后的候选消息（不写库）。
+//
+// 调用前请先把微信/QQ 会话窗口切到前台；本方法自身不切窗口。
+func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return ChatScanResult{}, err
+	}
+	if maxPages <= 0 {
+		maxPages = 30
+	}
+	if minScore <= 0 {
+		minScore = 0.3
+	}
+	engine, closeEngine, err := a.chatEngine()
+	if err != nil {
+		return ChatScanResult{}, err
+	}
+	defer closeEngine()
+
+	info, err := capture.ForegroundWindowInfo()
+	if err != nil {
+		return ChatScanResult{}, err
+	}
+	if info == nil {
+		return ChatScanResult{}, fmt.Errorf("没有可读取的前台窗口，请先把微信/QQ 聊天窗口切到前台")
+	}
+	if strings.Contains(info.Title, "AI 记忆增强伙伴") {
+		return ChatScanResult{}, fmt.Errorf("当前前台是本应用；请切到微信/QQ 的聊天窗口后再试")
+	}
+
+	scan := &capture.ScrollScan{OCREngine: engine, MinChars: 6}
+	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: maxPages, DryRun: true})
+	if err != nil {
+		return ChatScanResult{}, err
+	}
+
+	cands := chatsift.CandidatesFromCaptures(res.Captures, minScore, chatsift.DefaultRules())
+	out := ChatScanResult{Window: info.Title, Pages: res.Pages, Chars: res.Chars}
+	for _, c := range cands {
+		out.Candidates = append(out.Candidates, ChatCandidate{
+			Text: c.Text, Importance: c.Importance, Fingerprint: c.Fingerprint,
+		})
+	}
+	return out, nil
+}
+
+// ChatWriteCandidates 把用户确认后的消息写入记忆（segment source=chat，走脱敏与去重）。
+func (a *App) ChatWriteCandidates(texts []string) (ChatWriteResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return ChatWriteResult{}, err
+	}
+	out := ChatWriteResult{}
+	seen := map[string]bool{}
+	for _, raw := range texts {
+		text := strings.TrimSpace(raw)
+		if text == "" {
+			continue
+		}
+		fp := chatsift.Fingerprint(text, "", "")
+		if seen[fp] {
+			continue
+		}
+		seen[fp] = true
+		res, err := capture.IngestCapturedText(a.db, text, "chat", capture.IngestOptions{Dedup: true, MinChars: 6})
+		if err != nil {
+			continue
+		}
+		if res.SegmentID > 0 {
+			out.SegmentIDs = append(out.SegmentIDs, res.SegmentID)
+			out.Written++
+		}
+	}
+	return out, nil
+}
