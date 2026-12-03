@@ -47,6 +47,7 @@ func configureStdio() {
 // Run 执行 CLI 子命令并返回进程退出码。
 func Run(argv []string) int {
 	configureStdio()
+	capture.EnsureDPIAware()
 	config.LoadEnvWithBackup(config.RootDir())
 	logging.Init(filepath.Join(filepath.Dir(config.DBPath()), "app.log"))
 	defer logging.Close()

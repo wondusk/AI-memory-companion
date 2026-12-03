@@ -13,6 +13,7 @@ import (
 	syswin "golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"amc/internal/capture"
 	"amc/internal/cli"
 	"amc/internal/version"
 )
@@ -22,6 +23,9 @@ var assets embed.FS
 
 func main() {
 	handleMetaArgs()
+
+	// 截图/采集按物理像素工作，必须先声明 DPI 感知（否则缩放显示器上截取矩形错位）。
+	capture.EnsureDPIAware()
 
 	// 同一 exe 兼顾 CLI：amc list / import / nightly …
 	if len(os.Args) > 1 && cli.IsCommand(os.Args[1]) {

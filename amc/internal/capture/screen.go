@@ -34,12 +34,18 @@ var (
 	procGetWindowTextW           = user32.NewProc("GetWindowTextW")
 	procGetWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
 	procGetClientRect            = user32.NewProc("GetClientRect")
+	procGetWindowRect            = user32.NewProc("GetWindowRect")
 	procClientToScreen           = user32.NewProc("ClientToScreen")
 	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
 	procIsIconic                 = user32.NewProc("IsIconic")
 	procGetDC                    = user32.NewProc("GetDC")
 	procReleaseDC                = user32.NewProc("ReleaseDC")
 	procGetSystemMetrics         = user32.NewProc("GetSystemMetrics")
+	procSetProcessDpiAwareCtx    = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware       = user32.NewProc("SetProcessDPIAware")
+
+	dwmapi                    = windows.NewLazySystemDLL("dwmapi.dll")
+	procDwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
 
 	procCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
 	procCreateCompatibleBitmap = gdi32.NewProc("CreateCompatibleBitmap")
@@ -147,15 +153,45 @@ func ForegroundWindowInfo() (*WindowInfo, error) {
 	if ok, _, _ := procClientToScreen.Call(hwnd, uintptr(unsafe.Pointer(&origin))); ok == 0 {
 		return nil, nil
 	}
+	x, y := int(origin.X), int(origin.Y)
+
+	// 可见截图应覆盖整块窗口（含标题栏），而不是仅客户区；优先用 DWM 的扩展边框，
+	// 它排除了不可见的投影边距，最贴近用户看到的像素范围。
+	var frame rect
+	const dwmwaExtendedFrameBounds = 9
+	if ok, _, _ := procDwmGetWindowAttribute.Call(hwnd, dwmwaExtendedFrameBounds, uintptr(unsafe.Pointer(&frame)), unsafe.Sizeof(frame)); ok == 0 {
+		if frame.Right > frame.Left && frame.Bottom > frame.Top {
+			x, y = int(frame.Left), int(frame.Top)
+			width, height = int(frame.Right-frame.Left), int(frame.Bottom-frame.Top)
+		}
+	} else if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&frame))); ok != 0 {
+		if frame.Right > frame.Left && frame.Bottom > frame.Top {
+			x, y = int(frame.Left), int(frame.Top)
+			width, height = int(frame.Right-frame.Left), int(frame.Bottom-frame.Top)
+		}
+	}
+
 	if visible, _, _ := procIsWindowVisible.Call(hwnd); visible == 0 {
 		return nil, nil
 	}
 	minimized, _, _ := procIsIconic.Call(hwnd)
 	return &WindowInfo{
 		HWND: hwnd, Title: windows.UTF16ToString(titleBuf),
-		Process: processName(pid), X: int(origin.X), Y: int(origin.Y),
+		Process: processName(pid), X: x, Y: y,
 		Width: width, Height: height, Minimized: minimized != 0,
 	}, nil
+}
+
+// EnsureDPIAware 让进程按物理像素工作（Per-Monitor V2，失败回退 System DPI）。
+// 截图类程序必须先声明：否则在缩放显示器上 GetClientRect/GetDC 坐标被虚拟化，
+// 截取矩形会与真实屏幕像素错位，导致抓到窗口外的桌面内容。可重复调用（幂等）。
+func EnsureDPIAware() {
+	// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+	if ok, _, _ := procSetProcessDpiAwareCtx.Call(uintptr(0xFFFFFFFFFFFFFFFC)); ok != 0 {
+		return
+	}
+	// 回退：DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 不可用（旧系统）时用 System DPI。
+	procSetProcessDPIAware.Call()
 }
 
 // ScreenSize 返回主屏幕尺寸。
