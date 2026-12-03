@@ -123,6 +123,15 @@ func TestFoldFragmentsDropsSubstrings(t *testing.T) {
 	}
 }
 
+func TestFingerprintNormalizesFullWidth(t *testing.T) {
+	// OCR 把 URL 的冒号识别成全角时，指纹应与半角一致，避免重复入库。
+	a := Fingerprint("版本已上线 https://example.com/q4", "", "")
+	b := Fingerprint("版本已上线 https：//example.com/q4", "", "")
+	if a != b {
+		t.Fatal("全角冒号应归一化后产生相同指纹")
+	}
+}
+
 func TestFingerprintStable(t *testing.T) {
 	a := Fingerprint("你好   世界", "群A", "张三")
 	b := Fingerprint(" 你好 世界 ", "群A", "张三")
