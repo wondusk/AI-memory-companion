@@ -349,6 +349,13 @@ func (e *Engine) closeLocked() {
 
 // Check 检查引擎是否可用。
 func Check(engine, override string) (Info, error) {
+	// Windows 系统 OCR / Umi HTTP 不是目录型引擎，直接返回其信息，不走本地目录解析。
+	switch engine {
+	case "windows":
+		return NewWindows().Info(), nil
+	case "umi":
+		return NewUmi("").Info(), nil
+	}
 	name, dir, err := ResolveEngineDir(engine, override)
 	if err != nil {
 		return Info{}, err

@@ -52,13 +52,13 @@ func TestCandidatesFilterDedupSort(t *testing.T) {
 			t.Fatal("结果未按重要度降序")
 		}
 	}
-	// 重复出现的评审会消息应只保留一次
+	// 重复出现的评审会消息应只保留一次（注意：展示文本已归一化，中文间空格被折叠）
 	seenText := map[string]int{}
 	for _, c := range got {
 		seenText[c.Text]++
 	}
-	if seenText["明天下午三点开产品评审会 记得带 Q3 报告"] != 1 {
-		t.Fatalf("重复消息应去重，实际出现 %d 次", seenText["明天下午三点开产品评审会 记得带 Q3 报告"])
+	if seenText["明天下午三点开产品评审会记得带 Q3 报告"] != 1 {
+		t.Fatalf("重复消息应去重，实际出现 %d 次：%v", seenText["明天下午三点开产品评审会记得带 Q3 报告"], seenText)
 	}
 	// 闲聊被过滤
 	for _, c := range got {
@@ -73,9 +73,10 @@ func TestParseCapturesDropsNoise(t *testing.T) {
 		"14:32\n星期三\n张三加入了群聊\n2026-12-01\n明天下午三点开产品评审会 记得带 Q3 报告\n李四撤回了一条消息\n---\n这是另一条有效内容 讲的是版本发布计划\n14:33\n明天下午三点开产品评审会 记得带 Q3 报告",
 	}
 	got := ParseCaptures(pages)
+	// 注意：中文与「报告」之间的空格经归一化会折叠，故期望文本无该空格。
 	want := map[string]bool{
-		"明天下午三点开产品评审会 记得带 Q3 报告": true,
-		"这是另一条有效内容 讲的是版本发布计划":    true,
+		"明天下午三点开产品评审会记得带 Q3 报告": true,
+		"这是另一条有效内容讲的是版本发布计划":    true,
 	}
 	if len(got) != len(want) {
 		t.Fatalf("期望 %d 条，实际 %d 条：%#v", len(want), len(got), got)
@@ -84,6 +85,19 @@ func TestParseCapturesDropsNoise(t *testing.T) {
 		if !want[g] {
 			t.Fatalf("不应保留噪声行：%q", g)
 		}
+	}
+}
+
+func TestNormalizeCJKSpace(t *testing.T) {
+	// Windows 系统 OCR 逐字插空格；归一化后应与无空格版本等价、指纹一致。
+	spaced := "今天 下午 三点 开会 记得 带 报告"
+	tight := "今天下午三点开会记得带报告"
+	if Fingerprint(spaced, "", "") != Fingerprint(tight, "", "") {
+		t.Fatal("逐字空格与无空格应产生相同指纹")
+	}
+	// 英文单词间空格在展示文本里应保留（Fingerprint 本就会剥离全部空白，故用归一化后的展示文本判断）。
+	if normalizeSpace("hello world") != "hello world" {
+		t.Fatal("英文单词间空格不应被吞掉")
 	}
 }
 

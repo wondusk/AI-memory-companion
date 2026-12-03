@@ -71,8 +71,20 @@ type Scored struct {
 	Fingerprint string  `json:"fingerprint"`
 }
 
+// spaceBetweenCJK 匹配两个中/日/韩字符之间的空白（Windows 系统 OCR 常逐字插空格）。
+var spaceBetweenCJK = regexp.MustCompile(`([\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{3040}-\x{30FF}\x{AC00}-\x{D7AF}])\s+([\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{3040}-\x{30FF}\x{AC00}-\x{D7AF}])`)
+
 func normalizeSpace(s string) string {
-	return strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(s), " ")
+	// 反复折叠「汉字 空格 汉字」，处理 OCR 逐字插空格（每次只合一对，故循环到稳定）。
+	for i := 0; i < 8; i++ {
+		next := spaceBetweenCJK.ReplaceAllString(s, "$1$2")
+		if next == s {
+			break
+		}
+		s = next
+	}
+	return s
 }
 
 func densityFactor(text string) float64 {
@@ -162,7 +174,8 @@ func ParseCaptures(captures []string) []string {
 	out := make([]string, 0, len(captures)*6)
 	for _, page := range captures {
 		for _, line := range strings.Split(page, "\n") {
-			line = strings.TrimSpace(line)
+			// 先归一化：折叠 OCR 逐字空格，让展示文本、打分、指纹一致。
+			line = normalizeSpace(line)
 			if len([]rune(line)) < 3 {
 				continue
 			}
