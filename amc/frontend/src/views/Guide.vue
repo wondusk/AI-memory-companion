@@ -6,7 +6,7 @@ import PageHeader from '../components/PageHeader.vue'
 const navigate = inject('navigate', null)
 
 const timeline = [
-  { title: '白天采集', text: '手动记录、前台窗口 OCR、录音与文档导入。' },
+  { title: '白天采集', text: '手动记录、前台窗口 OCR、录音、文档导入，以及微信 / QQ 聊天读取。' },
   { title: '本地脱敏', text: '手机号 / 邮箱 / 身份证 / 姓名 → 稳定占位符；密码、令牌、卡号整行丢弃。' },
   { title: '夜间整合', text: '每日摘要 subagent → 记忆管理 agent（简略索引 + 按需详情）→ 写入记忆图。' },
   { title: '次日复习', text: '桌宠读本地缓存卡片；按记得 / 模糊 / 不记得调整下次出现时间。' },
@@ -98,6 +98,18 @@ function go(key) {
 
       <div class="panel">
         <div class="panel-head">
+          <h3><AppIcon name="chat" :size="15" /> 聊天读取与备份</h3>
+        </div>
+        <ul class="guide-list">
+          <li><b>滚动读取</b>：采集 → 聊天读取 →「预览当前聊天」，3 秒内切到微信 / QQ 会话窗口。程序模拟滚轮 + 截图 OCR 上翻历史，本地按重要度筛选、勾选后写入；不读进程内存、不碰数据库。</li>
+          <li><b>导入聊天记录文件</b>：微信 / QQ「导出聊天记录」得到的 txt / html / mht，用「导入聊天记录文件」一次解析完整历史（比滚动 OCR 更全）。</li>
+          <li><b>去重</b>：同一消息反复读取也只入库一次（按指纹）。</li>
+          <li><b>WebDAV 备份</b>：设置 → 数据与备份 → 填地址 / 用户 / 密码，「备份并上传」把 zip 传到坚果云 / Nextcloud / ownCloud；密码用 DPAPI 本机加密。</li>
+        </ul>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
           <h3><AppIcon name="settings" :size="15" /> 命令行</h3>
         </div>
         <pre class="code-block mono">amc ingest --text "…"
@@ -108,6 +120,8 @@ amc index --date 2026-11-30 [--backfill]
 amc nightly --date 2026-11-30 [--legacy] [--offline]
 amc review --offline [--limit 8]
 amc chat --question "我最近学了什么"
+amc chatcap [--min 0.3] [--max-pages 30] [--write]   # 滚动读取前台聊天窗口
+amc importchat wxchat.txt [--min 0.3] [--write]       # 导入微信/QQ 导出记录(txt/html/mht)
 amc screen --once [--full-screen] [--ocr-backend local|umi|windows]
 amc ocr --install --paddle-from "D:/Umi-OCR/plugins/…"
 amc embed [--download] [--status] [--backfill]
