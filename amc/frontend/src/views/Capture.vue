@@ -250,6 +250,23 @@ async function writeChat() {
   }
 }
 
+async function importChatFile() {
+  busy.value = 'chatimport'
+  try {
+    const path = await api.pickChatFile()
+    if (!path) { busy.value = ''; return }
+    const res = await api.importChatFile(path, chatMin.value, false)
+    chatResult.value = { window: res.title || '聊天记录文件', pages: 0, chars: 0, candidates: res.candidates || [], hint: `文件解析 ${res.parsed} 条消息` }
+    chatSelected.value = (res.candidates || []).map((c) => c.fingerprint)
+    const n = (res.candidates || []).length
+    notify(n ? `解析 ${res.parsed} 条，筛出 ${n} 条候选，请勾选后写入` : '没有达到阈值的高价值消息', n ? 'ok' : 'error')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = ''
+  }
+}
+
 async function startAudio() {
   busy.value = 'audio'
   try {
@@ -489,7 +506,11 @@ onBeforeUnmount(() => {
             <button class="btn" :disabled="!!busy || !chatResult || !(chatResult.candidates || []).length" @click="writeChat">
               写入已选（{{ chatSelected.length }}）
             </button>
+            <button class="btn ghost" :disabled="!!busy" @click="importChatFile">
+              {{ busy === 'chatimport' ? '解析中…' : '导入聊天记录文件' }}
+            </button>
           </div>
+          <p class="small muted" style="margin:6px 0 0">也可「导入聊天记录文件」：选择微信/QQ 导出的 txt/html/mht，一次导入完整历史（比滚动 OCR 更全）。</p>
           <div class="notice" style="margin-top:12px">
             <AppIcon name="lock" :size="14" />
             <span class="grow">只做输入模拟 + 截图 OCR，不读聊天进程内存；截图只在内存、入库统一脱敏。点击后会留 3 秒让你切到目标窗口。</span>

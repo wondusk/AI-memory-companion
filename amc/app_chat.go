@@ -6,7 +6,10 @@ import (
 	"strings"
 
 	"amc/internal/capture"
+	"amc/internal/chatimport"
 	"amc/internal/chatsift"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 // ChatCandidate 是预览时列出的一条候选消息。
@@ -172,4 +175,55 @@ func (a *App) chatFingerprintExists(fp string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// ChatImportPreview 是聊天记录文件导入的预览结果。
+type ChatImportPreview struct {
+	Title      string          `json:"title"`
+	Parsed     int             `json:"parsed"`
+	Candidates []ChatCandidate `json:"candidates"`
+}
+
+// PickChatFile 打开文件选择器，选取微信/QQ 导出的聊天记录文件（txt/html/mht）。
+func (a *App) PickChatFile() (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("应用尚未启动")
+	}
+	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
+		Title: "选择聊天记录文件",
+		Filters: []runtime.FileFilter{
+			{DisplayName: "聊天记录 (*.txt;*.html;*.htm;*.mht;*.mhtml)", Pattern: "*.txt;*.html;*.htm;*.mht;*.mhtml"},
+		},
+	})
+	return path, err
+}
+
+// ImportChatFile 解析聊天记录文件并返回筛选后的候选（默认只预览，不写库）。
+func (a *App) ImportChatFile(path string, minScore float64, write bool) (ChatImportPreview, error) {
+	if strings.TrimSpace(path) == "" {
+		return ChatImportPreview{}, fmt.Errorf("请选择聊天记录文件")
+	}
+	if minScore <= 0 {
+		minScore = 0.3
+	}
+	res, err := chatimport.ParseFile(path)
+	if err != nil {
+		return ChatImportPreview{}, err
+	}
+	cands := chatimport.Filter(res.Messages, minScore)
+	out := ChatImportPreview{Title: res.Title, Parsed: res.Parsed}
+	for _, c := range cands {
+		out.Candidates = append(out.Candidates, ChatCandidate{Text: c.Text, Importance: c.Importance, Fingerprint: c.Fingerprint})
+	}
+	if write && len(out.Candidates) > 0 {
+		if err := a.ensureDB(); err != nil {
+			return out, err
+		}
+		texts := make([]string, len(out.Candidates))
+		for i, c := range out.Candidates {
+			texts[i] = c.Text
+		}
+		_, _ = a.ChatWriteCandidates(texts)
+	}
+	return out, nil
 }

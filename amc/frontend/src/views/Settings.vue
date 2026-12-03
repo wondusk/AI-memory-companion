@@ -55,6 +55,9 @@ const autostart = ref(false)
 const docs = ref([])
 const logs = ref([])
 const busy = ref('')
+const webdav = reactive({ url: '', username: '', password: '', hasPassword: false })
+const webdavBusy = ref('')
+const webdavTested = ref('')
 
 const appVer = ref('')
 const installed = ref(false)
@@ -643,6 +646,66 @@ async function toggleAutostart(on) {
   }
 }
 
+async function loadWebDAV() {
+  try {
+    const w = await api.getWebDAV()
+    webdav.url = w?.url || ''
+    webdav.username = w?.username || ''
+    webdav.password = ''
+    webdav.hasPassword = !!w?.has_password
+  } catch { /* 忽略 */ }
+}
+
+async function saveWebDAV() {
+  webdavBusy.value = 'save'
+  try {
+    const w = await api.saveWebDAV(webdav.url, webdav.username, webdav.password)
+    webdav.hasPassword = !!w?.has_password
+    webdav.password = ''
+    notify('WebDAV 配置已保存', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    webdavBusy.value = ''
+  }
+}
+
+async function clearWebDAVPassword() {
+  try {
+    const w = await api.clearWebDAVPassword()
+    webdav.hasPassword = !!w?.has_password
+    notify('已清除 WebDAV 密码', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  }
+}
+
+async function testWebDAV() {
+  webdavBusy.value = 'test'
+  webdavTested.value = ''
+  try {
+    const ok = await api.testWebDAV()
+    webdavTested.value = ok ? '连接成功' : '连接失败'
+    notify(ok ? 'WebDAV 连接成功' : 'WebDAV 连接失败', ok ? 'ok' : 'error')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    webdavBusy.value = ''
+  }
+}
+
+async function uploadWebDAV() {
+  webdavBusy.value = 'upload'
+  try {
+    const res = await api.uploadBackupWebDAV()
+    notify(`已上传到 WebDAV：${res.remote || res.url}（${fmtBytes(res.bytes)}）`, 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    webdavBusy.value = ''
+  }
+}
+
 async function doBackup() {
   busy.value = 'backup'
   try {
@@ -795,6 +858,7 @@ onMounted(() => {
   refreshAll()
   loadFeeds()
   loadMuted()
+  loadWebDAV()
   if (window.runtime?.EventsOn) window.runtime.EventsOn('ocr-progress', onOCRProgress)
 })
 onBeforeUnmount(() => {
@@ -1360,6 +1424,32 @@ onBeforeUnmount(() => {
             <button class="btn sm" @click="openLogFile"><AppIcon name="file" :size="13" /> 打开日志</button>
           </div>
           <p class="small muted" style="margin:10px 0 0">每天自动备份一次，保留最近 7 份；Key 已用 DPAPI 加密时备份不含 .env。</p>
+          <div class="divider"></div>
+          <div class="panel-head" style="margin-bottom:8px">
+            <div><h3>WebDAV 备份上传</h3><p class="panel-sub">填写 WebDAV 地址后，可手动把备份 zip 上传到网盘（坚果云 / Nextcloud / ownCloud 等）。</p></div>
+          </div>
+          <div class="row wrap" style="align-items:flex-end">
+            <div class="field grow" style="min-width:240px">
+              <label>WebDAV 地址</label>
+              <input v-model="webdav.url" placeholder="https://dav.example.com/remote.php/dav/files/用户名/amc" />
+            </div>
+            <div class="field" style="width:160px">
+              <label>用户名</label>
+              <input v-model="webdav.username" placeholder="账号或邮箱" autocomplete="username" />
+            </div>
+          </div>
+          <div class="field" style="margin-top:8px;max-width:320px">
+            <label>密码{{ webdav.hasPassword ? '（已保存，留空则不修改）' : '' }}</label>
+            <input v-model="webdav.password" type="password" placeholder="应用密码 / 授权码" autocomplete="current-password" />
+          </div>
+          <div class="row wrap" style="margin-top:12px">
+            <button class="btn primary sm" :disabled="!!webdavBusy" @click="saveWebDAV">{{ webdavBusy === 'save' ? '保存中…' : '保存配置' }}</button>
+            <button class="btn sm" :disabled="!!webdavBusy || !webdav.url" @click="testWebDAV">{{ webdavBusy === 'test' ? '测试中…' : '测试连接' }}</button>
+            <button class="btn sm" :disabled="!!webdavBusy || !webdav.url" @click="uploadWebDAV">{{ webdavBusy === 'upload' ? '上传中…' : '备份并上传' }}</button>
+            <button v-if="webdav.hasPassword" class="btn ghost sm" @click="clearWebDAVPassword">清除密码</button>
+            <span v-if="webdavTested" class="small" :style="{ color: webdavTested === '连接成功' ? 'var(--ok, #3a7)' : 'var(--danger)' }">{{ webdavTested }}</span>
+          </div>
+          <p class="small muted" style="margin:8px 0 0">密码用 Windows DPAPI 加密，仅本机当前用户可解；上传走你填写的服务器，不经过第三方。</p>
           <div class="divider"></div>
           <div class="row between wrap">
             <div>

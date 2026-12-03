@@ -16,6 +16,7 @@ import (
 	"amc/internal/asr"
 	"amc/internal/backup"
 	"amc/internal/capture"
+	"amc/internal/chatimport"
 	"amc/internal/chatsift"
 	"amc/internal/config"
 	"amc/internal/demo"
@@ -79,6 +80,8 @@ func Run(argv []string) int {
 		err = cmdChat(args)
 	case "chatcap":
 		err = cmdChatCap(args)
+	case "importchat":
+		err = cmdImportChat(args)
 	case "ocr":
 		err = cmdOCR(args)
 	case "screen":
@@ -126,7 +129,7 @@ func Run(argv []string) int {
 func IsCommand(name string) bool {
 	switch name {
 	case "ingest", "list", "show", "edit", "delete", "import",
-		"nightly", "review", "chat", "chatcap", "ocr", "screen", "stats",
+		"nightly", "review", "chat", "chatcap", "importchat", "ocr", "screen", "stats",
 		"demo", "transcribe", "record", "index", "audio", "logs",
 		"doc", "handwriting", "embed", "usage", "doctor", "feed", "hot":
 		return true
@@ -158,6 +161,7 @@ func usage() {
   amc review [--offline] [--list]
   amc chat --question "..."
   amc chatcap [--min 0.3] [--max-pages 30] [--write]   # 滚动读取当前前台聊天窗口
+  amc importchat <file> [--min 0.3] [--write]          # 导入微信/QQ 导出的聊天记录(txt/html/mht)
   amc ocr [--engine auto|paddle|rapid|windows|umi]
   amc ocr --install [--paddle-from <dir>] [--rapid-from <dir>]
   amc ocr --list-engines
@@ -683,6 +687,45 @@ func cmdChatCap(args []string) error {
 		fmt.Printf("[%.2f] %s\n", c.Importance, c.Text)
 	}
 	if *write && len(cands) > 0 {
+		written := 0
+		for _, c := range cands {
+			r, ierr := capture.IngestCapturedText(db, c.Text, "chat", capture.IngestOptions{Dedup: true, MinChars: 6})
+			if ierr == nil && r.SegmentID > 0 {
+				written++
+			}
+		}
+		fmt.Printf("已写入 %d 条\n", written)
+	}
+	return nil
+}
+
+// cmdImportChat 导入微信/QQ 导出的聊天记录文件，按重要度筛选后预览或写入。
+func cmdImportChat(args []string) error {
+	fs := flag.NewFlagSet("importchat", flag.ContinueOnError)
+	minScore := fs.Float64("min", 0.3, "最低重要度阈值")
+	write := fs.Bool("write", false, "预览后直接写入记忆")
+	flagArgs, rest := splitFlags(fs, args)
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+	if len(rest) == 0 {
+		return fmt.Errorf("用法：amc importchat <file.txt|.html|.mht> [--min 0.3] [--write]")
+	}
+	res, err := chatimport.ParseFile(rest[0])
+	if err != nil {
+		return err
+	}
+	cands := chatimport.Filter(res.Messages, *minScore)
+	fmt.Printf("标题：%s；解析 %d 条消息；候选 %d 条\n", res.Title, res.Parsed, len(cands))
+	for _, c := range cands {
+		fmt.Printf("[%.2f] %s\n", c.Importance, c.Text)
+	}
+	if *write && len(cands) > 0 {
+		db, _, err := connect()
+		if err != nil {
+			return err
+		}
+		defer db.Close()
 		written := 0
 		for _, c := range cands {
 			r, ierr := capture.IngestCapturedText(db, c.Text, "chat", capture.IngestOptions{Dedup: true, MinChars: 6})

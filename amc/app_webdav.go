@@ -1,0 +1,145 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"amc/internal/backup"
+	"amc/internal/config"
+	"amc/internal/logging"
+	"amc/internal/secret"
+)
+
+// WebDAVSettings 是暴露给界面的 WebDAV 配置（不含明文密码）。
+type WebDAVSettings struct {
+	URL         string `json:"url"`
+	Username    string `json:"username"`
+	HasPassword bool   `json:"has_password"`
+}
+
+func (a *App) webdavConfigPath() string {
+	return filepath.Join(config.RootDir(), "data", "webdav.json")
+}
+
+func (a *App) webdavSecretPath() string {
+	return filepath.Join(config.RootDir(), "data", "webdav.secret")
+}
+
+type webdavStored struct {
+	URL      string `json:"url"`
+	Username string `json:"username"`
+}
+
+// GetWebDAV 返回当前 WebDAV 配置（密码不回传，只告知是否已保存）。
+func (a *App) GetWebDAV() WebDAVSettings {
+	var st webdavStored
+	if data, err := os.ReadFile(a.webdavConfigPath()); err == nil {
+		_ = json.Unmarshal(data, &st)
+	}
+	return WebDAVSettings{
+		URL: st.URL, Username: st.Username,
+		HasPassword: secret.Exists(a.webdavSecretPath()),
+	}
+}
+
+// SaveWebDAV 保存 WebDAV 配置；password 留空则保留已保存的密码（DPAPI 加密）。
+func (a *App) SaveWebDAV(url, username, password string) (WebDAVSettings, error) {
+	url = strings.TrimSpace(url)
+	username = strings.TrimSpace(username)
+	if url != "" {
+		if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
+			return a.GetWebDAV(), fmt.Errorf("WebDAV 地址必须以 http:// 或 https:// 开头")
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(a.webdavConfigPath()), 0o755); err != nil {
+		return a.GetWebDAV(), err
+	}
+	st := webdavStored{URL: url, Username: username}
+	data, _ := json.MarshalIndent(st, "", "  ")
+	if err := os.WriteFile(a.webdavConfigPath(), data, 0o600); err != nil {
+		return a.GetWebDAV(), err
+	}
+	if strings.TrimSpace(password) != "" {
+		if err := secret.Save(a.webdavSecretPath(), password); err != nil {
+			return a.GetWebDAV(), err
+		}
+	}
+	logging.Info("WebDAV 配置已保存：%s（用户 %s）", url, username)
+	return a.GetWebDAV(), nil
+}
+
+// ClearWebDAVPassword 删除已保存的 WebDAV 密码。
+func (a *App) ClearWebDAVPassword() (WebDAVSettings, error) {
+	if err := secret.Remove(a.webdavSecretPath()); err != nil {
+		return a.GetWebDAV(), err
+	}
+	return a.GetWebDAV(), nil
+}
+
+// loadWebDAVConfig 组装完整配置（含解密后的密码）。
+func (a *App) loadWebDAVConfig() (backup.WebDAVConfig, error) {
+	var st webdavStored
+	if data, err := os.ReadFile(a.webdavConfigPath()); err == nil {
+		_ = json.Unmarshal(data, &st)
+	}
+	if strings.TrimSpace(st.URL) == "" {
+		return backup.WebDAVConfig{}, fmt.Errorf("尚未配置 WebDAV 地址")
+	}
+	pass, _, err := secret.Load(a.webdavSecretPath())
+	if err != nil {
+		return backup.WebDAVConfig{}, err
+	}
+	return backup.WebDAVConfig{BaseURL: st.URL, Username: st.Username, Password: pass}, nil
+}
+
+// UploadBackupWebDAV 生成一份备份并立即上传到 WebDAV（手动触发）。
+func (a *App) UploadBackupWebDAV() (backup.WebDAVResult, error) {
+	if err := a.ensureDB(); err != nil {
+		return backup.WebDAVResult{}, err
+	}
+	cfg, err := a.loadWebDAVConfig()
+	if err != nil {
+		return backup.WebDAVResult{}, err
+	}
+	res, err := backup.Create(a.db, config.RootDir(), config.DBPath())
+	if err != nil {
+		return backup.WebDAVResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	out, err := backup.UploadWebDAV(ctx, cfg, res.Path)
+	if err != nil {
+		logging.Info("WebDAV 上传失败：%v", err)
+		return backup.WebDAVResult{}, err
+	}
+	logging.Info("WebDAV 上传完成：%s（%d 字节）", out.URL, out.Bytes)
+	return out, nil
+}
+
+// TestWebDAV 上传一个极小的探针文件，验证地址/凭据可用。
+func (a *App) TestWebDAV() (bool, error) {
+	cfg, err := a.loadWebDAVConfig()
+	if err != nil {
+		return false, err
+	}
+	dir := filepath.Join(config.RootDir(), "data")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return false, err
+	}
+	probe := filepath.Join(dir, "amc-webdav-probe.txt")
+	if err := os.WriteFile(probe, []byte("amc webdav probe "+time.Now().Format(time.RFC3339)), 0o644); err != nil {
+		return false, err
+	}
+	defer os.Remove(probe)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	if _, err := backup.UploadWebDAV(ctx, cfg, probe); err != nil {
+		return false, err
+	}
+	return true, nil
+}
