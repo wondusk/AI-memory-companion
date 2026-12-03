@@ -76,6 +76,7 @@ type App struct {
 	ocrEngine     *ocr.Engine
 	captureCancel context.CancelFunc
 	captureStatus CaptureStatus
+	chatScanPage  int
 	hotkey        *hotkey.Hotkey
 	nightlyRunner *schedule.Runner
 	feedRunner    *schedule.Runner
@@ -111,10 +112,10 @@ type Settings struct {
 	FeedUseInterest bool   `json:"feed_use_interest"`
 	// InterestTopics / BlockedTopics 是用户手写的关心/不关心主题词，
 	// 与记忆库兴趣画像一起参与本地打分；不关心词命中会降分。
-	InterestTopics []string `json:"interest_topics"`
-	BlockedTopics  []string `json:"blocked_topics"`
-	HotEnabled      bool   `json:"hot_enabled"`
-	HotIntervalHours int   `json:"hot_interval_hours"`
+	InterestTopics   []string `json:"interest_topics"`
+	BlockedTopics    []string `json:"blocked_topics"`
+	HotEnabled       bool     `json:"hot_enabled"`
+	HotIntervalHours int      `json:"hot_interval_hours"`
 }
 
 // NewApp 创建应用。

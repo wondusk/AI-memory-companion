@@ -39,6 +39,8 @@ const chatMin = ref(0.3)
 const chatResult = ref(null)
 const chatSelected = ref([])
 const chatWriteInfo = ref('')
+const chatScanPage = ref(0)
+let chatProgressTimer = null
 
 let timer = null
 let polling = false
@@ -181,6 +183,25 @@ function chatSelectNone() {
   chatSelected.value = []
 }
 
+function stopChatProgress() {
+  if (chatProgressTimer) {
+    clearInterval(chatProgressTimer)
+    chatProgressTimer = null
+  }
+}
+
+function startChatProgress() {
+  stopChatProgress()
+  chatScanPage.value = 0
+  chatProgressTimer = setInterval(async () => {
+    try {
+      chatScanPage.value = await api.chatScanState()
+    } catch {
+      /* 忽略轮询错误 */
+    }
+  }, 900)
+}
+
 async function previewChat() {
   busy.value = 'chat'
   chatResult.value = null
@@ -188,6 +209,7 @@ async function previewChat() {
   try {
     notify('3 秒后开始滚动读取，请切到微信/QQ 的聊天窗口并保持可见、不要最小化', 'ok')
     await new Promise((resolve) => setTimeout(resolve, 3000))
+    startChatProgress()
     const res = await api.chatScanPreview(chatPages.value, chatMin.value)
     chatResult.value = res
     chatSelected.value = (res.candidates || []).map((c) => c.fingerprint)
@@ -196,6 +218,7 @@ async function previewChat() {
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
+    stopChatProgress()
     busy.value = ''
   }
 }
@@ -213,8 +236,13 @@ async function writeChat() {
   busy.value = 'chatwrite'
   try {
     const out = await api.chatWriteCandidates(texts)
-    chatWriteInfo.value = `已写入 ${out.written} 条，nightly 整合后可在记忆库查看`
-    notify(`已写入 ${out.written} 条消息到记忆库`, 'ok')
+    const skip = out.skipped || 0
+    chatWriteInfo.value = `新增 ${out.written} 条` + (skip ? `，跳过 ${skip} 条（与已有重复）` : '') + '；nightly 整合后可在记忆库查看'
+    notify(`已写入 ${out.written} 条` + (skip ? `，跳过 ${skip} 条重复` : ''), 'ok')
+    if (out.written > 0) {
+      // 写入后清空勾选，避免重复点击
+      chatSelected.value = []
+    }
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -345,6 +373,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   stopPolling()
+  stopChatProgress()
   document.removeEventListener('visibilitychange', onVisibility)
 })
 </script>
@@ -453,7 +482,9 @@ onBeforeUnmount(() => {
           </div>
           <div class="row wrap" style="margin-top:12px">
             <button class="btn primary" :disabled="!!busy" @click="previewChat">
-              <AppIcon name="scan" :size="14" /> {{ busy === 'chat' ? '读取中…' : '预览当前聊天' }}
+              <span v-if="busy === 'chat'" class="spin"></span>
+              <AppIcon v-else name="scan" :size="14" />
+              {{ busy === 'chat' ? `读取中… 第 ${chatScanPage} 页` : '预览当前聊天' }}
             </button>
             <button class="btn" :disabled="!!busy || !chatResult || !(chatResult.candidates || []).length" @click="writeChat">
               写入已选（{{ chatSelected.length }}）

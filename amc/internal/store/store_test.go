@@ -139,6 +139,7 @@ func TestInitDBRepairsStrangerBaseline(t *testing.T) {
 		{"node", "embedding_model"},
 		{"node", "summary"},
 		{"segment", "source_item_id"},
+		{"segment", "chat_meta"},
 	} {
 		if !hasColumn(c.table, c.col) {
 			t.Fatalf("表 %s 缺少列 %s（迁移被 version 跳过）", c.table, c.col)

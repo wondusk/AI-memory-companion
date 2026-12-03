@@ -25,11 +25,11 @@ const (
 	// -wheelDelta*step 表示向上滚动 step 格。
 	scrollStep = 3
 
-	wheelEvent     = 0x0800 // MOUSEEVENTF_WHEEL
+	wheelEvent = 0x0800 // MOUSEEVENTF_WHEEL
 )
 
 var (
-	user32Scroll   = windows.NewLazySystemDLL("user32.dll")
+	user32Scroll     = windows.NewLazySystemDLL("user32.dll")
 	procSetCursorPos = user32Scroll.NewProc("SetCursorPos")
 	procSendInput    = user32Scroll.NewProc("SendInput")
 	procGetCursorPos = user32Scroll.NewProc("GetCursorPos")
@@ -67,6 +67,8 @@ type ScrollOptions struct {
 	WheelDelta int
 	// DryRun 只收集文本，不写库。
 	DryRun bool
+	// RestoreBottom 结束后把视图滚回底部（多用于读取历史后回到最新消息）。
+	RestoreBottom bool
 }
 
 // ScrollScan 对指定窗口做「滚动 + OCR」的历史抓取。
@@ -259,6 +261,16 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 		result.Pages = 1
 	}
 
+	// 读完后把视图滚回底部，避免用户回到会话时停在最早的消息处。
+	if opt.RestoreBottom {
+		for i := 0; i < result.Pages+2; i++ {
+			if err := sendWheel(int32(cx), int32(cy), step); err != nil {
+				break
+			}
+			time.Sleep(80 * time.Millisecond)
+		}
+	}
+
 	// 写库（若配置）
 	if s.DB != nil && !opt.DryRun {
 		for _, txt := range result.Captures {
@@ -325,4 +337,3 @@ func popcount64(x uint64) int {
 	}
 	return c
 }
-

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 
@@ -25,7 +26,8 @@ type ChatScanResult struct {
 
 // ChatWriteResult 是写入结果。
 type ChatWriteResult struct {
-	Written    int     `json:"written"`
+	Written    int     `json:"written"` // 新增写入
+	Skipped    int     `json:"skipped"` // 与库中已存在的消息重复而跳过
 	SegmentIDs []int64 `json:"segment_ids"`
 }
 
@@ -86,7 +88,15 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 	}
 
 	scan := &capture.ScrollScan{OCREngine: engine, MinChars: 6}
-	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: maxPages, DryRun: true})
+	scan.Callback = func(page int, _ string, _ bool) {
+		a.mu.Lock()
+		a.chatScanPage = page
+		a.mu.Unlock()
+	}
+	a.mu.Lock()
+	a.chatScanPage = 0
+	a.mu.Unlock()
+	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: maxPages, DryRun: true, RestoreBottom: true})
 	if err != nil {
 		return ChatScanResult{}, err
 	}
@@ -102,6 +112,7 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 }
 
 // ChatWriteCandidates 把用户确认后的消息写入记忆（segment source=chat，走脱敏与去重）。
+// 通过 segment.chat_meta 记录的指纹做跨次持久去重：同一条消息反复读取也只入库一次。
 func (a *App) ChatWriteCandidates(texts []string) (ChatWriteResult, error) {
 	if err := a.ensureDB(); err != nil {
 		return ChatWriteResult{}, err
@@ -115,17 +126,44 @@ func (a *App) ChatWriteCandidates(texts []string) (ChatWriteResult, error) {
 		}
 		fp := chatsift.Fingerprint(text, "", "")
 		if seen[fp] {
+			out.Skipped++
 			continue
 		}
 		seen[fp] = true
-		res, err := capture.IngestCapturedText(a.db, text, "chat", capture.IngestOptions{Dedup: true, MinChars: 6})
-		if err != nil {
+
+		if exists, err := a.chatFingerprintExists(fp); err == nil && exists {
+			out.Skipped++
 			continue
 		}
-		if res.SegmentID > 0 {
-			out.SegmentIDs = append(out.SegmentIDs, res.SegmentID)
-			out.Written++
+
+		res, err := capture.IngestCapturedText(a.db, text, "chat", capture.IngestOptions{Dedup: true, MinChars: 6})
+		if err != nil || res.SegmentID == 0 {
+			out.Skipped++
+			continue
 		}
+		_, _ = a.db.Exec("UPDATE segment SET chat_meta = ? WHERE id = ?", fp, res.SegmentID)
+		out.SegmentIDs = append(out.SegmentIDs, res.SegmentID)
+		out.Written++
 	}
 	return out, nil
+}
+
+// ChatScanState 返回当前预览进度（已扫描页数），供界面轮询显示。
+func (a *App) ChatScanState() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.chatScanPage
+}
+
+// chatFingerprintExists 判断同一消息指纹是否已入库（持久去重）。
+func (a *App) chatFingerprintExists(fp string) (bool, error) {
+	if fp == "" {
+		return false, nil
+	}
+	var one int
+	err := a.db.QueryRow("SELECT 1 FROM segment WHERE source='chat' AND chat_meta=? LIMIT 1", fp).Scan(&one)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return err == nil, err
 }

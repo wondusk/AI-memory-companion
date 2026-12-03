@@ -203,6 +203,10 @@ func InitDB(db *sql.DB) error {
 		migrateV6ToV7,
 		migrateV7ToV8,
 		migrateV8ToV9,
+		// 聊天读取：segment.chat_meta 存消息指纹，用于跨次持久去重。
+		func(d *sql.DB) error {
+			return addColumnIfMissing(d, "segment", "chat_meta", "TEXT NOT NULL DEFAULT ''")
+		},
 	}
 	for _, step := range steps {
 		if err := step(db); err != nil {

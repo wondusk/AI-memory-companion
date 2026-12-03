@@ -68,6 +68,25 @@ func TestCandidatesFilterDedupSort(t *testing.T) {
 	}
 }
 
+func TestParseCapturesDropsNoise(t *testing.T) {
+	pages := []string{
+		"14:32\n星期三\n张三加入了群聊\n2026-12-01\n明天下午三点开产品评审会 记得带 Q3 报告\n李四撤回了一条消息\n---\n这是另一条有效内容 讲的是版本发布计划\n14:33\n明天下午三点开产品评审会 记得带 Q3 报告",
+	}
+	got := ParseCaptures(pages)
+	want := map[string]bool{
+		"明天下午三点开产品评审会 记得带 Q3 报告": true,
+		"这是另一条有效内容 讲的是版本发布计划":    true,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("期望 %d 条，实际 %d 条：%#v", len(want), len(got), got)
+	}
+	for _, g := range got {
+		if !want[g] {
+			t.Fatalf("不应保留噪声行：%q", g)
+		}
+	}
+}
+
 func TestFingerprintStable(t *testing.T) {
 	a := Fingerprint("你好   世界", "群A", "张三")
 	b := Fingerprint(" 你好 世界 ", "群A", "张三")

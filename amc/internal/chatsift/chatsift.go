@@ -141,27 +141,63 @@ func (r Rules) Score(text, group, sender string) float64 {
 	return clamp01(score)
 }
 
-// CandidatesFromCaptures 把多页 OCR 文本切成行，逐条打分、去重、按分数降序返回 >= min 的候选。
-func CandidatesFromCaptures(captures []string, min float64, r Rules) []Scored {
+// 界面/系统噪声：时间分隔、星期、系统提示、入群/撤回、纯符号等，直接丢弃。
+var noisePatterns = []*regexp.Regexp{
+	regexp.MustCompile(`^\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?$`),
+	regexp.MustCompile(`^\d{1,2}[:：]\d{2}(?::\d{2})?$`),
+	regexp.MustCompile(`^(昨天|前天|今天|星期[一二三四五六日天]|周[一二三四五六日天])$`),
+	regexp.MustCompile(`^(\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?\s+)?(上午|下午|中午|晚上)?\s*\d{1,2}[:：]\d{2}$`),
+	regexp.MustCompile(`^(你|你们|我|.*)撤回了一条消息`),
+	regexp.MustCompile(`^.*加入了群聊`),
+	regexp.MustCompile(`^.*邀请.*加入了?群聊`),
+	regexp.MustCompile(`^.*(拍了拍|拍了拍你)`),
+	regexp.MustCompile(`^(该消息已过期|对方正在输入\.*|消息已发出.*)$`),
+	regexp.MustCompile(`^[=\-_*·•.。…、\s]{3,}$`),
+}
+
+// ParseCaptures 把多页 OCR 文本解析成干净消息：去空行、跳过界面噪声、去掉重复的相邻短碎片。
+// 返回去重（按内容）后的消息文本，保持首次出现顺序。
+func ParseCaptures(captures []string) []string {
 	seen := map[string]bool{}
-	out := make([]Scored, 0, len(captures)*4)
+	out := make([]string, 0, len(captures)*6)
 	for _, page := range captures {
 		for _, line := range strings.Split(page, "\n") {
 			line = strings.TrimSpace(line)
 			if len([]rune(line)) < 3 {
 				continue
 			}
-			score := r.Score(line, "", "")
-			if score < min {
+			if isNoise(line) {
 				continue
 			}
-			fp := Fingerprint(line, "", "")
-			if seen[fp] {
+			key := strings.Join(strings.Fields(line), "")
+			if seen[key] {
 				continue
 			}
-			seen[fp] = true
-			out = append(out, Scored{Text: line, Importance: score, Fingerprint: fp})
+			seen[key] = true
+			out = append(out, line)
 		}
+	}
+	return out
+}
+
+func isNoise(line string) bool {
+	for _, p := range noisePatterns {
+		if p.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+// CandidatesFromCaptures 把多页 OCR 文本解析成消息，逐条打分、去重、按分数降序返回 >= min 的候选。
+func CandidatesFromCaptures(captures []string, min float64, r Rules) []Scored {
+	out := make([]Scored, 0, len(captures)*4)
+	for _, line := range ParseCaptures(captures) {
+		score := r.Score(line, "", "")
+		if score < min {
+			continue
+		}
+		out = append(out, Scored{Text: line, Importance: score, Fingerprint: Fingerprint(line, "", "")})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Importance > out[j].Importance })
 	return out

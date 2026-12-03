@@ -66,6 +66,7 @@ export const api = {
   stopAudio: () => call('StopAudio'),
   manualScreenshot: () => call('ManualScreenshot'),
   chatScanPreview: (maxPages, minScore) => call('ChatScanPreview', maxPages || 30, minScore || 0.3),
+  chatScanState: () => call('ChatScanState'),
   chatWriteCandidates: (texts) => call('ChatWriteCandidates', texts),
   checkOCR: () => call('CheckOCR', 'auto', ''),
   documents: () => call('ListDocuments'),
