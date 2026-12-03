@@ -74,6 +74,12 @@ type Scored struct {
 // spaceBetweenCJK 匹配两个中/日/韩字符之间的空白（Windows 系统 OCR 常逐字插空格）。
 var spaceBetweenCJK = regexp.MustCompile(`([\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{3040}-\x{30FF}\x{AC00}-\x{D7AF}])\s+([\x{3400}-\x{4DBF}\x{4E00}-\x{9FFF}\x{3040}-\x{30FF}\x{AC00}-\x{D7AF}])`)
 
+// dupPunct 折叠 OCR 重复标点：`， ，`→`，`、`： ：`→`：`、`。。`→`。` 等。
+var dupPunct = regexp.MustCompile(`([，。！？：；、,\.!\?:;])(?:\s*[，。！？：；、,\.!\?:;])+`)
+
+// punctCJKSpace 去掉全角标点前后的多余空格（如「升级 ，」→「升级，」、「： 据」→「：据」）。
+var punctCJKSpace = regexp.MustCompile(`\s*([，。！？：；、])\s*`)
+
 func normalizeSpace(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	// 反复折叠「汉字 空格 汉字」，处理 OCR 逐字插空格（每次只合一对，故循环到稳定）。
@@ -84,6 +90,10 @@ func normalizeSpace(s string) string {
 		}
 		s = next
 	}
+	// 折叠重复标点（OCR 常把「，」识别成「， ，」）。
+	s = dupPunct.ReplaceAllString(s, "$1")
+	// 中文全角标点后不应留空格（OCR 逐字空格在标点处残留）。
+	s = punctCJKSpace.ReplaceAllString(s, "$1")
 	return s
 }
 
@@ -204,8 +214,9 @@ func isNoise(line string) bool {
 
 // CandidatesFromCaptures 把多页 OCR 文本解析成消息，逐条打分、去重、按分数降序返回 >= min 的候选。
 func CandidatesFromCaptures(captures []string, min float64, r Rules) []Scored {
-	out := make([]Scored, 0, len(captures)*4)
-	for _, line := range ParseCaptures(captures) {
+	lines := foldFragments(ParseCaptures(captures))
+	out := make([]Scored, 0, len(lines))
+	for _, line := range lines {
 		score := r.Score(line, "", "")
 		if score < min {
 			continue
@@ -213,6 +224,39 @@ func CandidatesFromCaptures(captures []string, min float64, r Rules) []Scored {
 		out = append(out, Scored{Text: line, Importance: score, Fingerprint: Fingerprint(line, "", "")})
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Importance > out[j].Importance })
+	return out
+}
+
+// foldFragments 折叠被重复 OCR 出来的短碎片：若某行是另一更长行的连续子串（去空白后），
+// 且自身较短，则认为它是同一条消息被换行/多页切出的片段，丢弃短的那行，保留完整行。
+// 仅做「包含」折叠、不做相邻硬拼，避免把不同消息错误粘连。
+func foldFragments(lines []string) []string {
+	keys := make([]string, len(lines))
+	for i, l := range lines {
+		keys[i] = strings.Join(strings.Fields(l), "")
+	}
+	drop := make([]bool, len(lines))
+	for i := range lines {
+		if len([]rune(keys[i])) < 4 {
+			continue
+		}
+		for j := range lines {
+			if i == j || drop[i] {
+				continue
+			}
+			// i 比 j 短，且是 j 的子串 → 丢弃 i
+			if len([]rune(keys[i])) < len([]rune(keys[j])) && strings.Contains(keys[j], keys[i]) {
+				drop[i] = true
+				break
+			}
+		}
+	}
+	out := make([]string, 0, len(lines))
+	for i, l := range lines {
+		if !drop[i] {
+			out = append(out, l)
+		}
+	}
 	return out
 }
 

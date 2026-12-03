@@ -22,7 +22,8 @@ const (
 	// WHEEL_DELTA 是单格滚动的标准增量和方向基数。
 	wheelDelta = 120
 	// 向上翻历史用负增量（WM_MOUSEWHEEL / SendInput 的约定）。
-	// -wheelDelta*step 表示向上滚动 step 格。
+	// -wheelDelta*step 表示向上滚动 step 格。取 3：实测 step=1 时相邻页几乎相同、
+	// 增量文本恒为空而误判到顶；step=3 能稳定翻页并覆盖更多历史，避免跳帧漏消息。
 	scrollStep = 3
 
 	wheelEvent = 0x0800 // MOUSEEVENTF_WHEEL

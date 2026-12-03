@@ -511,6 +511,10 @@ onBeforeUnmount(() => {
             <button class="btn ghost sm" @click="chatSelectAll">全选</button>
             <button class="btn ghost sm" @click="chatSelectNone">全不选</button>
           </div>
+          <div v-if="chatResult?.hint" class="notice warn" style="margin-bottom:8px">
+            <AppIcon name="spark" :size="14" />
+            <span class="grow">{{ chatResult.hint }}</span>
+          </div>
           <div v-if="chatResult && (chatResult.candidates || []).length" class="chat-cands" style="max-height:360px;overflow:auto;display:flex;flex-direction:column;gap:8px">
             <label v-for="c in chatResult.candidates" :key="c.fingerprint" class="row" style="align-items:flex-start;gap:8px;padding:8px;border:1px solid var(--line);border-radius:var(--control-radius)">
               <input type="checkbox" style="width:auto;margin-top:3px" :checked="chatIsSelected(c.fingerprint)" @change="chatToggle(c.fingerprint)" />

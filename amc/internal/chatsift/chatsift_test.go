@@ -101,6 +101,28 @@ func TestNormalizeCJKSpace(t *testing.T) {
 	}
 }
 
+func TestFoldDupPunct(t *testing.T) {
+	if got := normalizeSpace("第三条： ： 据库升级 ， ， 资 5000 万"); got != "第三条：据库升级，资 5000 万" {
+		t.Fatalf("重复/多余标点未折叠：%q", got)
+	}
+}
+
+func TestFoldFragmentsDropsSubstrings(t *testing.T) {
+	lines := []string{
+		"第三条：据库升级到v9，资5000万，本1.2已上线 https://example.com/r9",
+		"据库升级到v9，资5000万",           // 上一行的子串 → 丢
+		"线 https://example.com/r9", // 上一行的子串 → 丢
+		"第四条：周一 9:00 实验室例会，得带实验报告", // 独立保留
+	}
+	got := foldFragments(lines)
+	if len(got) != 2 {
+		t.Fatalf("应折叠为 2 条，实际 %d：%#v", len(got), got)
+	}
+	if got[0] != lines[0] || got[1] != lines[3] {
+		t.Fatalf("保留行不正确：%#v", got)
+	}
+}
+
 func TestFingerprintStable(t *testing.T) {
 	a := Fingerprint("你好   世界", "群A", "张三")
 	b := Fingerprint(" 你好 世界 ", "群A", "张三")

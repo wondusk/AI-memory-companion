@@ -22,6 +22,8 @@ type ChatScanResult struct {
 	Pages      int             `json:"pages"`
 	Chars      int             `json:"chars"`
 	Candidates []ChatCandidate `json:"candidates"`
+	// Hint 是给用户的非阻断提示（如窗口偏窄导致消息被拆行）。
+	Hint string `json:"hint"`
 }
 
 // ChatWriteResult 是写入结果。
@@ -96,7 +98,7 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 	a.mu.Lock()
 	a.chatScanPage = 0
 	a.mu.Unlock()
-	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: maxPages, DryRun: true, RestoreBottom: true, ContentLeftRatio: 0.3})
+	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: maxPages, DryRun: true, RestoreBottom: true, ContentLeftRatio: 0.3, LastFrames: 2})
 	if err != nil {
 		return ChatScanResult{}, err
 	}
@@ -107,6 +109,10 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 		out.Candidates = append(out.Candidates, ChatCandidate{
 			Text: c.Text, Importance: c.Importance, Fingerprint: c.Fingerprint,
 		})
+	}
+	// 窄窗口会把一条气泡拆成多行，导致消息被切成碎片、难以还原。给个提示，但不阻断。
+	if contentWidth := info.Width * 7 / 10; contentWidth < 640 {
+		out.Hint = "聊天内容区偏窄，长消息可能被换行拆散；建议把微信/QQ 窗口拉宽或最大化后再读取，可提升完整性。"
 	}
 	return out, nil
 }
