@@ -56,9 +56,9 @@ powershell -ExecutionPolicy Bypass -File packaging/package.ps1
 
 依赖 Go 1.26+、Node 20.19+、Wails CLI v2。完整构建、打包、测试与验证流程见 [amc/README.md](amc/README.md)。
 
-## Python 原版（参考实现）
+## Python 原版（已冻结，仅参考）
 
-`backend/` 是项目的原始 Python + PyQt6 实现，与 Go 版共用同一份 SQLite 基线（Python schema **v3**，可由 Go 版打开并迁移），目前用于保留参考实现、控制中心（`python -m backend.control_center`）以及聊天消息重要性筛选（`backend/highpriority_filter.py`，纯本地启发式打分）等实验。日常使用推荐 Go 桌面版。
+`backend/` 是项目的原始 Python + PyQt6 实现，**已冻结（FROZEN）**：后续只维护 Go 版，Go 是唯一的 schema owner（SQLite 迁移到 v9），schema 版本号只由 Go 演进。Python 侧保留作参考实现、控制中心（`python -m backend.control_center`）与聊天消息重要性筛选（`backend/highpriority_filter.py`，纯本地启发式打分）等独立实验，**不再演进 schema**；两者的 `schema_meta.version` 语义从第 3 版起已分叉，请勿让 Python 与 Go 写同一份 `memory.db`。日常请使用 Go 桌面版。
 
 ```bash
 python -m pip install -r requirements.txt

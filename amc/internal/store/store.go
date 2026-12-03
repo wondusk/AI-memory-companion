@@ -11,10 +11,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// SchemaVersion 是 Python 版能识别的基线版本；Go 版迁移链可继续向前。
+// SchemaVersion 是历史基线（Python 早期版本曾用 v2）；现仅作兼容标记，迁移不再依赖它。
 const SchemaVersion = 2
 
-// LatestSchemaVersion 是 Go 版迁移后的当前版本。
+// LatestSchemaVersion 是 Go 版迁移后的当前版本。InitDB 每次幂等 ensure 到该版本，
+// 不按 schema_meta.version 跳过，因此可安全打开任何来源（含被别的实现打过高版本号）的旧库。
 const LatestSchemaVersion = 9
 
 var schemaStatements = []string{
@@ -158,138 +159,57 @@ func Connect(path string) (*sql.DB, error) {
 
 // InitDB 创建表并执行 v1→v2 迁移。
 func InitDB(db *sql.DB) error {
-	hadNode, err := tableExists(db, "node")
-	if err != nil {
-		return err
-	}
 	for _, stmt := range schemaStatements {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("执行 schema 失败: %w", err)
 		}
 	}
-	version, err := readVersion(db)
-	if err != nil {
-		return err
-	}
-	if version == nil {
-		v := 0
-		if hadNode {
-			v = 1
-		}
-		if err := writeVersion(db, v); err != nil {
-			return err
-		}
-		version = &v
-	}
-	if *version < 2 {
-		if err := migrateV1ToV2(db); err != nil {
-			return err
-		}
-		if err := writeVersion(db, 2); err != nil {
-			return err
-		}
-	}
-	if *version < 3 {
-		if err := migrateV2ToV3(db); err != nil {
-			return err
-		}
-		if err := writeVersion(db, 3); err != nil {
-			return err
-		}
-	}
-	if *version < 4 {
-		if err := addColumnIfMissing(db, "node", "embedding_model", "TEXT NOT NULL DEFAULT ''"); err != nil {
-			return err
-		}
-		if err := writeVersion(db, 4); err != nil {
-			return err
-		}
-	}
-	if *version < 5 {
-		for _, stmt := range []string{
-			`CREATE TABLE IF NOT EXISTS llm_usage (
-			    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-			    date          TEXT NOT NULL,
-			    task          TEXT NOT NULL,
-			    model         TEXT NOT NULL DEFAULT '',
-			    input_tokens  INTEGER NOT NULL DEFAULT 0,
-			    output_tokens INTEGER NOT NULL DEFAULT 0,
-			    calls         INTEGER NOT NULL DEFAULT 0,
-			    created_at    TEXT NOT NULL
-			)`,
-			`CREATE INDEX IF NOT EXISTS idx_llm_usage_date ON llm_usage(date, task)`,
-		} {
-			if _, err := db.Exec(stmt); err != nil {
-				return fmt.Errorf("llm_usage 迁移失败: %w", err)
+	// 所有迁移都是幂等 DDL（CREATE ... IF NOT EXISTS / addColumnIfMissing）。
+	// 这里不再依据 schema_meta.version 跳过：库可能被其他实现（如 Python schema v3）
+	// 打过更高的版本号却缺少 Go 需要的列，按数字跳过会漏建（如 document.archived）。
+	// 每次启动都幂等 ensure 一遍，任何来源的旧库都能补齐到 v9。
+	steps := []func(*sql.DB) error{
+		migrateV1ToV2,
+		migrateV2ToV3,
+		func(d *sql.DB) error {
+			return addColumnIfMissing(d, "node", "embedding_model", "TEXT NOT NULL DEFAULT ''")
+		},
+		func(d *sql.DB) error {
+			for _, stmt := range []string{
+				`CREATE TABLE IF NOT EXISTS llm_usage (
+				    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+				    date          TEXT NOT NULL,
+				    task          TEXT NOT NULL,
+				    model         TEXT NOT NULL DEFAULT '',
+				    input_tokens  INTEGER NOT NULL DEFAULT 0,
+				    output_tokens INTEGER NOT NULL DEFAULT 0,
+				    calls         INTEGER NOT NULL DEFAULT 0,
+				    created_at    TEXT NOT NULL
+				)`,
+				`CREATE INDEX IF NOT EXISTS idx_llm_usage_date ON llm_usage(date, task)`,
+			} {
+				if _, err := d.Exec(stmt); err != nil {
+					return fmt.Errorf("llm_usage 迁移失败: %w", err)
+				}
 			}
-		}
-		if err := writeVersion(db, 5); err != nil {
+			return nil
+		},
+		func(d *sql.DB) error {
+			if _, err := d.Exec(`CREATE INDEX IF NOT EXISTS idx_node_embedding ON node(status, type, embedding_model)`); err != nil {
+				return fmt.Errorf("embedding 索引迁移失败: %w", err)
+			}
+			return nil
+		},
+		migrateV6ToV7,
+		migrateV7ToV8,
+		migrateV8ToV9,
+	}
+	for _, step := range steps {
+		if err := step(db); err != nil {
 			return err
 		}
 	}
-	if *version < 6 {
-		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS idx_node_embedding ON node(status, type, embedding_model)`); err != nil {
-			return fmt.Errorf("embedding 索引迁移失败: %w", err)
-		}
-		if err := writeVersion(db, 6); err != nil {
-			return err
-		}
-	}
-	if *version < 7 {
-		if err := migrateV6ToV7(db); err != nil {
-			return err
-		}
-		if err := writeVersion(db, 7); err != nil {
-			return err
-		}
-	}
-	if *version < 8 {
-		if err := migrateV7ToV8(db); err != nil {
-			return err
-		}
-		if err := writeVersion(db, 8); err != nil {
-			return err
-		}
-	}
-	if *version < 9 {
-		if err := migrateV8ToV9(db); err != nil {
-			return err
-		}
-		if err := writeVersion(db, 9); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func tableExists(db *sql.DB, table string) (bool, error) {
-	var name string
-	err := db.QueryRow(
-		"SELECT name FROM sqlite_master WHERE type='table' AND name=?", table,
-	).Scan(&name)
-	if err == sql.ErrNoRows {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func readVersion(db *sql.DB) (*int, error) {
-	var raw string
-	err := db.QueryRow("SELECT value FROM schema_meta WHERE key='version'").Scan(&raw)
-	if err == sql.ErrNoRows {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var v int
-	if _, err := fmt.Sscanf(strings.TrimSpace(raw), "%d", &v); err != nil {
-		return nil, nil
-	}
-	return &v, nil
+	return writeVersion(db, LatestSchemaVersion)
 }
 
 func writeVersion(db *sql.DB, version int) error {
@@ -451,7 +371,8 @@ func migrateV8ToV9(db *sql.DB) error {
 	return nil
 }
 
-func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
 	if err != nil {
 		return err
 	}

@@ -1,4 +1,9 @@
-"""SQLite 存储层：设计文档第 3 节的主表，外加占位符映射、整合报告与次日卡片缓存。"""
+"""SQLite 存储层：设计文档第 3 节的主表，外加占位符映射、整合报告与次日卡片缓存。
+
+已冻结（FROZEN）：项目后续只维护 Go 版（`amc/`），Go 是唯一的 schema owner（迁移到 v9）。
+本 Python 实现仅作参考与独立库实验保留，请勿再演进此处的 SCHEMA_VERSION 或新增迁移——
+否则会与 Go 在共享 `schema_meta.version` 上撞号（Python 的 v3 与 Go 的 v3 语义不同）。
+"""
 from __future__ import annotations
 
 import sqlite3

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"amc/internal/store"
+
+	_ "modernc.org/sqlite"
 )
 
 func testDB(t *testing.T) *sql.DB {
@@ -82,6 +84,73 @@ func TestSourceItemCascade(t *testing.T) {
 	}
 	if count != 0 {
 		t.Fatalf("删除订阅源应级联删除条目，剩余 %d 条", count)
+	}
+}
+
+// TestInitDBRepairsStrangerBaseline 复现「库被其他实现（如 Python schema v3）打过
+// 版本号、但缺少 Go 需要的列」的场景：InitDB 必须无视 version、幂等补齐所有列/表，
+// 否则按 version 数字跳过 v2→v3 会漏建 document.archived，导致文档功能报 no such column。
+func TestInitDBRepairsStrangerBaseline(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Python v3 风格的旧库：document 无 archived、node 无 embedding_model，version=3。
+	for _, s := range []string{
+		`CREATE TABLE schema_meta(key TEXT PRIMARY KEY, value TEXT)`,
+		`CREATE TABLE node(id INTEGER PRIMARY KEY, type TEXT, status TEXT, due_at TEXT)`,
+		`CREATE TABLE segment(id INTEGER PRIMARY KEY, ts_start TEXT, processed INTEGER, document_id INTEGER, chat_meta TEXT)`,
+		`CREATE TABLE document(id INTEGER PRIMARY KEY, status TEXT, attempts INTEGER NOT NULL DEFAULT 0)`,
+		`INSERT INTO schema_meta(key, value) VALUES('version','3')`,
+	} {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("准备旧库失败: %v", err)
+		}
+	}
+
+	if err := store.InitDB(db); err != nil {
+		t.Fatalf("InitDB 应能修复外来基线: %v", err)
+	}
+
+	hasColumn := func(table, col string) bool {
+		rows, err := db.Query("PRAGMA table_info(" + table + ")")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var cid, notnull, pk int
+			var name, ctype string
+			var dflt sql.NullString
+			if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+				t.Fatal(err)
+			}
+			if name == col {
+				return true
+			}
+		}
+		return false
+	}
+	for _, c := range []struct{ table, col string }{
+		{"document", "archived"},
+		{"node", "embedding_model"},
+		{"node", "summary"},
+		{"segment", "source_item_id"},
+	} {
+		if !hasColumn(c.table, c.col) {
+			t.Fatalf("表 %s 缺少列 %s（迁移被 version 跳过）", c.table, c.col)
+		}
+	}
+
+	var v string
+	if err := db.QueryRow("SELECT value FROM schema_meta WHERE key='version'").Scan(&v); err != nil {
+		t.Fatal(err)
+	}
+	if v != "9" {
+		t.Fatalf("version 应为 9，实际 %s", v)
 	}
 }
 

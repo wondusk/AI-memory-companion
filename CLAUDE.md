@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 An AI memory companion (Windows desktop, PyQt6). It captures screen text and audio during the day, consolidates it into a long-term memory graph at night, then quizzes the user the next day with feedback-driven spaced repetition.
 
-> **两个实现**：`backend/` 是 Python + PyQt6 原版（下文描述的就是它）；`amc/` 是 Go + Wails v2 + Vue 3 重写版（单 exe 分发，共用同一份 SQLite schema v2）。改动 `amc/` 时以 `amc/README.md`、`amc/go.mod` 为准；`amc/` 的测试是 `go test ./...`，前端是 `amc/frontend`（Vite + Vue 3）。
+> **两个实现，后续只做 Go**：`amc/` 是 Go + Wails v2 + Vue 3 版，**是唯一在维护的产品与 schema owner**（SQLite 迁移到 v9，schema 版本号只由它演进）。`backend/` 是 Python + PyQt6 原版，**已冻结（FROZEN）**，仅作参考实现与独立库实验保留，不再演进 schema（其 `SCHEMA_VERSION=3` 属历史；它与 Go 共用 `schema_meta.version` 但 v3 语义不同，切勿让二者写同一份库）。改动 `amc/` 时以 `amc/README.md`、`amc/go.mod` 为准；`amc/` 的测试是 `go test ./...`，前端是 `amc/frontend`（Vite + Vue 3）。
 
 
 `AI 记忆增强伙伴：系统设计方案.docx` at the repo root is the authoritative product/architecture spec. Milestone 1 — manual text → local scrubbing → cloud LLM consolidation → SQLite memory graph — the review closed loop (queue → generated card → feedback → reschedule), pre-generated daily cards, private PaddleOCR-json/RapidOCR-json screen capture, local Vosk audio capture, and a simple PyQt6 desktop pet are implemented in `backend/`.
