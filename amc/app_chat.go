@@ -96,7 +96,7 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 	a.mu.Lock()
 	a.chatScanPage = 0
 	a.mu.Unlock()
-	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: maxPages, DryRun: true, RestoreBottom: true})
+	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: maxPages, DryRun: true, RestoreBottom: true, ContentLeftRatio: 0.3})
 	if err != nil {
 		return ChatScanResult{}, err
 	}

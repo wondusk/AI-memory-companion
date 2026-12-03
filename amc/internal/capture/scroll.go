@@ -48,11 +48,12 @@ type mouseInput struct {
 	DwExtraInfo uintptr
 }
 
-// inputItem 对应 INPUT，type=0 表示鼠标输入。
+// inputItem 对应 Windows INPUT（x64，总大小 40 字节）：DWORD type + 4 字节对齐 + MOUSEINPUT(32)。
+// 注意：Type 后 Go 会自动补 4 字节对齐使 MI 落在偏移 8，8+32=40，与系统结构一致。
+// 不能在末尾再加填充，否则 cbSize 变大、SendInput 会直接失败返回 0。
 type inputItem struct {
 	Type uint32
 	MI   mouseInput
-	_    [8]byte // 对齐到 INPUT 的大小（其余为键盘/硬件，这里只填鼠标）
 }
 
 // ScrollOptions 是滚动抓取的配置。
@@ -69,6 +70,9 @@ type ScrollOptions struct {
 	DryRun bool
 	// RestoreBottom 结束后把视图滚回底部（多用于读取历史后回到最新消息）。
 	RestoreBottom bool
+	// ContentLeftRatio 只对窗口右侧这一比例起始的内容区做 OCR/打分（0 表示整窗）。
+	// 用于排除聊天软件左侧的会话列表、搜索框等非消息噪声，默认请传 0.3 左右。
+	ContentLeftRatio float64
 }
 
 // ScrollScan 对指定窗口做「滚动 + OCR」的历史抓取。
@@ -179,9 +183,22 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 	_ = cursor.save()
 	defer cursor.restore()
 
-	// 聊天区命中点：窗口上部 35% 高度的水平中线，避免点到标题栏。
-	cx := info.X + info.Width/2
-	cy := info.Y + int(float64(info.Height)*0.35)
+	// 聊天区命中点：优先落在内容区（右侧）水平中线，避免点到左侧会话列表或标题栏。
+	contentX := 0.5
+	if opt.ContentLeftRatio > 0 && opt.ContentLeftRatio < 0.9 {
+		contentX = (opt.ContentLeftRatio + 0.95) / 2
+	}
+	cx := info.X + int(float64(info.Width)*contentX)
+	cy := info.Y + int(float64(info.Height)*0.5)
+
+	// 内容区矩形（只对右侧聊天区 OCR/打分，排除左栏会话列表与搜索框噪声）。
+	shotX, shotW := info.X, info.Width
+	if opt.ContentLeftRatio > 0 && opt.ContentLeftRatio < 0.9 {
+		shotX = info.X + int(float64(info.Width)*opt.ContentLeftRatio)
+		shotW = info.Width - (shotX - info.X)
+	}
+	shotY := info.Y + int(float64(info.Height)*0.08)
+	shotH := info.Height - (shotY - info.Y)
 
 	result := &ScrollResult{}
 	prevSig := uint64(0)
@@ -189,15 +206,15 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 	seen := map[string]bool{}
 
 	for page := 1; page <= maxPages; page++ {
-		// 1) 截图
-		png, err := CaptureRect(info.X, info.Y, info.Width, info.Height)
+		// 1) 截图（只截内容区，排除左栏会话列表噪声）
+		png, err := CaptureRect(shotX, shotY, shotW, shotH)
 		if err != nil {
 			if page == 1 {
 				return nil, fmt.Errorf("截图失败: %w", err)
 			}
 			break
 		}
-		// 2) 计算签名
+		// 2) 计算签名（作为文本判定的兜底）
 		sig, _ := Signature(png)
 
 		// 3) OCR
@@ -211,28 +228,34 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 			}
 		}
 
-		// 4) 收集增量文本（去重）
-		if cleaned := s.cleanText(text); cleaned != "" {
-			key := cleaned
-			if !seen[key] {
-				seen[key] = true
-				result.Captures = append(result.Captures, cleaned)
-				result.Chars += len([]rune(cleaned))
+		// 4) 收集增量文本（按行去重，跨页重叠行不重复计入）
+		newLineCount := 0
+		for _, ln := range strings.Split(text, "\n") {
+			ln = strings.TrimSpace(ln)
+			if ln == "" {
+				continue
+			}
+			norm := strings.Join(strings.Fields(ln), "")
+			if !seen[norm] {
+				seen[norm] = true
+				newLineCount++
+				result.Captures = append(result.Captures, ln)
+				result.Chars += len([]rune(ln))
 				if result.Combined != "" {
 					result.Combined += "\n"
 				}
-				result.Combined += cleaned
+				result.Combined += ln
 			}
 		}
 		if s.Callback != nil {
 			s.Callback(page, text, false)
 		}
 
-		// 5) 变化检测：与上一页签名差异
-		changed := true
-		if sig != 0 && page > 1 && prevSig != 0 {
-			if popcount64(sig^prevSig) <= signatureThreshold {
-				changed = false
+		// 5) 变化检测：优先看是否出现未见过的文本行；无新行时再用像素差兜底。
+		changed := newLineCount > 0
+		if !changed && page > 1 {
+			if sig != 0 && prevSig != 0 && popcount64(sig^prevSig) > signatureThreshold {
+				changed = true
 			}
 		}
 		prevSig = sig
@@ -283,49 +306,6 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 		}
 	}
 	return result, nil
-}
-
-// cleanText 对 OCR 出的单页文本做基础清理：归一化、过滤纯状态行。
-func (s *ScrollScan) cleanText(text string) string {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return ""
-	}
-	var lines []string
-	for _, l := range strings.Split(text, "\n") {
-		l = strings.TrimSpace(l)
-		if l == "" {
-			continue
-		}
-		if isNoiseLine(l) {
-			continue
-		}
-		lines = append(lines, l)
-	}
-	return strings.TrimSpace(strings.Join(lines, "\n"))
-}
-
-// isNoiseLine 判断是否为可丢弃的聊天界面噪音行。
-func isNoiseLine(l string) bool {
-	// 纯时间/日期/网络状态等
-	if isDigitsLike(l) && len([]rune(l)) <= 24 {
-		return true
-	}
-	if len([]rune(l)) < 2 {
-		return true
-	}
-	return false
-}
-
-// isDigitsLike 判断字符串是否基本由数字与冒号/横线/空格组成（时间戳、日期）。
-func isDigitsLike(s string) bool {
-	cnt := 0
-	for _, r := range s {
-		if (r >= '0' && r <= '9') || r == ':' || r == '-' || r == ' ' {
-			cnt++
-		}
-	}
-	return cnt > 0 && cnt == len([]rune(s))
 }
 
 // popcount64 统计 64 位整数置位个数（海明距离计算）。
