@@ -37,3 +37,7 @@ vendor/
 amc/frontend/dist/
 amc/frontend/wailsjs/
 amc/amc-res.syso
+
+# 调试/构建残留（勿提交）
+/amc/build_*.txt
+/amc/probe_out.txt
