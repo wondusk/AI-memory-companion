@@ -7,6 +7,7 @@ package backup
 import (
 	"archive/zip"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +25,7 @@ type Result struct {
 	Path         string `json:"path"`
 	IncludedEnv  bool   `json:"included_env"`
 	PlaintextKey bool   `json:"plaintext_key"`
+	Encrypted    bool   `json:"encrypted"`
 }
 
 // Create 生成一份 zip 备份，返回文件路径。
@@ -37,6 +39,32 @@ func Create(db *sql.DB, root, dbPath string) (Result, error) {
 // CreateAuto 生成自动备份；与手动备份分开命名，滚动清理时互不影响。
 func CreateAuto(db *sql.DB, root, dbPath string) (Result, error) {
 	return create(db, root, dbPath, "amc-auto-backup-")
+}
+
+// CreateEncrypted 生成口令加密备份（.amcbackup），中间 zip 用后即删。
+func CreateEncrypted(db *sql.DB, root, dbPath, passphrase string) (Result, error) {
+	return createEncrypted(db, root, dbPath, "amc-backup-", passphrase)
+}
+
+// CreateAutoEncrypted 生成今日自动加密备份。
+func CreateAutoEncrypted(db *sql.DB, root, dbPath, passphrase string) (Result, error) {
+	return createEncrypted(db, root, dbPath, "amc-auto-backup-", passphrase)
+}
+
+func createEncrypted(db *sql.DB, root, dbPath, prefix, passphrase string) (Result, error) {
+	plain, err := create(db, root, dbPath, prefix)
+	if err != nil {
+		return Result{}, err
+	}
+	defer os.Remove(plain.Path)
+	dst := strings.TrimSuffix(plain.Path, ".zip") + EncryptedExt
+	if _, err := EncryptFile(plain.Path, dst, passphrase); err != nil {
+		return Result{}, err
+	}
+	return Result{
+		Path: dst, IncludedEnv: plain.IncludedEnv,
+		PlaintextKey: plain.PlaintextKey, Encrypted: true,
+	}, nil
 }
 
 func create(db *sql.DB, root, dbPath, prefix string) (Result, error) {
@@ -151,9 +179,40 @@ func envHasPlaintextKey(data []byte) bool {
 
 // ExtractDatabase 把 zip 内的 memory.db 解到 dest，并做 quick_check 校验。
 func ExtractDatabase(zipPath, dest string) error {
-	zr, err := zip.OpenReader(zipPath)
+	encrypted, err := IsEncryptedFile(zipPath)
 	if err != nil {
 		return err
+	}
+	if !encrypted {
+		return extractDatabaseFromZip(zipPath, dest)
+	}
+	return ErrNeedPassword
+}
+
+// ExtractBackup 解出备份里的 memory.db：加密备份需提供口令。
+func ExtractBackup(path, dest, passphrase string) error {
+	encrypted, err := IsEncryptedFile(path)
+	if err != nil {
+		return err
+	}
+	if !encrypted {
+		return extractDatabaseFromZip(path, dest)
+	}
+	if strings.TrimSpace(passphrase) == "" {
+		return ErrNeedPassword
+	}
+	tmp := dest + ".inner.zip"
+	defer os.Remove(tmp)
+	if err := DecryptFile(path, tmp, passphrase); err != nil {
+		return err
+	}
+	return extractDatabaseFromZip(tmp, dest)
+}
+
+func extractDatabaseFromZip(zipPath, dest string) error {
+	zr, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return errors.New("不是有效的备份包（zip 解析失败）")
 	}
 	defer zr.Close()
 	var entry *zip.File
@@ -209,7 +268,10 @@ func Prune(dir, prefix string, keep int) (int, error) {
 	names := make([]string, 0)
 	for _, e := range entries {
 		n := e.Name()
-		if e.IsDir() || !strings.HasPrefix(n, prefix) || !strings.HasSuffix(n, ".zip") {
+		if e.IsDir() || !strings.HasPrefix(n, prefix) {
+			continue
+		}
+		if !strings.HasSuffix(n, ".zip") && !strings.HasSuffix(n, EncryptedExt) {
 			continue
 		}
 		names = append(names, n)

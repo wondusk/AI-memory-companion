@@ -75,7 +75,11 @@ func UploadWebDAV(ctx context.Context, cfg WebDAVConfig, localPath string) (WebD
 	}
 	req.SetBasicAuth(cfg.Username, cfg.Password)
 	req.ContentLength = st.Size()
-	req.Header.Set("Content-Type", "application/zip")
+	if strings.HasSuffix(strings.ToLower(name), EncryptedExt) {
+		req.Header.Set("Content-Type", "application/octet-stream")
+	} else {
+		req.Header.Set("Content-Type", "application/zip")
+	}
 	resp, err := cli.Do(req)
 	if err != nil {
 		return WebDAVResult{}, fmt.Errorf("上传失败：%w", err)
@@ -136,10 +140,11 @@ func splitPath(p string) []string {
 
 // RemoteFile 是 WebDAV 目录里的一个备份文件。
 type RemoteFile struct {
-	Name string `json:"name"`
-	URL  string `json:"url"`
-	Size int64  `json:"size"`
-	Href string `json:"href"`
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Size      int64  `json:"size"`
+	Href      string `json:"href"`
+	Encrypted bool   `json:"encrypted"`
 }
 
 // ListWebDAV 用 PROPFIND 列出 BaseURL 目录下的 zip 备份文件（按名称倒序，最新在前）。
@@ -200,7 +205,8 @@ func parsePropfind(data []byte, base *url.URL) []RemoteFile {
 		}
 		href := strings.TrimSpace(hm[1])
 		name := path.Base(href)
-		if !strings.HasSuffix(strings.ToLower(name), ".zip") {
+		lower := strings.ToLower(name)
+		if !strings.HasSuffix(lower, ".zip") && !strings.HasSuffix(lower, EncryptedExt) {
 			continue
 		}
 		var size int64
@@ -212,7 +218,7 @@ func parsePropfind(data []byte, base *url.URL) []RemoteFile {
 		if pu, err := url.Parse(href); err == nil && !pu.IsAbs() {
 			fileURL = base.ResolveReference(pu).String()
 		}
-		files = append(files, RemoteFile{Name: name, URL: fileURL, Size: size, Href: href})
+		files = append(files, RemoteFile{Name: name, URL: fileURL, Size: size, Href: href, Encrypted: strings.HasSuffix(lower, EncryptedExt)})
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].Name > files[j].Name })
 	return files

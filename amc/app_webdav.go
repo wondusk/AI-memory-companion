@@ -98,7 +98,8 @@ func (a *App) loadWebDAVConfig() (backup.WebDAVConfig, error) {
 }
 
 // UploadBackupWebDAV 生成一份备份并立即上传到 WebDAV（手动触发）。
-func (a *App) UploadBackupWebDAV() (backup.WebDAVResult, error) {
+// passphrase 非空时上传口令加密的 .amcbackup（云端副本不含明文记忆）。
+func (a *App) UploadBackupWebDAV(passphrase string) (backup.WebDAVResult, error) {
 	if err := a.ensureDB(); err != nil {
 		return backup.WebDAVResult{}, err
 	}
@@ -106,7 +107,12 @@ func (a *App) UploadBackupWebDAV() (backup.WebDAVResult, error) {
 	if err != nil {
 		return backup.WebDAVResult{}, err
 	}
-	res, err := backup.Create(a.db, config.RootDir(), config.DBPath())
+	var res backup.Result
+	if strings.TrimSpace(passphrase) != "" {
+		res, err = backup.CreateEncrypted(a.db, config.RootDir(), config.DBPath(), passphrase)
+	} else {
+		res, err = backup.Create(a.db, config.RootDir(), config.DBPath())
+	}
 	if err != nil {
 		return backup.WebDAVResult{}, err
 	}
@@ -155,8 +161,8 @@ func (a *App) ListWebDAVBackups() ([]backup.RemoteFile, error) {
 	return backup.ListWebDAV(ctx, cfg)
 }
 
-// RestoreFromWebDAV 从 WebDAV 下载指定 zip 并恢复数据库。
-func (a *App) RestoreFromWebDAV(fileURL string) (RestoreResult, error) {
+// RestoreFromWebDAV 从 WebDAV 下载指定备份并恢复数据库；加密备份需口令。
+func (a *App) RestoreFromWebDAV(fileURL, passphrase string) (RestoreResult, error) {
 	cfg, err := a.loadWebDAVConfig()
 	if err != nil {
 		return RestoreResult{}, err
@@ -164,7 +170,15 @@ func (a *App) RestoreFromWebDAV(fileURL string) (RestoreResult, error) {
 	if strings.TrimSpace(fileURL) == "" {
 		return RestoreResult{}, fmt.Errorf("未指定要恢复的备份文件")
 	}
-	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("amc-webdav-restore-%d.zip", time.Now().UnixNano()))
+	name := fileURL
+	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
+		name = name[i+1:]
+	}
+	ext := ".zip"
+	if strings.HasSuffix(strings.ToLower(name), backup.EncryptedExt) {
+		ext = backup.EncryptedExt
+	}
+	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("amc-webdav-restore-%d%s", time.Now().UnixNano(), ext))
 	defer os.Remove(tmp)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -172,5 +186,5 @@ func (a *App) RestoreFromWebDAV(fileURL string) (RestoreResult, error) {
 		return RestoreResult{}, err
 	}
 	logging.Info("WebDAV 备份已下载，开始恢复：%s", fileURL)
-	return a.restoreFromBackup(tmp)
+	return a.restoreFromBackup(tmp, passphrase)
 }

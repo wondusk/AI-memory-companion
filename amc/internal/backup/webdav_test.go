@@ -90,6 +90,7 @@ func TestListAndDownloadWebDAV(t *testing.T) {
  <D:response><D:href>/dav/amc/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
  <D:response><D:href>/dav/amc/amc-backup-20261203-150000.zip</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>1234</D:getcontentlength></D:prop></D:propstat></D:response>
  <D:response><D:href>/dav/amc/amc-backup-20261203-160000.zip</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>999</D:getcontentlength></D:prop></D:propstat></D:response>
+ <D:response><D:href>/dav/amc/amc-backup-20261203-170000.amcbackup</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>777</D:getcontentlength></D:prop></D:propstat></D:response>
  <D:response><D:href>/dav/amc/notes.txt</D:href><D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat></D:response>
 </D:multistatus>`
 	var gotDownload bool
@@ -117,12 +118,12 @@ func TestListAndDownloadWebDAV(t *testing.T) {
 	if err != nil {
 		t.Fatalf("列目录失败: %v", err)
 	}
-	if len(files) != 2 {
-		t.Fatalf("应只列出 2 个 zip，实际 %d：%+v", len(files), files)
+	if len(files) != 3 {
+		t.Fatalf("应列出 2 个 zip + 1 个加密包，实际 %d：%+v", len(files), files)
 	}
-	// 倒序：160000 在前
-	if files[0].Name != "amc-backup-20261203-160000.zip" {
-		t.Fatalf("排序错误：%+v", files)
+	// 倒序：加密包在首位
+	if files[0].Name != "amc-backup-20261203-170000.amcbackup" || !files[0].Encrypted {
+		t.Fatalf("加密包识别/排序错误：%+v", files)
 	}
 	dest := filepath.Join(t.TempDir(), "restore.zip")
 	n, err := DownloadWebDAV(context.Background(), cfg, files[0].URL, dest)

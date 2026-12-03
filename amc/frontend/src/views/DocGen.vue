@@ -3,6 +3,7 @@ import { computed, inject, reactive, ref } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
+import MarkdownView from '../components/MarkdownView.vue'
 
 const notify = inject('notify')
 
@@ -24,6 +25,7 @@ const form = reactive({
 })
 const advanced = ref(false)
 const paper = ref('lined')
+const mdRaw = ref(false)
 const busy = ref('')
 const result = ref(null)
 const usage = ref(null)
@@ -168,7 +170,12 @@ async function exportHandwriting() {
 
         <template v-if="result">
           <div class="doc-preview-title">{{ result.title }}</div>
-          <pre class="doc-preview mono">{{ result.markdown }}</pre>
+          <div class="md-toggle" style="margin-bottom:8px">
+            <button class="btn ghost sm" :class="{ 'is-on': !mdRaw }" @click="mdRaw = false">渲染</button>
+            <button class="btn ghost sm" :class="{ 'is-on': mdRaw }" @click="mdRaw = true">源码</button>
+          </div>
+          <MarkdownView v-if="!mdRaw" :source="result.markdown" />
+          <pre v-else class="doc-preview mono">{{ result.markdown }}</pre>
           <p class="small muted" style="margin:10px 0 0">
             手写笔记会导出成 A4 HTML，浏览器「打印 → 另存为 PDF」即可；也可交给
             <a href="https://github.com/saurabhdaware/text-to-handwriting" target="_blank" rel="noreferrer">text-to-handwriting</a>

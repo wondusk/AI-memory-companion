@@ -17,6 +17,8 @@ const shortcuts = [
   { label: '管理本地模型', key: 'settings', icon: 'chip' },
   { label: '记录一条记忆', key: 'dashboard', icon: 'pen' },
   { label: '查看采集状态', key: 'capture', icon: 'scan' },
+  { label: '打开记忆日历', key: 'calendar', icon: 'calendar' },
+  { label: '查看通知中心', key: 'notifications', icon: 'bell' },
 ]
 
 function go(key) {
@@ -53,7 +55,8 @@ function go(key) {
         <li>关闭窗口只会隐藏到托盘；右键托盘图标可打开控制中心、开关屏幕采集 / 录音，或退出应用。</li>
         <li>在设置 → 自动化里开启「开机自启」后，登录 Windows 会静默启动到托盘。</li>
         <li>每天 22:00（可改）自动运行夜间整合，完成后弹出系统通知；待办到期或明天到期也会提醒。</li>
-        <li>安装版可在设置 → 关于里检查并安装新版本；便携版会跳转 Releases 下载页。</li>
+        <li>安装版可在设置 → 关于里检查并安装新版本；便携版会跳转 Releases 下载页。安装前会等旧进程完全退出，避免文件占用导致失败。</li>
+        <li>按 <b>Ctrl+K</b>（或点顶栏搜索框）打开全局搜索：记忆、精选、热榜、聊天片段、文档与页面跳转都在一处。</li>
       </ul>
     </div>
 
@@ -78,7 +81,7 @@ function go(key) {
           <li><b>每日摘要 subagent</b>：只压缩当天片段，不接触记忆图。</li>
           <li><b>文档阅读 agent</b>：一份文档由一个逻辑 agent 读完；超长时分段摘要再综合。</li>
           <li><b>记忆管理 agent</b>：初始只看 id/type/title/summary/importance，需要时请求完整内容与边，再决定 create/merge/link/ignore/supersede。</li>
-          <li><b>写作</b>：按需求把记忆写成总结 / 报告 / 提纲 / 手记，并可导出 A4 手写笔记。</li>
+          <li><b>写作</b>：按需求把记忆写成总结 / 报告 / 提纲 / 手记，预览支持 Markdown 渲染与 LaTeX 公式，并可导出 A4 手写笔记。</li>
           <li><b>MemoryCopilot</b>：对话式检索，回答带节点引用；修改或删除必须先提议，由你确认后才写库。</li>
         </ul>
       </div>
@@ -104,7 +107,11 @@ function go(key) {
           <li><b>滚动读取</b>：采集 → 聊天读取 →「预览当前聊天」，3 秒内切到微信 / QQ 会话窗口。程序模拟滚轮 + 截图 OCR 上翻历史，本地按重要度筛选、勾选后写入；不读进程内存、不碰数据库。</li>
           <li><b>导入聊天记录文件</b>：微信 / QQ「导出聊天记录」得到的 txt / html / mht，用「导入聊天记录文件」一次解析完整历史（比滚动 OCR 更全）。</li>
           <li><b>去重</b>：同一消息反复读取也只入库一次（按指纹）。</li>
-          <li><b>WebDAV 备份</b>：设置 → 数据与备份 → 填地址 / 用户 / 密码，「备份并上传」把 zip 传到坚果云 / Nextcloud / ownCloud；密码用 DPAPI 本机加密。</li>
+          <li><b>WebDAV 备份</b>：设置 → 数据与备份 → 填地址 / 用户 / 密码，「备份并上传」把备份传到坚果云 / Nextcloud / ownCloud；密码用 DPAPI 本机加密。</li>
+          <li><b>口令加密备份</b>：勾选「口令加密备份」后生成 .amcbackup（Argon2id 派生 + AES-256-GCM 分块加密），云端副本不含明文记忆；恢复时填同一口令。</li>
+          <li><b>通知中心</b>：夜间整合、待办到期、精选推送与更新提醒都会留档，可按未读筛选、全部已读或跳到来源页。</li>
+          <li><b>记忆日历</b>：按月查看每天新增的记忆、到期待办与复习卡片密度，点日期查看当天节点。</li>
+          <li><b>存储管理</b>：设置 → 模型与存储里按类统计数据库 / 备份 / 日志 / 模型占用，可手动清理或设置每次启动 / 每天 / 每周自动清理（只清日志归档和超出 7 份的自动备份）。</li>
         </ul>
       </div>
 
@@ -121,6 +128,7 @@ amc nightly --date 2026-11-30 [--legacy] [--offline]
 amc review --offline [--limit 8]
 amc chat --question "我最近学了什么"
 amc chatcap [--min 0.3] [--max-pages 30] [--write]   # 滚动读取前台聊天窗口
+amc doctor --restore 备份.amcbackup                       # 加密备份需 AMC_BACKUP_PASSPHRASE
 amc importchat wxchat.txt [--min 0.3] [--write]       # 导入微信/QQ 导出记录(txt/html/mht)
 amc screen --once [--full-screen] [--ocr-backend local|umi|windows]
 amc ocr --install --paddle-from "D:/Umi-OCR/plugins/…"

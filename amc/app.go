@@ -35,6 +35,7 @@ import (
 	"amc/internal/logging"
 	"amc/internal/memory"
 	"amc/internal/nightly"
+	"amc/internal/notification"
 	"amc/internal/notify"
 	"amc/internal/ocr"
 	"amc/internal/pipeline"
@@ -116,6 +117,10 @@ type Settings struct {
 	BlockedTopics    []string `json:"blocked_topics"`
 	HotEnabled       bool     `json:"hot_enabled"`
 	HotIntervalHours int      `json:"hot_interval_hours"`
+	// 存储清理策略：off / startup / daily / weekly；目标类别 logs、backups。
+	CleanupPolicy  string   `json:"cleanup_policy"`
+	CleanupTargets []string `json:"cleanup_targets"`
+	CleanupLast    string   `json:"cleanup_last"`
 }
 
 // NewApp 创建应用。
@@ -140,6 +145,7 @@ func (a *App) startup(ctx context.Context) {
 			go a.checkDatabaseHealth()
 		}
 		a.startAutoBackup()
+		go a.applyCleanupPolicy("startup")
 	}
 	a.registerHotkey()
 	a.startTray()
@@ -221,7 +227,8 @@ func (a *App) loadSettings() Settings {
 		ReminderMorning: "09:00", ReminderEvening: "20:00",
 		TodoNotify: true, UpdateCheck: true, SemanticSearch: true, Theme: "system",
 		FeedEnabled: false, FeedBriefTime: "08:30", FeedDailyPush: true, FeedUseInterest: true,
-		HotEnabled: true, HotIntervalHours: 2}
+		HotEnabled: true, HotIntervalHours: 2,
+		CleanupPolicy: "off", CleanupTargets: []string{"logs", "backups"}}
 	if data, err := os.ReadFile(a.settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
 	}
@@ -312,7 +319,7 @@ func (a *App) reminderLoop() {
 		if err != nil || len(due) == 0 {
 			return
 		}
-		_ = notify.Send("今天有记忆要复习", fmt.Sprintf("有 %d 张卡片到期，点托盘「桌宠模式」开始复习。", len(due)))
+		a.notifyWith("review", "今天有记忆要复习", fmt.Sprintf("有 %d 张卡片到期，点托盘「桌宠模式」开始复习。", len(due)), "pet")
 	}
 	for now := range ticker.C {
 		s := a.loadSettings()
@@ -436,7 +443,7 @@ func (a *App) toggleScreenCapture() {
 		return
 	}
 	if _, err := a.StartCapture(CaptureOptions{Engine: "auto", Interval: 2}); err != nil {
-		a.notify("屏幕采集启动失败", err.Error())
+		a.notifyWith("capture", "屏幕采集启动失败", err.Error(), "capture")
 	}
 	a.refreshTray()
 }
@@ -448,7 +455,7 @@ func (a *App) toggleAudioCapture() {
 		return
 	}
 	if _, err := a.StartAudio("", "microphone"); err != nil {
-		a.notify("录音启动失败", err.Error())
+		a.notifyWith("audio", "录音启动失败", err.Error(), "capture")
 	}
 	a.refreshTray()
 }
@@ -1425,8 +1432,22 @@ func (a *App) CheckOCR(engineName, dir string) (ocr.Info, error) {
 // ===== 常驻、通知与更新 =====
 
 func (a *App) notify(title, body string) {
+	a.notifyWith("", title, body, "")
+}
+
+// notifyWith 发系统通知并落库，link 供通知中心「查看」跳转（如 feed/hot/pet）。
+func (a *App) notifyWith(kind, title, body, link string) {
 	if err := notify.Send(title, body); err != nil {
 		logging.Warn("发送系统通知失败：%v", err)
+	}
+	a.mu.Lock()
+	db := a.db
+	a.mu.Unlock()
+	if db == nil {
+		return
+	}
+	if _, err := notification.Add(db, kind, title, body, link); err != nil {
+		logging.Warn("写入通知中心失败：%v", err)
 	}
 }
 
@@ -1435,10 +1456,10 @@ func (a *App) runNightlyNotice() {
 	report, err := a.RunNightly("", false)
 	if err != nil {
 		logging.Error("夜间整合失败：%v", err)
-		a.notify("夜间整合失败", err.Error())
+		a.notifyWith("nightly", "夜间整合失败", err.Error(), "reports")
 		return
 	}
-	a.notify("夜间整合完成", nightlyBody(report))
+	a.notifyWith("nightly", "夜间整合完成", nightlyBody(report), "reports")
 }
 
 func nightlyBody(report nightly.Report) string {
@@ -1518,7 +1539,7 @@ func (a *App) checkTodoReminders() {
 	if len(titles) > 3 {
 		titles = append(titles[:3], "等")
 	}
-	a.notify("待办提醒", fmt.Sprintf("%d 项待办已到期或明天到期：%s", len(fresh), strings.Join(titles, "、")))
+	a.notifyWith("todo", "待办提醒", fmt.Sprintf("%d 项待办已到期或明天到期：%s", len(fresh), strings.Join(titles, "、")), "dashboard")
 }
 
 // AppVersion 返回构建版本。
@@ -1582,12 +1603,34 @@ func (a *App) DownloadAndInstallUpdate() (string, error) {
 	return release.Version, nil
 }
 
-// launchInstallerAndRestart 等当前进程退出后静默安装，再启动新版。
+// launchInstallerAndRestart 等当前进程真正退出后静默安装，再启动新版。
+// 固定 sleep 在慢机器上会让安装器撞上仍在运行的 exe；这里轮询 PID 直到退出。
 func launchInstallerAndRestart(installer, exe string) error {
-	script := fmt.Sprintf(`ping -n 5 127.0.0.1 >nul & "%s" /S & start "" "%s"`, installer, exe)
-	cmd := exec.Command("cmd", "/c", script)
+	pid := os.Getpid()
+	scriptPath := filepath.Join(os.TempDir(), fmt.Sprintf("amc-update-%d.cmd", time.Now().UnixNano()))
+	// 最多等 120 秒；超时后仍尝试安装（安装器会提示占用）。
+	script := fmt.Sprintf(`@echo off
+set "TARGET_PID=%d"
+set /a TRIES=0
+:wait
+set /a TRIES+=1
+tasklist /FI "PID eq %%TARGET_PID%%" 2>nul | find "%%TARGET_PID%%" >nul
+if errorlevel 1 goto install
+if %%TRIES%% GEQ 60 goto install
+ping -n 2 127.0.0.1 >nul
+goto wait
+:install
+"%s" /S
+start "" "%s"
+del "%%~f0" >nul 2>&1
+`, pid, installer, exe)
+	if err := os.WriteFile(scriptPath, []byte(script), 0o600); err != nil {
+		return err
+	}
+	cmd := exec.Command("cmd", "/c", scriptPath)
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {
+		_ = os.Remove(scriptPath)
 		return err
 	}
 	return cmd.Process.Release()
@@ -1626,7 +1669,7 @@ func (a *App) startUpdateCheck() {
 		if !a.IsInstalled() {
 			body = "便携版请到 Releases 下载新版本。"
 		}
-		a.notify("发现新版本 "+release.Version, body)
+		a.notifyWith("update", "发现新版本 "+release.Version, body, "settings")
 	}()
 }
 
@@ -2382,6 +2425,7 @@ func (a *App) startAutoBackup() {
 		defer ticker.Stop()
 		for range ticker.C {
 			a.autoBackupDaily()
+			a.applyCleanupPolicy("tick")
 		}
 	}()
 }
@@ -2444,30 +2488,30 @@ type RestoreResult struct {
 	Warning    string `json:"warning"`
 }
 
-// RestoreBackup 选择备份 zip 并恢复数据库；成功后前端会刷新页面。
-func (a *App) RestoreBackup() (RestoreResult, error) {
+// RestoreBackup 选择备份文件并恢复数据库；加密备份需提供口令。
+func (a *App) RestoreBackup(passphrase string) (RestoreResult, error) {
 	if a.ctx == nil {
 		return RestoreResult{}, fmt.Errorf("应用尚未启动")
 	}
 	path, err := runtime.OpenFileDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "选择备份文件",
 		Filters: []runtime.FileFilter{
-			{DisplayName: "备份 (*.zip)", Pattern: "*.zip"},
+			{DisplayName: "备份 (*.zip, *.amcbackup)", Pattern: "*.zip;*.amcbackup"},
 		},
 	})
 	if err != nil || strings.TrimSpace(path) == "" {
 		return RestoreResult{}, err
 	}
-	return a.restoreFromBackup(path)
+	return a.restoreFromBackup(path, passphrase)
 }
 
-func (a *App) restoreFromBackup(path string) (RestoreResult, error) {
+func (a *App) restoreFromBackup(path, passphrase string) (RestoreResult, error) {
 	a.restoreMu.Lock()
 	defer a.restoreMu.Unlock()
 
 	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("amc-restore-%d.db", time.Now().UnixNano()))
 	defer os.Remove(tmp)
-	if err := backup.ExtractDatabase(path, tmp); err != nil {
+	if err := backup.ExtractBackup(path, tmp, passphrase); err != nil {
 		return RestoreResult{}, err
 	}
 
@@ -2484,7 +2528,6 @@ func (a *App) restoreFromBackup(path string) (RestoreResult, error) {
 			logging.Warn("恢复前自动备份失败：%v", err)
 		}
 	}
-
 	a.StopCapture()
 	a.StopAudio()
 	if a.embedder != nil {
@@ -2514,16 +2557,22 @@ func (a *App) restoreFromBackup(path string) (RestoreResult, error) {
 	return RestoreResult{Path: path, BackupPath: backupPath, Nodes: nodes, Warning: warning}, nil
 }
 
-// CreateBackup 把数据库与配置打成一个 zip，返回路径与隐私提示。
-func (a *App) CreateBackup() (backup.Result, error) {
+// CreateBackup 生成备份；passphrase 非空时输出口令加密的 .amcbackup。
+func (a *App) CreateBackup(passphrase string) (backup.Result, error) {
 	if err := a.ensureDB(); err != nil {
 		return backup.Result{}, err
 	}
-	res, err := backup.Create(a.db, config.RootDir(), config.DBPath())
+	var res backup.Result
+	var err error
+	if strings.TrimSpace(passphrase) != "" {
+		res, err = backup.CreateEncrypted(a.db, config.RootDir(), config.DBPath(), passphrase)
+	} else {
+		res, err = backup.Create(a.db, config.RootDir(), config.DBPath())
+	}
 	if err != nil {
 		return backup.Result{}, err
 	}
-	logging.Info("备份完成：%s（含 .env=%v）", res.Path, res.IncludedEnv)
+	logging.Info("备份完成：%s（含 .env=%v 加密=%v）", res.Path, res.IncludedEnv, res.Encrypted)
 	return res, nil
 }
 

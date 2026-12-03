@@ -1,0 +1,90 @@
+import { test, expect } from '@playwright/test'
+
+const views = [
+  ['dashboard', '概览'],
+  ['memory', '记忆库'],
+  ['chat', '记忆助手'],
+  ['doc', '写作'],
+  ['feed', '精选'],
+  ['hot', '热榜'],
+  ['capture', '采集'],
+  ['graph', '图谱'],
+  ['reports', '报告'],
+  ['calendar', '日历'],
+  ['notifications', '通知'],
+  ['guide', '功能说明'],
+  ['settings', '设置'],
+]
+
+test('全部页签可打开且无控制台错误', async ({ page }) => {
+  const errors = []
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(msg.text())
+  })
+  page.on('pageerror', (err) => errors.push('pageerror: ' + err.message))
+
+  await page.goto('/?mock=1')
+  await expect(page.locator('.sidebar')).toBeVisible()
+
+  for (const [key, label] of views) {
+    await page.locator('.nav-item', { hasText: label }).first().click()
+    await expect(page.locator('.main')).toBeVisible()
+    await page.waitForTimeout(250)
+    const errorsNow = errors.filter((e) => !e.includes('favicon'))
+    expect(errorsNow, `页签 ${label} 出现控制台错误`).toEqual([])
+  }
+})
+
+test('命令面板 Ctrl+K 搜索与键盘选择', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.keyboard.press('Control+k')
+  await expect(page.locator('.palette')).toBeVisible()
+  await page.locator('.palette-input input').fill('记忆')
+  await expect(page.locator('.palette-item').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.palette')).toHaveCount(0)
+})
+
+test('通知中心筛选与全部已读', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item', { hasText: '通知' }).first().click()
+  await expect(page.locator('.page')).toBeVisible()
+  await page.getByRole('button', { name: /未读/ }).click()
+  await expect(page.locator('.panel.unread').first()).toBeVisible()
+  await page.getByRole('button', { name: /全部已读/ }).click()
+})
+
+test('日历可切月并点选某天', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item', { hasText: '日历' }).first().click()
+  await expect(page.locator('.cal-grid')).toBeVisible()
+  await page.getByRole('button', { name: '下个月' }).click()
+  await page.getByRole('button', { name: '今天' }).click()
+  await page.locator('.cal-cell').nth(10).click()
+  await expect(page.locator('.cal-cell.selected')).toHaveCount(1)
+})
+
+test('写作页 Markdown 可渲染', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item', { hasText: '写作' }).first().click()
+  await expect(page.locator('.page')).toBeVisible()
+})
+
+test('设置各分区可切换', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item.nav-settings').click()
+  const sections = ['外观', '模型与存储', 'API 与连接', '自动化与提醒', '信息源', '推荐偏好', '数据与备份', '关于与更新']
+  for (const label of sections) {
+    await page.locator('.settings-nav-item', { hasText: label }).click()
+    await expect(page.locator('.settings-content')).toBeVisible()
+  }
+})
+test('写作生成后 Markdown 与公式渲染', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item', { hasText: '写作' }).first().click()
+  await page.locator('textarea').first().fill('总结一下混合检索')
+  await page.getByRole('button', { name: /生成学习总结/ }).click()
+  await expect(page.locator('.md-view h1')).toContainText('学习总结')
+  await expect(page.locator('.md-view table')).toBeVisible()
+  await expect(page.locator('.md-view .katex').first()).toBeVisible()
+})

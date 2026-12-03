@@ -154,3 +154,40 @@ func TestCreateSkipsEnvWhenKeyEncrypted(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateEncryptedAndExtract(t *testing.T) {
+	db, dbPath := testDB(t)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "data"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO node(type,title,content,summary,importance,status,source_segment_ids,
+		created_at,updated_at,step,interval_days,due_at,reps,lapses)
+		VALUES('fact','加密备份测试','正文','摘要',0.5,'active','[]','2026-12-03T10:00:00','2026-12-03T10:00:00',0,1,NULL,0,0)`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := backup.CreateEncrypted(db, root, dbPath, "口令-123")
+	if err != nil {
+		t.Fatalf("CreateEncrypted: %v", err)
+	}
+	if !res.Encrypted || !strings.HasSuffix(res.Path, backup.EncryptedExt) {
+		t.Fatalf("结果不对：%+v", res)
+	}
+	// 明文 zip 不应残留。
+	if _, err := os.Stat(strings.TrimSuffix(res.Path, backup.EncryptedExt) + ".zip"); !os.IsNotExist(err) {
+		t.Fatal("明文中间产物应被删除")
+	}
+	dest := filepath.Join(t.TempDir(), "restored.db")
+	if err := backup.ExtractBackup(res.Path, dest, ""); err != backup.ErrNeedPassword {
+		t.Fatalf("空口令应返回 ErrNeedPassword，实际 %v", err)
+	}
+	if err := backup.ExtractBackup(res.Path, dest, "wrong"); err == nil {
+		t.Fatal("错误口令不应成功")
+	}
+	if err := backup.ExtractBackup(res.Path, dest, "口令-123"); err != nil {
+		t.Fatalf("正确口令恢复失败: %v", err)
+	}
+	if err := store.CheckFile(dest); err != nil {
+		t.Fatalf("恢复出的库校验失败: %v", err)
+	}
+}

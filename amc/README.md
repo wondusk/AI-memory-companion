@@ -239,7 +239,9 @@ amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标
 
 - **API Key 加密**：保存 key 时优先用 Windows DPAPI 加密写入 data/secret.bin（只有当前 Windows 用户能解），.env 只保留 base_url/model；「设置 → API 与连接」显示当前存储方式，可一键迁移。
 
-- **备份**：设置 →「数据与备份」→ `data/backups/amc-backup-时间.zip`（数据库 + 设置 + 采集排除规则；Key 已用 DPAPI 加密时不含 `.env`，否则会提示包含明文密钥）。每天自动备份一次并保留最近 7 份；「从备份恢复…」会先自动备份当前库再替换，`amc doctor --restore` 可在 GUI 关闭时恢复
+- **备份**：设置 →「数据与备份」→ `data/backups/amc-backup-时间.zip`（数据库 + 设置 + 采集排除规则；Key 已用 DPAPI 加密时不含 `.env`，否则会提示包含明文密钥）。每天自动备份一次并保留最近 7 份；「从备份恢复…」会先自动备份当前库再替换，`amc doctor --restore` 可在 GUI 关闭时恢复。勾选「口令加密备份」会输出 `.amcbackup`（Argon2id 派生密钥 + AES-256-GCM 分块流式加密），适合上传到第三方 WebDAV；恢复时需同一口令（CLI 用 `AMC_BACKUP_PASSPHRASE`）
+- **WebDAV**：设置 → 数据与备份填写地址 / 用户 / 密码（DPAPI 加密），支持「备份并上传」「从 WebDAV 恢复」（列出远端 `.zip` / `.amcbackup`，恢复前自动备份当前库）
+- **存储管理**：设置 → 模型与存储按类统计数据库 / 备份 / 日志 / 运行时 / 模型 / OCR 引擎占用；可手动清理，或按「关闭 / 每次启动 / 每天 / 每周」自动清理日志归档与超出 7 份的自动备份（手动备份与数据库永不自动删除）
 - **导出**：「设置 → 数据与备份 → 导出全部 Markdown」把全部活跃记忆导成一个 `.md`
 - **回收站**：删除节点会先进入回收站（`status=archived`），可在记忆库切到「回收站」恢复；恢复后次日重新进入复习
 - **用量**：「设置 → API 与连接」显示本次运行调用了多少次、输入/输出多少 token，`data/app.log` 里每次调用都有一行 `[LLM] model=… in=… out=…`
@@ -341,6 +343,12 @@ amc/
 | 开机自启 | `autostart`（HKCU Run） | ✅ |
 | 采集排除规则编辑 | 采集页「窗口排除规则」 | ✅ |
 | 复习提醒（桌面通知） | `notify` + `schedule` | ✅ |
+| 通知中心（落库 / 未读 / 跳转） | `notification` + 通知页 | ✅ |
+| 全局搜索命令面板（Ctrl+K） | `PaletteSearch` + 前端 | ✅ |
+| 记忆日历（月视图 / 密度） | `CalendarMonths` + 日历页 | ✅ |
+| 口令加密备份（Argon2id + AES-GCM） | `backup/crypt.go` | ✅ |
+| 存储统计与自动清理 | `StorageAudit` + 设置页 | ✅ |
+| 前端 E2E（Playwright + mock） | `frontend/e2e` + CI | ✅ |
 | LLM 用量统计 | `llm.Usage` + 设置页 | ✅ |
 | 信息源订阅（RSS/Atom/JSON + 20 内置源） | `feed` + 精选页 | ✅ |
 | 平台热榜（6 平台直连 + 跨平台去重） | `feed.hotlist` + 热榜页 | ✅ |

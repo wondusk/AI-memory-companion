@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -939,7 +940,8 @@ func cmdDoctor(args []string) error {
 	shown := 0
 	for i := len(entries) - 1; i >= 0 && shown < 7; i-- {
 		name := entries[i].Name()
-		if strings.HasPrefix(name, "amc-backup-") && strings.HasSuffix(name, ".zip") {
+		if strings.HasPrefix(name, "amc-backup-") &&
+			(strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, backup.EncryptedExt)) {
 			fmt.Println("备份：", filepath.Join(dir, name))
 			shown++
 		}
@@ -950,10 +952,14 @@ func cmdDoctor(args []string) error {
 	return nil
 }
 
-func restoreFromCLI(zipPath string) error {
+func restoreFromCLI(path string) error {
 	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("amc-cli-restore-%d.db", time.Now().UnixNano()))
 	defer os.Remove(tmp)
-	if err := backup.ExtractDatabase(zipPath, tmp); err != nil {
+	pass := strings.TrimSpace(os.Getenv("AMC_BACKUP_PASSPHRASE"))
+	if err := backup.ExtractBackup(path, tmp, pass); err != nil {
+		if errors.Is(err, backup.ErrNeedPassword) {
+			return fmt.Errorf("这是加密备份，请设置环境变量 AMC_BACKUP_PASSPHRASE 后重试")
+		}
 		return err
 	}
 	dbPath := config.DBPath()

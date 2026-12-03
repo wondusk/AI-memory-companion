@@ -41,3 +41,9 @@ amc/amc-res.syso
 # 调试/构建残留（勿提交）
 /amc/build_*.txt
 /amc/probe_out.txt
+
+# Playwright
+amc/frontend/test-results/
+amc/frontend/playwright-report/
+amc/frontend/blob-report/
+amc/frontend/playwright/.cache/

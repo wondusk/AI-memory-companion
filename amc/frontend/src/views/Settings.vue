@@ -43,6 +43,7 @@ const settings = reactive({
   feed_enabled: false, feed_brief_time: '08:30', feed_daily_push: true, feed_use_interest: true,
   interest_topics: [], blocked_topics: [],
   hot_enabled: true, hot_interval_hours: 2,
+  cleanup_policy: 'off', cleanup_targets: ['logs', 'backups'],
 })
 const keyForm = reactive({ key: '', model: '', base_url: '' })
 const keyTouched = reactive({ model: false, base_url: false })
@@ -59,6 +60,8 @@ const webdav = reactive({ url: '', username: '', password: '', hasPassword: fals
 const webdavBusy = ref('')
 const webdavTested = ref('')
 const webdavFiles = ref([])
+const backupPass = ref('')
+const backupUsePass = ref(false)
 
 const appVer = ref('')
 const installed = ref(false)
@@ -121,6 +124,31 @@ async function refreshModels() {
     notify(formatError(err), 'error')
   } finally {
     modelsLoading.value = false
+  }
+  loadStorage()
+}
+
+const storage = ref([])
+const storageBusy = ref('')
+const storageTotal = computed(() => storage.value.reduce((sum, s) => sum + (s.bytes || 0), 0))
+
+async function loadStorage() {
+  try {
+    storage.value = (await api.storageAudit()) || []
+  } catch (_) {}
+}
+
+async function cleanStorage() {
+  storageBusy.value = 'clean'
+  try {
+    const freed = await api.cleanStorage(['logs', 'backups'])
+    notify(freed > 0 ? `已释放 ${fmtBytes(freed)}` : '没有可清理的旧文件', 'ok')
+    await loadStorage()
+    await refreshModels()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    storageBusy.value = ''
   }
 }
 
@@ -698,7 +726,7 @@ async function testWebDAV() {
 async function uploadWebDAV() {
   webdavBusy.value = 'upload'
   try {
-    const res = await api.uploadBackupWebDAV()
+    const res = await api.uploadBackupWebDAV(backupUsePass.value ? backupPass.value : '')
     notify(`已上传到 WebDAV：${res.remote || res.url}（${fmtBytes(res.bytes)}）`, 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
@@ -728,7 +756,7 @@ async function restoreWebDAV(file) {
   }))) return
   webdavBusy.value = 'restore'
   try {
-    const res = await api.restoreFromWebDAV(file.url)
+    const res = await api.restoreFromWebDAV(file.url, file.encrypted ? backupPass.value : '')
     if (res?.warning) notify(res.warning, 'error')
     else notify(`已从 WebDAV 恢复 ${res?.nodes ?? ''} 条记忆，页面即将刷新`, 'ok')
     setTimeout(() => window.location.reload(), 900)
@@ -740,10 +768,16 @@ async function restoreWebDAV(file) {
 }
 
 async function doBackup() {
+  if (backupUsePass.value && !backupPass.value.trim()) {
+    notify('已勾选加密，请先填写备份口令', 'error')
+    return
+  }
   busy.value = 'backup'
   try {
-    const res = await api.createBackup()
-    if (res?.plaintext_key) {
+    const res = await api.createBackup(backupUsePass.value ? backupPass.value : '')
+    if (res?.encrypted) {
+      notify(`加密备份完成：${res.path}（口令丢失将无法恢复）`, 'ok')
+    } else if (res?.plaintext_key) {
       notify(`备份完成，但包含明文 API Key，请妥善保管：${res.path}`, 'error')
     } else {
       notify(`备份完成：${res?.path || res}`, 'ok')
@@ -758,13 +792,13 @@ async function doBackup() {
 async function restoreBackup() {
   if (!(await confirm({
     title: '从备份恢复',
-    message: '恢复会用备份里的数据库覆盖当前记忆库，当前库会先自动备份一份。恢复后页面会自动刷新。',
+    message: '恢复会用备份里的数据库覆盖当前记忆库，当前库会先自动备份一份。若备份是加密的，请在下方填写口令。恢复后页面会自动刷新。',
     confirmText: '选择备份并恢复',
     danger: true,
   }))) return
   busy.value = 'restore'
   try {
-    const res = await api.restoreBackup()
+    const res = await api.restoreBackup(backupPass.value)
     if (!res || !res.path) { busy.value = ''; return }
     if (res.warning) notify(res.warning, 'error')
     else notify(`已恢复 ${res.nodes} 条记忆，页面即将刷新`, 'ok')
@@ -1061,6 +1095,44 @@ onBeforeUnmount(() => {
             <button class="btn ghost sm" @click="openEngineDir"><AppIcon name="folder" :size="13" /> 引擎目录</button>
             <button class="btn ghost sm" @click="refreshModels"><AppIcon name="refresh" :size="13" /> 刷新状态</button>
             <span v-if="embedStatus?.error" class="small" style="color:var(--danger)">{{ embedStatus.error }}</span>
+          </div>
+
+          <div class="divider"></div>
+          <div class="panel-head" style="margin-bottom:8px">
+            <div>
+              <h3>存储占用与清理</h3>
+              <p class="panel-sub">数据库、备份、日志与模型的磁盘占用；清理只删除可再生的文件。</p>
+            </div>
+            <span class="pill mono">{{ fmtBytes(storageTotal) }}</span>
+          </div>
+          <div v-if="!storage.length" class="small muted">统计中…</div>
+          <table v-else class="table">
+            <thead><tr><th>类别</th><th>占用</th><th>文件</th><th>路径</th></tr></thead>
+            <tbody>
+              <tr v-for="s in storage" :key="s.key">
+                <td>
+                  <b>{{ s.label }}</b>
+                  <span v-if="s.cleanable" class="pill tiny ok" style="margin-left:6px">可清理</span>
+                  <div class="small muted">{{ s.note }}</div>
+                </td>
+                <td class="mono">{{ fmtBytes(s.bytes) }}</td>
+                <td class="mono">{{ s.files }}</td>
+                <td class="mono small" :title="s.path" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ s.path }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div class="row wrap" style="margin-top:12px;align-items:center">
+            <button class="btn primary sm" :disabled="!!storageBusy" @click="cleanStorage">{{ storageBusy ? '清理中…' : '立即清理（日志归档 + 旧自动备份）' }}</button>
+            <button class="btn ghost sm" @click="loadStorage"><AppIcon name="refresh" :size="13" /> 重新统计</button>
+            <label class="row small" style="gap:6px;margin-left:8px">自动清理
+              <select v-model="settings.cleanup_policy" style="width:120px" @change="savePrefs()" aria-label="自动清理策略">
+                <option value="off">关闭</option>
+                <option value="startup">每次启动</option>
+                <option value="daily">每天</option>
+                <option value="weekly">每周</option>
+              </select>
+            </label>
+            <span class="small muted">只清理日志归档与超出 7 份的自动备份；手动备份与数据库永不自动删除。</span>
           </div>
         </section>
 
@@ -1450,13 +1522,28 @@ onBeforeUnmount(() => {
             <div class="small">{{ dbHealth.error }}</div>
           </div>
           <div class="row wrap">
-            <button class="btn primary sm" :disabled="!!busy" @click="doBackup">{{ busy === 'backup' ? '备份中…' : '生成 zip 备份' }}</button>
+            <button class="btn primary sm" :disabled="!!busy" @click="doBackup">{{ busy === 'backup' ? '备份中…' : '生成备份' }}</button>
             <button class="btn danger sm" :disabled="!!busy" @click="restoreBackup">{{ busy === 'restore' ? '恢复中…' : '从备份恢复…' }}</button>
             <button class="btn sm" :disabled="!!busy" @click="doExportMarkdown">{{ busy === 'export' ? '导出中…' : '导出全部 Markdown' }}</button>
             <button class="btn sm" @click="openDataDir"><AppIcon name="folder" :size="13" /> 数据目录</button>
             <button class="btn sm" @click="openLogFile"><AppIcon name="file" :size="13" /> 打开日志</button>
           </div>
-          <p class="small muted" style="margin:10px 0 0">每天自动备份一次，保留最近 7 份；Key 已用 DPAPI 加密时备份不含 .env。</p>
+          <div class="row wrap" style="margin-top:10px;align-items:center">
+            <label class="row small" style="gap:6px">
+              <input v-model="backupUsePass" type="checkbox" style="width:auto" aria-label="加密备份" /> 口令加密备份
+            </label>
+            <input
+              v-model="backupPass"
+              type="password"
+              placeholder="备份口令（Argon2id + AES-256-GCM）"
+              autocomplete="new-password"
+              :disabled="!backupUsePass"
+              style="width:280px"
+              aria-label="备份口令"
+            />
+            <span class="small muted">恢复加密备份、或从 WebDAV 恢复加密包时，用这里的口令。</span>
+          </div>
+          <p class="small muted" style="margin:10px 0 0">每天自动备份一次，保留最近 7 份；Key 已用 DPAPI 加密时备份不含 .env。勾选加密后备份为 .amcbackup，云端副本不含明文记忆，口令丢失将无法恢复。</p>
           <div class="divider"></div>
           <div class="panel-head" style="margin-bottom:8px">
             <div><h3>WebDAV 备份上传</h3><p class="panel-sub">填写 WebDAV 地址后，可手动把备份 zip 上传到网盘（坚果云 / Nextcloud / ownCloud 等）。</p></div>
@@ -1486,6 +1573,7 @@ onBeforeUnmount(() => {
           <div v-if="webdavFiles.length" class="col" style="margin-top:10px;gap:6px">
             <div v-for="f in webdavFiles" :key="f.url" class="row between" style="padding:6px 8px;border:1px solid var(--line);border-radius:var(--control-radius)">
               <span class="small grow mono" style="overflow:hidden;text-overflow:ellipsis">{{ f.name }}</span>
+              <span v-if="f.encrypted" class="pill tiny">加密</span>
               <span class="small muted" style="margin:0 8px">{{ f.size ? fmtBytes(f.size) : '—' }}</span>
               <button class="btn danger sm" :disabled="!!webdavBusy" @click="restoreWebDAV(f)">{{ webdavBusy === 'restore' ? '恢复中…' : '恢复' }}</button>
             </div>

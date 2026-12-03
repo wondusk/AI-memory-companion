@@ -26,8 +26,8 @@ func TestSchemaVersion(t *testing.T) {
 	if err := db.QueryRow("SELECT value FROM schema_meta WHERE key='version'").Scan(&version); err != nil {
 		t.Fatal(err)
 	}
-	if version != "9" {
-		t.Fatalf("schema 版本应为 9，实际 %s", version)
+	if version != "10" {
+		t.Fatalf("schema 版本应为 10，实际 %s", version)
 	}
 }
 
@@ -150,8 +150,8 @@ func TestInitDBRepairsStrangerBaseline(t *testing.T) {
 	if err := db.QueryRow("SELECT value FROM schema_meta WHERE key='version'").Scan(&v); err != nil {
 		t.Fatal(err)
 	}
-	if v != "9" {
-		t.Fatalf("version 应为 9，实际 %s", v)
+	if v != "10" {
+		t.Fatalf("version 应为 10，实际 %s", v)
 	}
 }
 

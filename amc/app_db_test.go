@@ -49,7 +49,7 @@ func TestRestoreFromBackupKeepsNodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("backup: %v", err)
 	}
-	out, err := a.restoreFromBackup(res.Path)
+	out, err := a.restoreFromBackup(res.Path, "")
 	if err != nil {
 		t.Fatalf("restore: %v", err)
 	}

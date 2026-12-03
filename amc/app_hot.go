@@ -191,7 +191,6 @@ func (a *App) TodayPicks() ([]feed.HotMixEntry, error) {
 	return a.TodayIntegrated()
 }
 
-
 // HotClusters 返回跨平台聚合后的热点事件。
 // 同一事件在 5 个平台上榜时只出现一次，并注明覆盖平台数。
 func (a *App) HotClusters(minPlatforms int) ([]feed.HotCluster, error) {

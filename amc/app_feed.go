@@ -11,7 +11,6 @@ import (
 	"amc/internal/llm"
 	"amc/internal/logging"
 	"amc/internal/memory"
-	"amc/internal/notify"
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
 	"amc/internal/schedule"
@@ -470,14 +469,12 @@ func (a *App) feedDailyJob() {
 	}
 	if s.FeedDailyPush {
 		if title, body := feed.Brief(items); title != "" {
-			if err := notify.Send(title, body); err != nil {
-				logging.Warn("发送精选通知失败：%v", err)
-			}
+			a.notifyWith("feed", title, body, "feed")
 		}
 	}
 	if health, err := feed.HealthReport(a.feedStore(), time.Now(), 48); err == nil {
 		if text := feed.AlertText(health); text != "" {
-			_ = notify.Send("信息源需要关注", text)
+			a.notifyWith("feed", "信息源需要关注", text, "feed")
 		}
 	}
 }
@@ -499,9 +496,7 @@ func (a *App) FeedDailyBrief() (string, error) {
 	if title == "" {
 		return "", nil
 	}
-	if err := notify.Send(title, body); err != nil {
-		return "", err
-	}
+	a.notifyWith("feed", title, body, "feed")
 	return title, nil
 }
 

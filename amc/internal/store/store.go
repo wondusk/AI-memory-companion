@@ -16,7 +16,7 @@ const SchemaVersion = 2
 
 // LatestSchemaVersion 是 Go 版迁移后的当前版本。InitDB 每次幂等 ensure 到该版本，
 // 不按 schema_meta.version 跳过，因此可安全打开任何来源（含被别的实现打过高版本号）的旧库。
-const LatestSchemaVersion = 9
+const LatestSchemaVersion = 10
 
 var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS segment (
@@ -207,6 +207,7 @@ func InitDB(db *sql.DB) error {
 		func(d *sql.DB) error {
 			return addColumnIfMissing(d, "segment", "chat_meta", "TEXT NOT NULL DEFAULT ''")
 		},
+		migrateV9ToV10,
 	}
 	for _, step := range steps {
 		if err := step(db); err != nil {
@@ -370,6 +371,28 @@ func migrateV8ToV9(db *sql.DB) error {
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("推荐偏好表迁移失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV9ToV10 增加通知中心：系统通知落库，支持未读筛选与按来源跳转。
+func migrateV9ToV10(db *sql.DB) error {
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS notification (
+		    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+		    kind        TEXT NOT NULL DEFAULT '',
+		    title       TEXT NOT NULL DEFAULT '',
+		    body        TEXT NOT NULL DEFAULT '',
+		    link        TEXT NOT NULL DEFAULT '',
+		    created_at  TEXT NOT NULL,
+		    read_at     TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_notification_created ON notification(created_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_notification_unread ON notification(read_at)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("通知中心表迁移失败: %w", err)
 		}
 	}
 	return nil

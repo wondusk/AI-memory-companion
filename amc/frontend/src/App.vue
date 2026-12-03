@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, provide, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { api, formatError } from './api'
 import AppIcon from './components/AppIcon.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
@@ -15,6 +15,9 @@ import Capture from './views/Capture.vue'
 import Guide from './views/Guide.vue'
 import Settings from './views/Settings.vue'
 import Pet from './views/Pet.vue'
+import Notifications from './views/Notifications.vue'
+import Calendar from './views/Calendar.vue'
+import CommandPalette from './components/CommandPalette.vue'
 
 // 10 套配色（色相）；深浅模式单独切换，深色沿用同一色相。
 const THEMES = [
@@ -110,6 +113,7 @@ let toastTimer = null
 
 onMounted(() => {
   media.addEventListener('change', (e) => { systemDark.value = e.matches })
+  window.addEventListener('keydown', onGlobalKey)
   window.addEventListener('error', (e) => {
     fatal.value = '渲染错误：' + (e.message || e.error || '未知')
   })
@@ -125,6 +129,8 @@ function notify(message, kind = 'ok') {
 }
 provide('notify', notify)
 provide('navigate', (key) => { tab.value = key })
+const unreadBadge = ref(0)
+provide('unreadBadge', unreadBadge)
 provide('themePref', themeId)
 provide('setTheme', setTheme)
 provide('colorMode', colorMode)
@@ -175,6 +181,7 @@ provide('setMode', setMode)
 const views = {
   dashboard: Dashboard, memory: Memory, chat: Chat, doc: DocGen,
   feed: Feed, hot: Hot, graph: Graph, reports: Reports, capture: Capture, guide: Guide, settings: Settings,
+  notifications: Notifications, calendar: Calendar,
 }
 const currentView = computed(() => views[tab.value] || Dashboard)
 
@@ -188,12 +195,58 @@ const navItems = [
   { key: 'capture', icon: 'scan', label: '采集' },
   { key: 'graph', icon: 'graph', label: '图谱' },
   { key: 'reports', icon: 'file', label: '报告' },
+  { key: 'calendar', icon: 'calendar', label: '日历' },
+  { key: 'notifications', icon: 'bell', label: '通知' },
   { key: 'guide', icon: 'book', label: '功能说明' },
 ]
 const currentLabel = computed(() => {
   if (tab.value === 'settings') return '设置'
+  if (tab.value === 'notifications') return '通知中心'
   const hit = navItems.find((i) => i.key === tab.value)
   return hit ? hit.label : '概览'
+})
+
+async function refreshUnread() {
+  try {
+    unreadBadge.value = await api.notificationUnread()
+  } catch {
+    unreadBadge.value = 0
+  }
+}
+refreshUnread()
+let unreadTimer = null
+onMounted(() => { unreadTimer = setInterval(refreshUnread, 60000) })
+
+const paletteOpen = ref(false)
+function openPalette() { paletteOpen.value = true }
+function onGlobalKey(e) {
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')) {
+    e.preventDefault()
+    paletteOpen.value = !paletteOpen.value
+    return
+  }
+  if (e.key === '/' && !paletteOpen.value) {
+    const el = e.target
+    const typing = el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)
+    if (!typing) {
+      e.preventDefault()
+      paletteOpen.value = true
+    }
+  }
+}
+function onPaletteOpen(item) {
+  if (!item) return
+  if (item.target === 'pet-mode') { setMode('pet'); return }
+  if (item.target) tab.value = item.target
+  if (item.kind === 'memory' && item.ref) {
+    focusNode.value = Number(item.ref)
+  }
+  if (item.target === 'notifications') refreshUnread()
+}
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onGlobalKey)
+  if (unreadTimer) clearInterval(unreadTimer)
 })
 
 async function toggleMode() {
@@ -227,6 +280,7 @@ async function openCenter() {
           >
             <AppIcon :name="item.icon" :size="18" />
             <span class="nav-text">{{ item.label }}</span>
+            <span v-if="item.key === 'notifications' && unreadBadge > 0" class="nav-badge">{{ unreadBadge > 99 ? '99+' : unreadBadge }}</span>
           </button>
         </div>
       </nav>
@@ -256,6 +310,11 @@ async function openCenter() {
     <main class="main">
       <header class="topbar" :style="{ '--wails-draggable': 'drag' }">
         <div class="crumb">记忆伙伴 <span>/ {{ currentLabel }}</span></div>
+        <button class="search-trigger" :style="{ '--wails-draggable': 'no-drag' }" title="全局搜索 (Ctrl+K)" aria-label="全局搜索" @click="openPalette">
+          <AppIcon name="search" :size="14" />
+          <span>搜索记忆、精选、页面…</span>
+          <kbd>Ctrl K</kbd>
+        </button>
         <div class="topbar-spacer"></div>
         <div class="themes" :style="{ '--wails-draggable': 'no-drag' }" aria-label="切换配色">
           <button
@@ -333,6 +392,7 @@ async function openCenter() {
     v-bind="confirmState"
     @resolve="resolveConfirm"
   />
+  <CommandPalette v-if="paletteOpen" @close="paletteOpen = false" @open="onPaletteOpen" />
   <div v-if="toast" class="toast" :class="toast.kind" role="status" aria-live="polite">{{ toast.message }}</div>
   <div v-if="fatal" class="toast error" style="bottom:80px" role="alert">
     <span>{{ fatal }}</span>
