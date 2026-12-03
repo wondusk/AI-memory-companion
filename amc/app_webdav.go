@@ -143,3 +143,34 @@ func (a *App) TestWebDAV() (bool, error) {
 	}
 	return true, nil
 }
+
+// ListWebDAVBackups 列出 WebDAV 目录下的备份 zip（供恢复选择）。
+func (a *App) ListWebDAVBackups() ([]backup.RemoteFile, error) {
+	cfg, err := a.loadWebDAVConfig()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return backup.ListWebDAV(ctx, cfg)
+}
+
+// RestoreFromWebDAV 从 WebDAV 下载指定 zip 并恢复数据库。
+func (a *App) RestoreFromWebDAV(fileURL string) (RestoreResult, error) {
+	cfg, err := a.loadWebDAVConfig()
+	if err != nil {
+		return RestoreResult{}, err
+	}
+	if strings.TrimSpace(fileURL) == "" {
+		return RestoreResult{}, fmt.Errorf("未指定要恢复的备份文件")
+	}
+	tmp := filepath.Join(os.TempDir(), fmt.Sprintf("amc-webdav-restore-%d.zip", time.Now().UnixNano()))
+	defer os.Remove(tmp)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	if _, err := backup.DownloadWebDAV(ctx, cfg, fileURL, tmp); err != nil {
+		return RestoreResult{}, err
+	}
+	logging.Info("WebDAV 备份已下载，开始恢复：%s", fileURL)
+	return a.restoreFromBackup(tmp)
+}

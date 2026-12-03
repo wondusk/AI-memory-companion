@@ -58,6 +58,7 @@ const busy = ref('')
 const webdav = reactive({ url: '', username: '', password: '', hasPassword: false })
 const webdavBusy = ref('')
 const webdavTested = ref('')
+const webdavFiles = ref([])
 
 const appVer = ref('')
 const installed = ref(false)
@@ -699,6 +700,38 @@ async function uploadWebDAV() {
   try {
     const res = await api.uploadBackupWebDAV()
     notify(`已上传到 WebDAV：${res.remote || res.url}（${fmtBytes(res.bytes)}）`, 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    webdavBusy.value = ''
+  }
+}
+
+async function listWebDAV() {
+  webdavBusy.value = 'list'
+  try {
+    webdavFiles.value = (await api.listWebDAVBackups()) || []
+    if (!webdavFiles.value.length) notify('WebDAV 目录里没有备份 zip', 'error')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    webdavBusy.value = ''
+  }
+}
+
+async function restoreWebDAV(file) {
+  if (!(await confirm({
+    title: '从 WebDAV 恢复',
+    message: `将下载并恢复备份「${file.name}」，覆盖当前记忆库；当前库会先自动备份一份。`,
+    confirmText: '下载并恢复',
+    danger: true,
+  }))) return
+  webdavBusy.value = 'restore'
+  try {
+    const res = await api.restoreFromWebDAV(file.url)
+    if (res?.warning) notify(res.warning, 'error')
+    else notify(`已从 WebDAV 恢复 ${res?.nodes ?? ''} 条记忆，页面即将刷新`, 'ok')
+    setTimeout(() => window.location.reload(), 900)
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -1446,8 +1479,16 @@ onBeforeUnmount(() => {
             <button class="btn primary sm" :disabled="!!webdavBusy" @click="saveWebDAV">{{ webdavBusy === 'save' ? '保存中…' : '保存配置' }}</button>
             <button class="btn sm" :disabled="!!webdavBusy || !webdav.url" @click="testWebDAV">{{ webdavBusy === 'test' ? '测试中…' : '测试连接' }}</button>
             <button class="btn sm" :disabled="!!webdavBusy || !webdav.url" @click="uploadWebDAV">{{ webdavBusy === 'upload' ? '上传中…' : '备份并上传' }}</button>
+            <button class="btn sm" :disabled="!!webdavBusy || !webdav.url" @click="listWebDAV">{{ webdavBusy === 'list' ? '读取中…' : '从 WebDAV 恢复' }}</button>
             <button v-if="webdav.hasPassword" class="btn ghost sm" @click="clearWebDAVPassword">清除密码</button>
             <span v-if="webdavTested" class="small" :style="{ color: webdavTested === '连接成功' ? 'var(--ok, #3a7)' : 'var(--danger)' }">{{ webdavTested }}</span>
+          </div>
+          <div v-if="webdavFiles.length" class="col" style="margin-top:10px;gap:6px">
+            <div v-for="f in webdavFiles" :key="f.url" class="row between" style="padding:6px 8px;border:1px solid var(--line);border-radius:var(--control-radius)">
+              <span class="small grow mono" style="overflow:hidden;text-overflow:ellipsis">{{ f.name }}</span>
+              <span class="small muted" style="margin:0 8px">{{ f.size ? fmtBytes(f.size) : '—' }}</span>
+              <button class="btn danger sm" :disabled="!!webdavBusy" @click="restoreWebDAV(f)">{{ webdavBusy === 'restore' ? '恢复中…' : '恢复' }}</button>
+            </div>
           </div>
           <p class="small muted" style="margin:8px 0 0">密码用 Windows DPAPI 加密，仅本机当前用户可解；上传走你填写的服务器，不经过第三方。</p>
           <div class="divider"></div>

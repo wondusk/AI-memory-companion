@@ -82,3 +82,57 @@ func TestUploadWebDAVRejectsBadScheme(t *testing.T) {
 		t.Fatal("非 http(s) 地址应被拒绝")
 	}
 }
+
+// TestListAndDownloadWebDAV 验证 PROPFIND 列目录与下载。
+func TestListAndDownloadWebDAV(t *testing.T) {
+	propfindBody := `<?xml version="1.0"?>
+<D:multistatus xmlns:D="DAV:">
+ <D:response><D:href>/dav/amc/</D:href><D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop></D:propstat></D:response>
+ <D:response><D:href>/dav/amc/amc-backup-20261203-150000.zip</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>1234</D:getcontentlength></D:prop></D:propstat></D:response>
+ <D:response><D:href>/dav/amc/amc-backup-20261203-160000.zip</D:href><D:propstat><D:prop><D:resourcetype/><D:getcontentlength>999</D:getcontentlength></D:prop></D:propstat></D:response>
+ <D:response><D:href>/dav/amc/notes.txt</D:href><D:propstat><D:prop><D:resourcetype/></D:prop></D:propstat></D:response>
+</D:multistatus>`
+	var gotDownload bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "u" || pass != "p" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.Method {
+		case "PROPFIND":
+			w.WriteHeader(http.StatusMultiStatus)
+			_, _ = w.Write([]byte(propfindBody))
+		case http.MethodGet:
+			gotDownload = true
+			_, _ = w.Write([]byte("zipdata"))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer srv.Close()
+
+	cfg := WebDAVConfig{BaseURL: srv.URL + "/dav/amc", Username: "u", Password: "p"}
+	files, err := ListWebDAV(context.Background(), cfg)
+	if err != nil {
+		t.Fatalf("列目录失败: %v", err)
+	}
+	if len(files) != 2 {
+		t.Fatalf("应只列出 2 个 zip，实际 %d：%+v", len(files), files)
+	}
+	// 倒序：160000 在前
+	if files[0].Name != "amc-backup-20261203-160000.zip" {
+		t.Fatalf("排序错误：%+v", files)
+	}
+	dest := filepath.Join(t.TempDir(), "restore.zip")
+	n, err := DownloadWebDAV(context.Background(), cfg, files[0].URL, dest)
+	if err != nil {
+		t.Fatalf("下载失败: %v", err)
+	}
+	if !gotDownload || n != int64(len("zipdata")) {
+		t.Fatalf("下载内容异常 n=%d", n)
+	}
+	if b, _ := os.ReadFile(dest); string(b) != "zipdata" {
+		t.Fatalf("落盘内容错误：%q", string(b))
+	}
+}

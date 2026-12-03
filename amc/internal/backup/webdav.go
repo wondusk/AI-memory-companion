@@ -9,6 +9,10 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -128,4 +132,128 @@ func splitPath(p string) []string {
 		return nil
 	}
 	return strings.Split(p, "/")
+}
+
+// RemoteFile 是 WebDAV 目录里的一个备份文件。
+type RemoteFile struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+	Size int64  `json:"size"`
+	Href string `json:"href"`
+}
+
+// ListWebDAV 用 PROPFIND 列出 BaseURL 目录下的 zip 备份文件（按名称倒序，最新在前）。
+func ListWebDAV(ctx context.Context, cfg WebDAVConfig) ([]RemoteFile, error) {
+	base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
+	if base == "" {
+		return nil, fmt.Errorf("WebDAV 地址为空")
+	}
+	u, err := url.Parse(base + "/")
+	if err != nil {
+		return nil, fmt.Errorf("WebDAV 地址无效：%w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return nil, fmt.Errorf("WebDAV 地址必须以 http:// 或 https:// 开头")
+	}
+	cli := &http.Client{Timeout: 60 * time.Second}
+	body := `<?xml version="1.0" encoding="utf-8"?>
+<d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>`
+	req, err := http.NewRequestWithContext(ctx, "PROPFIND", u.String(), strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth(cfg.Username, cfg.Password)
+	req.Header.Set("Depth", "1")
+	req.Header.Set("Content-Type", "application/xml; charset=utf-8")
+	resp, err := cli.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("列目录失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusMultiStatus && resp.StatusCode != 200 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("PROPFIND 返回 %d：%s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	return parsePropfind(data, u), nil
+}
+
+// parsePropfind 解析 PROPFIND 响应里的文件（仅 .zip，跳过目录自身）。
+func parsePropfind(data []byte, base *url.URL) []RemoteFile {
+	files := []RemoteFile{}
+	// 逐个 <d:response> / <response> 块解析，兼容 D: / d: 前缀。
+	respRe := regexp.MustCompile(`(?is)<(?:d:|D:)?response>(.*?)</(?:d:|D:)?response>`)
+	hrefRe := regexp.MustCompile(`(?is)<(?:d:|D:)?href>(.*?)</(?:d:|D:)?href>`)
+	sizeRe := regexp.MustCompile(`(?is)<(?:d:|D:)?getcontentlength>(\d+)</(?:d:|D:)?getcontentlength>`)
+	isColRe := regexp.MustCompile(`(?is)<(?:d:|D:)?collection\s*/>`)
+	for _, blk := range respRe.FindAllStringSubmatch(string(data), -1) {
+		block := blk[1]
+		if isColRe.MatchString(block) {
+			continue // 目录
+		}
+		hm := hrefRe.FindStringSubmatch(block)
+		if hm == nil {
+			continue
+		}
+		href := strings.TrimSpace(hm[1])
+		name := path.Base(href)
+		if !strings.HasSuffix(strings.ToLower(name), ".zip") {
+			continue
+		}
+		var size int64
+		if sm := sizeRe.FindStringSubmatch(block); sm != nil {
+			size, _ = strconv.ParseInt(sm[1], 10, 64)
+		}
+		// 绝对 href 直接可用；相对 href 以 base 解析。
+		fileURL := href
+		if pu, err := url.Parse(href); err == nil && !pu.IsAbs() {
+			fileURL = base.ResolveReference(pu).String()
+		}
+		files = append(files, RemoteFile{Name: name, URL: fileURL, Size: size, Href: href})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Name > files[j].Name })
+	return files
+}
+
+// DownloadWebDAV 把远端文件下载到本地 dest。
+func DownloadWebDAV(ctx context.Context, cfg WebDAVConfig, fileURL, dest string) (int64, error) {
+	if fileURL == "" {
+		return 0, fmt.Errorf("远端文件地址为空")
+	}
+	cli := &http.Client{Timeout: 5 * time.Minute}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
+	if err != nil {
+		return 0, err
+	}
+	req.SetBasicAuth(cfg.Username, cfg.Password)
+	resp, err := cli.Do(req)
+	if err != nil {
+		return 0, fmt.Errorf("下载失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return 0, fmt.Errorf("下载返回 %d：%s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return 0, err
+	}
+	out, err := os.Create(dest)
+	if err != nil {
+		return 0, err
+	}
+	n, copyErr := io.Copy(out, resp.Body)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(dest)
+		return 0, copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dest)
+		return 0, closeErr
+	}
+	return n, nil
 }
