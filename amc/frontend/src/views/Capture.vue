@@ -50,7 +50,10 @@ let chatProgressTimer = null
 
 let timer = null
 let polling = false
+let active = false
 let failures = 0
+const POLL_RUNNING_MS = 2000
+const POLL_IDLE_MS = 10000
 
 const ocrLabel = computed(() => {
   if (!config.value) return '—'
@@ -81,17 +84,49 @@ async function refresh() {
   }
 }
 
+function pollDelay() {
+  return status.value?.running || audio.value?.running ? POLL_RUNNING_MS : POLL_IDLE_MS
+}
+
+function scheduleNext() {
+  if (!active || document.hidden) return
+  if (timer) clearTimeout(timer)
+  timer = setTimeout(async () => {
+    timer = null
+    if (!active || document.hidden) return
+    await refresh()
+    scheduleNext()
+  }, pollDelay())
+}
+
 function startPolling() {
-  if (timer || document.hidden) return
-  refresh()
-  timer = setInterval(refresh, 3000)
+  if (active) return
+  active = true
+  if (document.hidden) return
+  if (timer) clearTimeout(timer)
+  timer = setTimeout(async () => {
+    timer = null
+    if (!active || document.hidden) return
+    await refresh()
+    scheduleNext()
+  }, 0)
 }
 
 function stopPolling() {
+  active = false
   if (timer) {
-    clearInterval(timer)
+    clearTimeout(timer)
     timer = null
   }
+}
+
+function restartPolling() {
+  if (!active) return
+  if (timer) {
+    clearTimeout(timer)
+    timer = null
+  }
+  scheduleNext()
 }
 
 function onVisibility() {
@@ -116,6 +151,7 @@ async function start() {
   busy.value = 'start'
   try {
     status.value = await api.startCapture({ ...opts })
+    restartPolling()
     notify('屏幕采集已启动', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
@@ -128,6 +164,7 @@ async function stop() {
   busy.value = 'stop'
   try {
     status.value = await api.stopCapture()
+    restartPolling()
     notify('屏幕采集已停止', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
@@ -277,6 +314,7 @@ async function startAudio() {
   busy.value = 'audio'
   try {
     audio.value = await api.startAudio('', audioSource.value)
+    restartPolling()
     notify('录音已启动，音频只在内存中转写', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
@@ -289,6 +327,7 @@ async function stopAudio() {
   busy.value = 'audio'
   try {
     audio.value = await api.stopAudio()
+    restartPolling()
     notify('录音已停止', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')

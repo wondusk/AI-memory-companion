@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -63,6 +64,7 @@ type App struct {
 	vecMu         sync.Mutex
 	vecCache      map[int64][]float32
 	vecAt         time.Time
+	vecTimer      *time.Timer
 	backupMu      sync.Mutex
 	restoreMu     sync.Mutex
 	trayMu        sync.Mutex
@@ -188,13 +190,9 @@ func (a *App) ensureModels() {
 	}
 	a.mu.Unlock()
 	if err == nil {
-		go func() {
-			if ferr := asr.PreloadRuntime(); ferr != nil {
-				logging.Warn("Vosk 运行时预热失败：%v", ferr)
-				return
-			}
-			logging.Info("Vosk 运行时已加载")
-		}()
+		// 运行时（约 50MB 原生模块）改为首次录音/转写时再加载，
+		// 避免不用语音的用户每次启动都常驻这份内存。
+		logging.Info("语音模型就绪，运行时将在首次使用时加载")
 	}
 	if err != nil {
 		a.mu.Lock()
@@ -204,6 +202,8 @@ func (a *App) ensureModels() {
 	} else {
 		logging.Info("语音模型就绪：%s", modelassets.VoskModelDir())
 	}
+	// 首启解压内嵌模型会临时占用几十 MB 堆，及时交还系统，避免常驻。
+	debug.FreeOSMemory()
 }
 
 // ModelStatus 返回语音模型状态。
@@ -2078,6 +2078,8 @@ func (a *App) loadVectors() map[int64][]float32 {
 	defer a.vecMu.Unlock()
 	// 向量只在回填/卸载/恢复时变化，缓存 5 分钟可显著减少 BLOB 解码 CPU。
 	if a.vecCache != nil && time.Since(a.vecAt) < 5*time.Minute {
+		a.vecAt = time.Now()
+		a.scheduleVecReleaseLocked()
 		return a.vecCache
 	}
 	vectors, err := embed.LoadVectors(a.db, embed.ModelName)
@@ -2086,11 +2088,32 @@ func (a *App) loadVectors() map[int64][]float32 {
 	}
 	a.vecCache = vectors
 	a.vecAt = time.Now()
+	a.scheduleVecReleaseLocked()
 	return vectors
+}
+
+// scheduleVecReleaseLocked 在最后一次使用 5 分钟后释放向量缓存；
+// 之前的实现只在下次检索时覆盖，空闲时这份内存会一直常驻。
+func (a *App) scheduleVecReleaseLocked() {
+	if a.vecTimer != nil {
+		a.vecTimer.Stop()
+	}
+	a.vecTimer = time.AfterFunc(5*time.Minute, func() {
+		a.vecMu.Lock()
+		if a.vecCache != nil && time.Since(a.vecAt) >= 5*time.Minute {
+			a.vecCache = nil
+			a.vecAt = time.Time{}
+		}
+		a.vecMu.Unlock()
+	})
 }
 
 func (a *App) invalidateVectorCache() {
 	a.vecMu.Lock()
+	if a.vecTimer != nil {
+		a.vecTimer.Stop()
+		a.vecTimer = nil
+	}
 	a.vecCache = nil
 	a.vecAt = time.Time{}
 	a.vecMu.Unlock()

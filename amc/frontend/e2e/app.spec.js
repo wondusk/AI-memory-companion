@@ -66,6 +66,14 @@ test('日历可切月并点选某天', async ({ page }) => {
   await expect(page.locator('.cal-cell.selected')).toHaveCount(1)
 })
 
+test('存储页隐藏 0B 的旧版本行', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item.nav-settings').click()
+  await page.locator('.settings-nav-item', { hasText: '模型与存储' }).click()
+  await expect(page.locator('.table')).toBeVisible()
+  await expect(page.locator('.table tr', { hasText: '旧版本安装文件' })).toHaveCount(0)
+})
+
 test('写作页 Markdown 可渲染', async ({ page }) => {
   await page.goto('/?mock=1')
   await page.locator('.nav-item', { hasText: '写作' }).first().click()

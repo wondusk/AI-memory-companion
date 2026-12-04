@@ -140,6 +140,7 @@ async function refreshModels() {
 const storage = ref([])
 const storageBusy = ref('')
 const storageTotal = computed(() => storage.value.reduce((sum, s) => sum + (s.bytes || 0), 0))
+const visibleStorage = computed(() => storage.value.filter((s) => !(s.key === 'legacy' && !s.bytes)))
 const legacyEntry = computed(() => storage.value.find((s) => s.key === 'legacy'))
 
 async function loadStorage() {
@@ -1191,15 +1192,15 @@ onBeforeUnmount(() => {
           <div class="panel-head" style="margin-bottom:8px">
             <div>
               <h3>存储占用与清理</h3>
-              <p class="panel-sub">数据库、备份、日志与模型的磁盘占用；清理只删除可再生的文件。</p>
+              <p class="panel-sub">数据库、备份、日志与模型的磁盘占用，不含程序本体与卸载器；清理只删除可再生的文件。</p>
             </div>
             <span class="pill mono">{{ fmtBytes(storageTotal) }}</span>
           </div>
-          <div v-if="!storage.length" class="small muted">统计中…</div>
+          <div v-if="!visibleStorage.length" class="small muted">统计中…</div>
           <table v-else class="table">
             <thead><tr><th>类别</th><th>占用</th><th>文件</th><th>路径</th></tr></thead>
             <tbody>
-              <tr v-for="s in storage" :key="s.key">
+              <tr v-for="s in visibleStorage" :key="s.key">
                 <td>
                   <b>{{ s.label }}</b>
                   <span v-if="s.cleanable" class="pill tiny ok" style="margin-left:6px">可清理</span>

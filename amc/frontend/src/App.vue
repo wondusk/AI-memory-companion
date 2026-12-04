@@ -1,25 +1,27 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { api, formatError } from './api'
 import AppIcon from './components/AppIcon.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import Dashboard from './views/Dashboard.vue'
-import Memory from './views/Memory.vue'
-import Chat from './views/Chat.vue'
-import DocGen from './views/DocGen.vue'
-import Graph from './views/Graph.vue'
-import Reports from './views/Reports.vue'
-import Feed from './views/Feed.vue'
-import Hot from './views/Hot.vue'
-import Capture from './views/Capture.vue'
-import WeChat from './views/WeChat.vue'
-import QQ from './views/QQ.vue'
-import Guide from './views/Guide.vue'
-import Settings from './views/Settings.vue'
 import Pet from './views/Pet.vue'
-import Notifications from './views/Notifications.vue'
-import Calendar from './views/Calendar.vue'
 import CommandPalette from './components/CommandPalette.vue'
+
+// 其余视图按需加载：主包不再携带 KaTeX/marked/DOMPurify 等只在个别页面用到的库。
+const Memory = defineAsyncComponent(() => import('./views/Memory.vue'))
+const Chat = defineAsyncComponent(() => import('./views/Chat.vue'))
+const DocGen = defineAsyncComponent(() => import('./views/DocGen.vue'))
+const Graph = defineAsyncComponent(() => import('./views/Graph.vue'))
+const Reports = defineAsyncComponent(() => import('./views/Reports.vue'))
+const Feed = defineAsyncComponent(() => import('./views/Feed.vue'))
+const Hot = defineAsyncComponent(() => import('./views/Hot.vue'))
+const Capture = defineAsyncComponent(() => import('./views/Capture.vue'))
+const WeChat = defineAsyncComponent(() => import('./views/WeChat.vue'))
+const QQ = defineAsyncComponent(() => import('./views/QQ.vue'))
+const Guide = defineAsyncComponent(() => import('./views/Guide.vue'))
+const Settings = defineAsyncComponent(() => import('./views/Settings.vue'))
+const Notifications = defineAsyncComponent(() => import('./views/Notifications.vue'))
+const Calendar = defineAsyncComponent(() => import('./views/Calendar.vue'))
 
 // 10 套配色（色相）；深浅模式单独切换，深色沿用同一色相。
 const THEMES = [
@@ -221,7 +223,19 @@ async function refreshUnread() {
 }
 refreshUnread()
 let unreadTimer = null
-onMounted(() => { unreadTimer = setInterval(refreshUnread, 60000) })
+function onUnreadVisibility() {
+  if (!document.hidden) refreshUnread()
+}
+onMounted(() => {
+  unreadTimer = setInterval(() => {
+    if (!document.hidden) refreshUnread()
+  }, 60000)
+  document.addEventListener('visibilitychange', onUnreadVisibility)
+})
+onBeforeUnmount(() => {
+  if (unreadTimer) clearInterval(unreadTimer)
+  document.removeEventListener('visibilitychange', onUnreadVisibility)
+})
 
 const paletteOpen = ref(false)
 function openPalette() { paletteOpen.value = true }

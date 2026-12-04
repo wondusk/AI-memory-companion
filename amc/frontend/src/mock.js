@@ -44,6 +44,7 @@ const storage = [
   { key: 'backups', label: '本地备份', path: 'D:/amc/data/backups', bytes: 12 * 1024 * 1024, files: 7, cleanable: true, note: '自动备份保留 7 份' },
   { key: 'logs', label: '运行日志', path: 'D:/amc/data/app.log', bytes: 300 * 1024, files: 2, cleanable: true, note: '仅排查问题' },
   { key: 'models', label: '模型文件', path: 'D:/amc/models', bytes: 69 * 1024 * 1024, files: 12, cleanable: false, note: '请在模型卡片卸载' },
+  { key: 'legacy', label: '旧版本安装文件', path: 'D:/amc', bytes: 0, files: 0, cleanable: true, note: '升级前的 amc.exe 备份' },
 ]
 
 const fixtures = {
