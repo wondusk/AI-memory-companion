@@ -66,6 +66,13 @@ test('日历可切月并点选某天', async ({ page }) => {
   await expect(page.locator('.cal-cell.selected')).toHaveCount(1)
 })
 
+test('概览与记忆库默认展示最新记忆', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await expect(page.locator('.recent-item').first()).toContainText('#5')
+  await page.locator('.nav-item', { hasText: '记忆库' }).first().click()
+  await expect(page.locator('.memory-item-id').first()).toHaveText('#5')
+})
+
 test('存储页隐藏 0B 的旧版本行', async ({ page }) => {
   await page.goto('/?mock=1')
   await page.locator('.nav-item.nav-settings').click()

@@ -386,6 +386,33 @@ func ListNodes(db *sql.DB) ([]NodeView, error) {
 	return QueryNodes(db, "", 0)
 }
 
+// RecentNodes 返回最近更新的活跃节点，供概览页轻量展示。
+func RecentNodes(db *sql.DB, limit int) ([]NodeView, error) {
+	if limit <= 0 {
+		limit = 6
+	}
+	rows, err := db.Query(`
+		SELECT id, type, title, summary, importance, status, due_at, updated_at
+		FROM node WHERE status='active' AND type <> 'day'
+		ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]NodeView, 0, limit)
+	for rows.Next() {
+		var n NodeView
+		var due sql.NullString
+		if err := rows.Scan(&n.ID, &n.Type, &n.Title, &n.Summary,
+			&n.Importance, &n.Status, &due, &n.UpdatedAt); err != nil {
+			return nil, err
+		}
+		n.DueAt = due.String
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // QueryNodes 按关键词过滤节点（标题 / 正文 / 摘要），query 为空时返回全部。
 func QueryNodes(db *sql.DB, query string, limit int) ([]NodeView, error) {
 	statement := `SELECT id, type, title, summary, importance, status, due_at, updated_at FROM node`

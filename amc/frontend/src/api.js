@@ -39,6 +39,7 @@ export const api = {
   autostart: () => call('GetAutostart'),
   setAutostart: (on) => call('SetAutostart', on),
   listNodes: () => call('ListNodes'),
+  recentNodes: (limit) => call('RecentNodes', limit || 6),
   searchNodes: (query, limit) => call('SearchNodes', query, limit || 200),
   node: (id) => call('GetNode', id),
   updateNode: (req) => call('UpdateNode', req),

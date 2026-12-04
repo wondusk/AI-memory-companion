@@ -23,6 +23,13 @@ const scope = ref('all') // 会话范围筛选：all | group | friend
 const multi = ref(false) // 多选模式：勾选特定群聊后批量分析，只读取所选会话
 const checked = ref([])
 const batchProgress = ref('')
+const msgKeyword = ref('')
+const shownMessages = computed(() => {
+  const q = msgKeyword.value.trim().toLowerCase()
+  if (!q) return messages.value
+  return messages.value.filter((m) =>
+    (m.content || '').toLowerCase().includes(q) || (m.sender || '').toLowerCase().includes(q))
+})
 
 const riskText = '高风险：本功能会读取正在运行的微信进程内存以提取数据库密钥，并解密本机聊天库副本；' +
   '它能读到你的全部历史消息。仅限备份与分析你本人账号的数据，请勿用于获取他人聊天记录。' +
@@ -84,6 +91,7 @@ async function close() {
     status.value = await api.wechatClose()
     sessions.value = []
     messages.value = []
+    msgKeyword.value = ''
     analysis.value = null
     selected.value = []
     active.value = ''
@@ -133,6 +141,7 @@ async function pick(s) {
   analysis.value = null
   selected.value = []
   writeInfo.value = ''
+  msgKeyword.value = ''
   busy.value = 'messages'
   try {
     messages.value = (await api.wechatMessages(s.username, limit.value)) || []
@@ -401,13 +410,17 @@ onMounted(detect)
       </div>
 
       <div v-if="messages.length" class="msg-preview">
-        <div class="msg-preview-head small muted">原始消息预览（仅展示，不直接入库）· {{ messages.length }} 条</div>
+        <div class="msg-preview-head small muted" style="display:flex;gap:8px;align-items:center">
+          <span class="grow">原始消息预览（仅展示，不直接入库）· {{ messages.length }} 条<template v-if="msgKeyword.trim()">，匹配 {{ shownMessages.length }}</template></span>
+          <input v-model="msgKeyword" placeholder="搜索预览" style="width:170px;height:26px;font-size:12px" />
+        </div>
         <div class="msg-scroll scroll">
-          <div v-for="m in messages" :key="m.seq" class="msg-row" :class="{ self: m.is_self }">
+          <div v-for="m in shownMessages" :key="m.seq" class="msg-row" :class="{ self: m.is_self }">
             <span class="msg-time">{{ m.time }}</span>
             <span class="msg-sender">{{ m.is_self ? '我' : m.sender }}</span>
             <span class="msg-text">{{ m.content }}</span>
           </div>
+          <div v-if="msgKeyword.trim() && !shownMessages.length" class="small muted">没有匹配的消息</div>
         </div>
       </div>
 

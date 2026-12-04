@@ -33,6 +33,39 @@ func insertRecycleNode(t *testing.T, db *sql.DB, title string, importance float6
 	return id
 }
 
+func TestRecentNodesNewestActiveOnly(t *testing.T) {
+	db := recycleTestDB(t)
+	first := insertRecycleNode(t, db, "旧记忆", 0.5)
+	second := insertRecycleNode(t, db, "新记忆", 0.8)
+	archived := insertRecycleNode(t, db, "已归档", 0.5)
+	if _, err := db.Exec("UPDATE node SET status='archived' WHERE id=?", archived); err != nil {
+		t.Fatal(err)
+	}
+	res, err := db.Exec(`INSERT INTO node(type,title,content,summary,importance,status,source_segment_ids,
+		created_at,updated_at,step,interval_days,due_at,reps,lapses)
+		VALUES('day','日历日程','','',0.5,'active','[]','2026-12-01T10:00:00','2026-12-01T10:00:00',0,1,NULL,0,0)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dayID, _ := res.LastInsertId()
+
+	got, err := memory.RecentNodes(db, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("应只返回 2 条活跃记忆，实际 %d 条: %+v", len(got), got)
+	}
+	if got[0].ID != second || got[1].ID != first {
+		t.Fatalf("应按 id 倒序返回，实际 %d,%d", got[0].ID, got[1].ID)
+	}
+	for _, n := range got {
+		if n.ID == archived || n.ID == dayID {
+			t.Fatalf("不应返回归档或 day 节点: %+v", n)
+		}
+	}
+}
+
 func TestArchiveAndRestoreNode(t *testing.T) {
 	db := recycleTestDB(t)
 	id := insertRecycleNode(t, db, "洛必达法则", 0.8)

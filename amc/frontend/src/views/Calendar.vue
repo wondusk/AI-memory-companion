@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, onMounted, ref } from 'vue'
 import { api, formatError } from '../api'
+import { localDate } from '../date'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
@@ -11,7 +12,7 @@ const focusNode = inject('focusNode', null)
 const today = new Date()
 const cursor = ref(new Date(today.getFullYear(), today.getMonth(), 1))
 const days = ref({})
-const selected = ref(today.toISOString().slice(0, 10))
+const selected = ref(localDate(today))
 const dayNodes = ref([])
 const loading = ref(true)
 const nodeLoading = ref(false)
@@ -41,7 +42,7 @@ const grid = computed(() => {
       iso,
       day: d.getDate(),
       inMonth: d.getMonth() === cursor.value.getMonth(),
-      isToday: iso === today.toISOString().slice(0, 10),
+      isToday: iso === localDate(today),
       info: days.value[iso] || null,
     })
   }
@@ -99,7 +100,7 @@ function nextMonth() {
 function goToday() {
   cursor.value = new Date(today.getFullYear(), today.getMonth(), 1)
   loadMonth()
-  loadDay(today.toISOString().slice(0, 10))
+  loadDay(localDate(today))
 }
 
 function openNode(n) {

@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, formatError } from '../api'
+import { localDate } from '../date'
 import AppIcon from '../components/AppIcon.vue'
 
 const notify = inject('notify')
@@ -17,7 +18,7 @@ const recent = ref([])
 const loading = ref(false)
 const busy = ref('')
 const text = ref('')
-const date = ref(new Date().toISOString().slice(0, 10))
+const date = ref(localDate())
 const names = ref('')
 const setupDismissed = ref(localStorage.getItem('amc.setup.dismissed') === '1')
 
@@ -41,14 +42,14 @@ const typeLabel = { fact: '事实', event: '事件', person: '人物', concept: 
 async function refresh() {
   loading.value = true
   try {
-    const [st, cfg, s, rem, all] = await Promise.all([
-      api.stats(), api.config(), api.settings(), api.todoReminders(), api.listNodes(),
+    const [st, cfg, s, rem, latest] = await Promise.all([
+      api.stats(), api.config(), api.settings(), api.todoReminders(), api.recentNodes(6),
     ])
     stats.value = st
     config.value = cfg
     if (s) settings.value = s
     reminders.value = rem || []
-    recent.value = (all || []).filter(n => n.type !== 'day').slice(0, 6)
+    recent.value = latest || []
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {

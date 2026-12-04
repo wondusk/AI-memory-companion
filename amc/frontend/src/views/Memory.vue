@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
 import { api, formatError } from '../api'
+import { localDate } from '../date'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
@@ -30,7 +31,7 @@ const typeFilters = [
   { key: 'todo', label: '待办' },
 ]
 
-const today = new Date().toISOString().slice(0, 10)
+const today = localDate()
 const searched = ref(false)
 const filtered = computed(() => {
   const q = query.value.trim().toLowerCase()
@@ -46,14 +47,20 @@ const filtered = computed(() => {
 
 const activeCount = computed(() => nodes.value.filter(n => n.status !== 'archived').length)
 const archivedCount = computed(() => nodes.value.filter(n => n.status === 'archived').length)
-const pageSize = 300
-const visible = computed(() => filtered.value.slice(0, pageSize))
+const pageSize = ref(300)
+const ordered = computed(() => {
+  if (searched.value) return filtered.value
+  return [...filtered.value].sort((a, b) => b.id - a.id)
+})
+const visible = computed(() => ordered.value.slice(0, pageSize.value))
+function showMore() { pageSize.value += 300 }
 
 async function load() {
   loading.value = true
   try {
     nodes.value = ((await api.listNodes()) || []).filter(n => n.type !== 'day')
     searched.value = false
+    pageSize.value = 300
     if (!selected.value && nodes.value.length) select(nodes.value[0])
     api.stats().then((s) => { pendingSegments.value = s?.pending_segments || 0 }).catch(() => {})
   } catch (err) {
@@ -70,6 +77,7 @@ async function deepSearch(e) {
   try {
     nodes.value = ((await api.searchNodes(query.value.trim(), 200)) || []).filter(n => n.type !== 'day')
     searched.value = true
+    pageSize.value = 300
     selected.value = null
     detail.value = null
   } catch (err) {
@@ -306,8 +314,9 @@ watch(focusNode, consumeFocus)
             <div v-else-if="pendingSegments > 0" class="small">有 {{ pendingSegments }} 条待整合片段，配置 API Key 或运行夜间整合后会出现在这里。</div>
             <div v-else class="small">换个关键词，或先在概览页记录一条。</div>
           </div>
-          <div v-else-if="filtered.length > visible.length" class="small muted" style="padding:10px 12px">
-            仅显示前 {{ visible.length }} 条，请用搜索缩小范围。
+          <div v-else-if="ordered.length > visible.length" class="row small muted" style="padding:10px 12px;gap:8px;align-items:center">
+            <span>已显示 {{ visible.length }} / {{ ordered.length }} 条</span>
+            <button class="btn ghost sm" @click="showMore">再显示 300 条</button>
           </div>
         </div>
       </div>

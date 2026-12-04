@@ -16,13 +16,16 @@ const multiOnly = ref(false)
 
 const enabled = computed(() => platforms.value.filter((p) => p.enabled))
 const current = computed(() => platforms.value.find((p) => p.key === active.value) || null)
+const HOT_PLATFORM_KEY = 'amc-hot-platform'
 
 async function loadPlatforms() {
   try {
     platforms.value = (await api.hotPlatforms()) || []
     if (!active.value && platforms.value.length) {
+      const saved = localStorage.getItem(HOT_PLATFORM_KEY)
+      const hit = saved ? platforms.value.find((p) => p.key === saved) : null
       const first = platforms.value.find((p) => p.enabled) || platforms.value[0]
-      active.value = first.key
+      active.value = hit ? hit.key : first.key
     }
   } catch (err) {
     notify(formatError(err), 'error')
@@ -44,6 +47,7 @@ async function loadItems() {
 
 async function selectPlatform(key) {
   active.value = key
+  try { localStorage.setItem(HOT_PLATFORM_KEY, key) } catch (_) {}
   await loadItems()
 }
 

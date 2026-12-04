@@ -953,6 +953,14 @@ func (a *App) ListNodes() ([]memory.NodeView, error) {
 	return memory.ListNodes(a.db)
 }
 
+// RecentNodes 返回最近更新的活跃节点，供概览页轻量展示。
+func (a *App) RecentNodes(limit int) ([]memory.NodeView, error) {
+	if err := a.ensureDB(); err != nil {
+		return nil, err
+	}
+	return memory.RecentNodes(a.db, limit)
+}
+
 // SearchNodes 按相关度检索记忆库（BM25）。
 func (a *App) SearchNodes(query string, limit int) ([]memory.NodeView, error) {
 	if err := a.ensureDB(); err != nil {

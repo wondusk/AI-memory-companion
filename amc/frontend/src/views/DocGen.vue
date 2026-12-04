@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, reactive, ref } from 'vue'
 import { api, formatError } from '../api'
+import { localDate } from '../date'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 import MarkdownView from '../components/MarkdownView.vue'
@@ -78,7 +79,7 @@ async function exportHandwriting() {
       title: result.value.title,
       markdown: result.value.markdown,
       paper: paper.value,
-      date: new Date().toISOString().slice(0, 10),
+      date: localDate(),
     })
     if (path) notify('手写笔记已导出，浏览器打印可存成 PDF', 'ok')
   } catch (err) {

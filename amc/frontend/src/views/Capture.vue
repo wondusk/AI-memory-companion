@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api, formatError } from '../api'
+import { localDate } from '../date'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
@@ -33,7 +34,7 @@ const audioSource = ref('microphone')
 const devices = ref([])
 const deviceError = ref('')
 
-const docDate = ref(new Date().toISOString().slice(0, 10))
+const docDate = ref(localDate())
 const docPath = ref('')
 
 const exclusions = ref(null)

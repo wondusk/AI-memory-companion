@@ -59,6 +59,7 @@ const fixtures = {
   GetWebDAV: () => ({ url: '', username: '', has_password: false }),
   GetAutostart: () => ({ enabled: false }),
   ListNodes: () => nodes(),
+  RecentNodes: (limit) => nodes().slice(-((limit || 6))).reverse(),
   SearchNodes: (q) => nodes().filter((n) => n.title.includes(q || '')),
   GetNode: (id) => ({ node: nodes().find((n) => n.id === Number(id)) || nodes()[0], edges: [], segments: [] }),
   GraphData: () => ({ nodes: nodes(), edges: [], total: 5 }),
