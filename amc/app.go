@@ -136,6 +136,9 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	close(a.ctxReady)
 	logging.Init(filepath.Join(config.RootDir(), "data", "app.log"))
+	if n := privacy.CleanStaleDumps("amc-qqdump-", "amc-wxdump-"); n > 0 {
+		logging.Info("已清理 %d 个陈旧的直连解密副本", n)
+	}
 	if err := a.init(); err != nil {
 		a.initErr = err.Error()
 		logging.Error("数据库初始化失败：%v", err)

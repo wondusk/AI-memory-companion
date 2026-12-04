@@ -13,11 +13,46 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+var (
+	modpsapi                 = windows.NewLazySystemDLL("psapi.dll")
+	procGetProcessMemoryInfo = modpsapi.NewProc("GetProcessMemoryInfo")
+)
+
+type processMemoryCounters struct {
+	Size                       uint32
+	PageFaultCount             uint32
+	PeakWorkingSetSize         uintptr
+	WorkingSetSize             uintptr
+	QuotaPeakPagedPoolUsage    uintptr
+	QuotaPagedPoolUsage        uintptr
+	QuotaPeakNonPagedPoolUsage uintptr
+	QuotaNonPagedPoolUsage     uintptr
+	PagefileUsage              uintptr
+	PeakPagefileUsage          uintptr
+}
+
+// workingSet 返回进程工作集大小，用于优先扫描主进程。拿不到时返回 0。
+func workingSet(pid uint32) uintptr {
+	h, err := windows.OpenProcess(0x1000|0x0400, false, pid)
+	if err != nil {
+		return 0
+	}
+	defer windows.CloseHandle(h)
+	var mc processMemoryCounters
+	mc.Size = uint32(unsafe.Sizeof(mc))
+	r, _, _ := procGetProcessMemoryInfo.Call(uintptr(h), uintptr(unsafe.Pointer(&mc)), uintptr(mc.Size))
+	if r == 0 {
+		return 0
+	}
+	return mc.WorkingSetSize
+}
 
 const (
 	procVMRead     = 0x0010
@@ -81,6 +116,12 @@ func findWechatPIDs() []processInfo {
 			break
 		}
 	}
+	// 主进程通常持有全部密钥：按工作集从大到小扫，命中后尽早停止。
+	ws := make(map[uint32]uintptr, len(out))
+	for _, p := range out {
+		ws[p.pid] = workingSet(p.pid)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return ws[out[i].pid] > ws[out[j].pid] })
 	return out
 }
 
