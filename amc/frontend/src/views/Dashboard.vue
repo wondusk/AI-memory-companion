@@ -41,13 +41,14 @@ const typeLabel = { fact: '事实', event: '事件', person: '人物', concept: 
 async function refresh() {
   loading.value = true
   try {
-    stats.value = await api.stats()
-    config.value = await api.config()
-    const s = await api.settings()
+    const [st, cfg, s, rem, all] = await Promise.all([
+      api.stats(), api.config(), api.settings(), api.todoReminders(), api.listNodes(),
+    ])
+    stats.value = st
+    config.value = cfg
     if (s) settings.value = s
-    reminders.value = (await api.todoReminders()) || []
-    const all = (await api.listNodes()) || []
-    recent.value = all.filter(n => n.type !== 'day').slice(0, 6)
+    reminders.value = rem || []
+    recent.value = (all || []).filter(n => n.type !== 'day').slice(0, 6)
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -126,7 +127,7 @@ onBeforeUnmount(() => { if (clockTimer) clearInterval(clockTimer) })
       <div class="hero-side">
         <span class="pill" :class="hasLLM ? 'ok' : 'warn'">
           <span class="badge-dot" :class="{ on: hasLLM }"></span>
-          {{ hasLLM ? '云端已连接' : '未配置 API Key' }}
+          {{ hasLLM ? '云端已配置' : '未配置 API Key' }}
         </span>
         <span class="pill">
           <AppIcon name="clock" :size="12" />

@@ -15,11 +15,13 @@ import (
 
 // LLMConfig 对应 Python 版的 LLMConfig。
 type LLMConfig struct {
-	APIKey    string
-	BaseURL   string
-	Model     string
-	MaxTokens int
-	Timeout   time.Duration
+	APIKey          string
+	BaseURL         string
+	Model           string
+	MaxTokens       int
+	Timeout         time.Duration
+	Style           string // anthropic | openai
+	DisableThinking bool
 }
 
 const (
@@ -138,12 +140,30 @@ func FromEnv() (LLMConfig, error) {
 			timeout = time.Duration(f * float64(time.Second))
 		}
 	}
+	style := strings.ToLower(strings.TrimSpace(os.Getenv("LLM_API_STYLE")))
+	if style == "" {
+		// DashScope 等 OpenAI 兼容网关的路径里带 compatible-mode，可直接识别。
+		if strings.Contains(strings.ToLower(base), "compatible-mode") {
+			style = "openai"
+		} else {
+			style = "anthropic"
+		}
+	}
+	if style != "openai" {
+		style = "anthropic"
+	}
+	disableThinking := false
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("LLM_DISABLE_THINKING"))); v != "" {
+		disableThinking = v == "1" || v == "true" || v == "yes" || v == "on"
+	}
 	return LLMConfig{
-		APIKey:    key,
-		BaseURL:   base,
-		Model:     model,
-		MaxTokens: maxTokens,
-		Timeout:   timeout,
+		APIKey:          key,
+		BaseURL:         base,
+		Model:           model,
+		MaxTokens:       maxTokens,
+		Timeout:         timeout,
+		Style:           style,
+		DisableThinking: disableThinking,
 	}, nil
 }
 

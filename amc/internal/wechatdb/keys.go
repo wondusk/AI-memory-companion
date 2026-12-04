@@ -171,11 +171,19 @@ func probable32ByteKey(buf []byte) bool {
 	if len(buf) != keySize {
 		return false
 	}
-	uniq := map[byte]struct{}{}
+	var seen [4]uint64
+	n := 0
 	for _, b := range buf {
-		uniq[b] = struct{}{}
+		mask := uint64(1) << (b & 63)
+		if seen[b>>6]&mask == 0 {
+			seen[b>>6] |= mask
+			n++
+			if n >= 15 {
+				return true
+			}
+		}
 	}
-	return len(uniq) >= 15
+	return false
 }
 
 func xorRepeat(data, mask []byte) []byte {
@@ -411,6 +419,17 @@ func extractDBKeys(dbDir string) (map[string]string, []string, error) {
 	}
 	if len(dbFiles) == 0 {
 		return nil, nil, errors.New("没有找到可解密的 .db 文件")
+	}
+	// 只找当前功能真正用到的库的密钥，减少需要命中的 salt 数与解密量。
+	needed := dbFiles[:0]
+	for _, db := range dbFiles {
+		if neededDB(db.rel) {
+			needed = append(needed, db)
+		}
+	}
+	dbFiles = needed
+	if len(dbFiles) == 0 {
+		return nil, nil, errors.New("没有找到会话/联系人或消息数据库")
 	}
 	saltToDBs := map[string][]dbFileInfo{}
 	for _, db := range dbFiles {

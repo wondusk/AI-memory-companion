@@ -105,7 +105,7 @@ func (a *App) QQOpen(dbDir string) (QQStatus, error) {
 	}
 	qqReader = reader
 	qqOpened = time.Now()
-	sess, _ := reader.Sessions(0)
+	sess, _ := reader.Sessions(1000)
 	// 传入的 dbDir 可能为空（自动探测），这里改用实际探测到的目录，断开后界面仍能显示。
 	paths := qqdb.DetectDBDir(dbDir)
 	qqDir = paths.DBDir

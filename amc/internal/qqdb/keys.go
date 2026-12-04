@@ -8,7 +8,10 @@ import (
 	"crypto/aes"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -18,7 +21,9 @@ const (
 	procVMRead     = 0x0010
 	procQueryInfo  = 0x0400
 	memCommit      = 0x1000
+	memPrivate     = 0x20000
 	maxRegionBytes = 500 * 1024 * 1024
+	scanChunk      = 16 * 1024 * 1024
 )
 
 var readableProtect = map[uint32]bool{
@@ -28,8 +33,9 @@ var readableProtect = map[uint32]bool{
 
 type processInfo struct{ pid uint32 }
 type memRegion struct {
-	base uintptr
-	size uintptr
+	base    uintptr
+	size    uintptr
+	private bool
 }
 
 // findQQPIDs 找 QQ.exe / QQNT 相关进程。
@@ -82,7 +88,7 @@ func enumRegions(h windows.Handle) []memRegion {
 			break
 		}
 		if mbi.State == memCommit && readableProtect[mbi.Protect] && size < maxRegionBytes {
-			regions = append(regions, memRegion{base: base, size: size})
+			regions = append(regions, memRegion{base: base, size: size, private: mbi.Type == memPrivate})
 		}
 		next := base + size
 		if next <= addr {
@@ -113,11 +119,19 @@ func highEntropy(b []byte) bool {
 	if len(b) != keySize {
 		return false
 	}
-	uniq := map[byte]struct{}{}
+	var seen [4]uint64
+	n := 0
 	for _, x := range b {
-		uniq[x] = struct{}{}
+		mask := uint64(1) << (x & 63)
+		if seen[x>>6]&mask == 0 {
+			seen[x>>6] |= mask
+			n++
+			if n >= 15 {
+				return true
+			}
+		}
 	}
-	return len(uniq) >= 15
+	return false
 }
 
 // keyTarget 是一个待取密钥的数据库（各自 salt 不同、密钥也不同）。
@@ -125,6 +139,7 @@ type keyTarget struct {
 	file  string
 	page1 []byte
 	key   string
+	found atomic.Bool
 }
 
 // extractDBKey 在 QQ 进程内存中搜索能解开 page1 的 32 字节密钥（单库）。
@@ -165,8 +180,20 @@ func extractKeysFor(paths []string) (map[string]string, []string, error) {
 			continue
 		}
 		regions := enumRegions(h)
-		details = append(details, fmt.Sprintf("PID=%d 可读区=%d", pi.pid, len(regions)))
-		scanTargets(h, regions, targets)
+		priv := privateRegions(regions)
+		details = append(details, fmt.Sprintf("PID=%d 可读区=%d 私有区=%d", pi.pid, len(regions), len(priv)))
+		// 密钥必然在堆上：先并行扫私有区的 8 字节对齐位置，绝大多数情况一遍命中；
+		// 失败才做逐字节补齐，最后才退回全部可读区（含映射的 DLL 页面）。
+		scanRegions(h, priv, 8, targets)
+		if !allTargetsFound(targets) {
+			scanRegions(h, priv, 1, targets)
+		}
+		if !allTargetsFound(targets) {
+			scanRegions(h, regions, 8, targets)
+		}
+		if !allTargetsFound(targets) {
+			scanRegions(h, regions, 1, targets)
+		}
 		windows.CloseHandle(h)
 		if allTargetsFound(targets) {
 			details = append(details, "已定位全部密钥")
@@ -194,11 +221,21 @@ func extractKeysFor(paths []string) (map[string]string, []string, error) {
 
 func allTargetsFound(ts []*keyTarget) bool {
 	for _, t := range ts {
-		if t.key == "" {
+		if !t.found.Load() {
 			return false
 		}
 	}
 	return true
+}
+
+func privateRegions(rs []memRegion) []memRegion {
+	out := make([]memRegion, 0, len(rs))
+	for _, r := range rs {
+		if r.private {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // readPage1 读取剥离 1024 头后的第一页（含 salt 与 HMAC）。
@@ -235,40 +272,85 @@ func quickCheck(encKey, page1 []byte) bool {
 	return pt[0] == 0x10 && pt[1] == 0x00
 }
 
-// scanTargets 在可读内存里滑窗，为多个数据库分别匹配 32 字节密钥。
-// 先全量按 8 字节步进扫（快），仍有库未命中时才做逐字节补齐。
-func scanTargets(h windows.Handle, regions []memRegion, targets []*keyTarget) {
-	try := func(i int, data []byte) {
-		cand := data[i : i+keySize]
+// scanRegions 分块并行扫描给内存区，为多个数据库分别匹配 32 字节密钥。
+// 每块向后再读一个候选长度，避免密钥跨块边界被漏掉。
+func scanRegions(h windows.Handle, regions []memRegion, step int, targets []*keyTarget) {
+	if len(regions) == 0 || allTargetsFound(targets) {
+		return
+	}
+	workers := runtime.NumCPU()
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	var stop atomic.Bool
+	var mu sync.Mutex
+	jobs := make(chan memRegion)
+	var wg sync.WaitGroup
+
+	try := func(cand []byte) {
+		if !highEntropy(cand) {
+			return
+		}
 		for _, t := range targets {
-			if t.key != "" {
+			if t.found.Load() {
 				continue
 			}
 			if quickCheck(cand, t.page1) && verifyKey(cand, t.page1) {
-				t.key = hexEncode(cand)
-			}
-		}
-	}
-	for pass := 0; pass < 2; pass++ {
-		step := 8
-		if pass == 1 {
-			step = 1
-		}
-		for _, r := range regions {
-			if allTargetsFound(targets) {
-				return
-			}
-			data := readMemory(h, r.base, r.size)
-			if data == nil {
-				continue
-			}
-			n := len(data) - keySize
-			for i := 0; i <= n; i += step {
-				if pass == 1 && i%8 == 0 {
-					continue
+				mu.Lock()
+				if !t.found.Load() {
+					t.key = hexEncode(cand)
+					t.found.Store(true)
 				}
-				try(i, data)
+				mu.Unlock()
 			}
 		}
 	}
+
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
+			defer wg.Done()
+			for r := range jobs {
+				if stop.Load() || allTargetsFound(targets) {
+					stop.Store(true)
+					continue // 继续取空 jobs，避免发送方阻塞
+				}
+				for off := uintptr(0); off < r.size; off += scanChunk {
+					if stop.Load() {
+						break
+					}
+					size := r.size - off
+					overlap := uintptr(keySize)
+					if size > scanChunk {
+						size = scanChunk
+					} else {
+						overlap = 0
+					}
+					end := off + size + overlap
+					if end > r.size {
+						end = r.size
+					}
+					data := readMemory(h, r.base+off, end-off)
+					if data == nil {
+						continue
+					}
+					n := len(data) - keySize
+					for i := 0; i <= n; i += step {
+						try(data[i : i+keySize])
+					}
+				}
+			}
+		}()
+	}
+	for _, r := range regions {
+		if stop.Load() {
+			break
+		}
+		jobs <- r
+	}
+	close(jobs)
+	wg.Wait()
 }

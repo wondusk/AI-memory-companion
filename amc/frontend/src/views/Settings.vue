@@ -167,24 +167,34 @@ async function loadEmbedStatus() {
 
 async function refreshAll() {
   try {
-    config.value = await api.config()
-    const s = await api.settings()
+    const [cfg, s] = await Promise.all([api.config(), api.settings()])
+    config.value = cfg
     if (s) Object.assign(settings, s)
     syncPrefForm()
     if (config.value) {
       if (!keyTouched.model && !keyForm.model) keyForm.model = config.value.model || ''
       if (!keyTouched.base_url && !keyForm.base_url) keyForm.base_url = config.value.base_url || ''
     }
-    keyStorage.value = await api.keyStorage().catch(() => null)
-    usage.value = await api.usage().catch(() => null)
-    usageDays.value = (await api.usageHistory(7).catch(() => [])) || []
-    dbHealth.value = (await api.dbHealth().catch(() => ({ ok: true, error: '' }))) || { ok: true, error: '' }
-    const boot = await api.autostart().catch(() => null)
+    const [ks, usg, hist, health, boot, docsR, logsR, ver, inst] = await Promise.all([
+      api.keyStorage().catch(() => null),
+      api.usage().catch(() => null),
+      api.usageHistory(7).catch(() => []),
+      api.dbHealth().catch(() => ({ ok: true, error: '' })),
+      api.autostart().catch(() => null),
+      api.documents(),
+      api.logs(120),
+      api.appVersion().catch(() => ''),
+      api.isInstalled().catch(() => false),
+    ])
+    keyStorage.value = ks
+    usage.value = usg
+    usageDays.value = hist || []
+    dbHealth.value = health || { ok: true, error: '' }
     if (boot) autostart.value = !!boot.enabled
-    docs.value = (await api.documents()) || []
-    logs.value = (await api.logs(120)) || []
-    appVer.value = await api.appVersion().catch(() => '')
-    installed.value = await api.isInstalled().catch(() => false)
+    docs.value = docsR || []
+    logs.value = logsR || []
+    appVer.value = ver
+    installed.value = !!inst
   } catch (err) {
     notify(formatError(err), 'error')
   }

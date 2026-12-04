@@ -299,8 +299,16 @@ func textFromBody(body []byte) string {
 	if strings.HasPrefix(t, "<?xml") || strings.Contains(t, "viewMultiMsg") {
 		return "[聊天记录]"
 	}
-	if strings.HasPrefix(t, "{") && strings.Contains(t, `"app":`) {
-		return "[卡片消息]"
+	if strings.HasPrefix(t, "{") {
+		switch {
+		case strings.Contains(t, `"app":`):
+			return "[卡片消息]"
+		case strings.Contains(t, "nudgeaction"), strings.Contains(t, "戳了戳"), strings.Contains(t, "踢了踢"):
+			return "[戳一戳]"
+		}
+	}
+	if isEmoticonCode(t) {
+		return "[表情]"
 	}
 	if isUIDText(t) || isResourcePath(t) {
 		t = ""
@@ -329,8 +337,34 @@ func isUIDText(s string) bool {
 
 // isResourcePath 判断是否是 QQ 内部资源链接（文件/图片路径），不是消息正文。
 func isResourcePath(s string) bool {
-	return strings.HasPrefix(s, "/download?") || strings.HasPrefix(s, "/offpic") ||
-		strings.HasPrefix(s, "/image") || strings.HasPrefix(s, "http://gchat.qpic.cn")
+	for _, p := range []string{
+		"/download?", "/offpic", "/image", "/gchatpic", "http://gchat.qpic.cn", "https://gchat.qpic.cn",
+	} {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	// "/4876498b-cda0-4f05-8912-3378494de93a" 这类附件 ID 也不是正文。
+	return isUUID(strings.TrimPrefix(s, "/"))
+}
+
+func isUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i, r := range s {
+		switch i {
+		case 8, 13, 18, 23:
+			if r != '-' {
+				return false
+			}
+		default:
+			if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // protoVal 是 protobuf 的一个字段值及其 wire 类型。
@@ -465,10 +499,19 @@ func looksLikeBinaryLabel(s string) bool {
 			break
 		}
 	}
-	if onlyHex && (len(s) == 32 || len(s) == 40) {
+	if onlyHex && (len(s) == 16 || len(s) == 24 || len(s) == 32 || len(s) == 40 || len(s) == 64) {
 		return true
 	}
 	return false
+}
+
+// isEmoticonCode 判断 QQ 商城表情的文本占位（如 /汪汪、/李白），不是消息正文。
+func isEmoticonCode(s string) bool {
+	if !strings.HasPrefix(s, "/") || strings.ContainsAny(s, " \t\n") {
+		return false
+	}
+	n := len([]rune(s))
+	return n >= 2 && n <= 12
 }
 
 // guessMedia 判断非文本消息的大致类型（图片/语音/文件等）。

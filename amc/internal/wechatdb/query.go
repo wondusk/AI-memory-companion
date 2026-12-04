@@ -290,6 +290,10 @@ func loadSessions(db *sql.DB, contacts map[string]string, keyword string, limit 
 		if err := rows.Scan(&username, &summary, &lastTS, &unread); err != nil {
 			continue
 		}
+		// brand*sessionholder 是品牌会话的内部占位，不是真实聊天。
+		if strings.HasPrefix(username, "brand") && strings.HasSuffix(username, "sessionholder") {
+			continue
+		}
 		name := contacts[username]
 		if name == "" {
 			name = username

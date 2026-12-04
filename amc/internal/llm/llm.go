@@ -155,6 +155,9 @@ func (c *Client) Complete(system, user string, maxTokens int, thinking map[strin
 	if maxTokens <= 0 {
 		maxTokens = 4096
 	}
+	if c.Config.Style == "openai" {
+		return c.completeOpenAI(system, user, maxTokens)
+	}
 	body := requestBody{
 		Model:       c.Config.Model,
 		MaxTokens:   maxTokens,
@@ -447,6 +450,9 @@ func (c *Client) CallTools(system string, messages []ToolMessage, tools []Tool, 
 	}
 	if maxTokens <= 0 {
 		maxTokens = 16384
+	}
+	if c.Config.Style == "openai" {
+		return c.callToolsOpenAI(system, messages, tools, maxTokens)
 	}
 	body := toolRequestBody{
 		Model:       c.Config.Model,

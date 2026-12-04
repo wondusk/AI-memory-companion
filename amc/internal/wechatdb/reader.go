@@ -8,9 +8,17 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
+
+// neededDB 只解密查询用到的库：会话、联系人、消息分片。
+// 头像、朋友圈、表情、收藏等不参与当前功能，跳过可显著缩短首开时间。
+func neededDB(rel string) bool {
+	base := strings.ToLower(filepath.Base(rel))
+	return reMessage.MatchString(base) || reContact.MatchString(base) || reSession.MatchString(base)
+}
 
 // Reader 持有一次读取会话：解密出的临时目录与打开的分片连接。
 // 必须先 Close 再丢弃，Close 会删除全部解密副本并把密钥从内存清掉。
@@ -42,10 +50,12 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 	}
 
 	emit("正在读取微信进程内存以提取密钥…")
+	keyStart := time.Now()
 	keyMap, details, err := extractDBKeys(target)
 	if err != nil {
 		return nil, err
 	}
+	emit(fmt.Sprintf("密钥提取完成（%.2fs）", time.Since(keyStart).Seconds()))
 
 	tmp, err := os.MkdirTemp("", "amc-wxdump-*")
 	if err != nil {
@@ -54,13 +64,14 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 	r := &Reader{dir: tmp, info: details}
 
 	// 逐个库解密。失败的单库跳过，不阻断（不同 salt 个别缺密钥属正常）。
+	decStart := time.Now()
 	decrypted, decErr := decryptAll(target, tmp, keyMap, emit)
 	wipeKeyMap(keyMap)
 	if decErr != nil && decrypted == 0 {
 		r.Close()
 		return nil, decErr
 	}
-	emit(fmt.Sprintf("已解密 %d 个库", decrypted))
+	emit(fmt.Sprintf("已解密 %d 个库（%.2fs）", decrypted, time.Since(decStart).Seconds()))
 
 	if err := r.open(); err != nil {
 		r.Close()
@@ -84,6 +95,9 @@ func decryptAll(dbDir, outDir string, keyMap map[string]string, emit func(string
 	}
 	ok := 0
 	for _, f := range files {
+		if !neededDB(f.rel) {
+			continue
+		}
 		key, has := keyMap[f.salt]
 		if !has {
 			continue
@@ -180,6 +194,12 @@ func (r *Reader) Messages(talker, keyword string, limit int, since, until int64)
 				continue
 			}
 			seen[m.Seq] = true
+			if strings.HasPrefix(m.Sender, "wxid_") {
+				m.Sender = r.ContactName(m.Sender)
+			}
+			if strings.HasPrefix(m.ReferSender, "wxid_") {
+				m.ReferSender = r.ContactName(m.ReferSender)
+			}
 			all = append(all, m)
 		}
 	}

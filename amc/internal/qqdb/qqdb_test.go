@@ -135,6 +135,24 @@ func TestProtoText(t *testing.T) {
 	if got := textFromBody(encodeBytesField(1, []byte(`{"app":"com.tencent.template.public","prompt":"x"}`))); got != "[卡片消息]" {
 		t.Fatalf("卡片消息应返回占位，得到 %q", got)
 	}
+	if got := textFromBody(encodeBytesField(1, []byte(`{"align":"center","items":[{"jp":"https://zb.vip.qq.com/nudgeaction"}]}`))); got != "[戳一戳]" {
+		t.Fatalf("互动消息应返回占位，得到 %q", got)
+	}
+	// 16 位 hex 是资源名/元数据，不能当正文。
+	if got := textFromBody(encodeBytesField(1, []byte("73ce36ac220c99cc"))); got != "" {
+		t.Fatalf("16 位 hex 不应当正文，得到 %q", got)
+	}
+	// 商城表情的文本占位。
+	if got := textFromBody(encodeBytesField(1, []byte("/汪汪"))); got != "[表情]" {
+		t.Fatalf("表情占位应识别，得到 %q", got)
+	}
+	// 资源路径与 UUID 附件 ID 不是正文。
+	if got := textFromBody(encodeBytesField(1, []byte("/gchatpic_new/1/2-3/720?term=255"))); got != "" {
+		t.Fatalf("图片路径不应作为正文，得到 %q", got)
+	}
+	if got := textFromBody(encodeBytesField(1, []byte("/4876498b-cda0-4f05-8912-3378494de93a"))); got != "" {
+		t.Fatalf("UUID 不应作为正文，得到 %q", got)
+	}
 }
 
 // varint（如消息 ID）不能被当成文本返回。
