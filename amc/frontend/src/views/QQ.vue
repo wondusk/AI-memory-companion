@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, ref } from 'vue'
+import { computed, inject, onMounted, ref } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -21,7 +21,9 @@ const limit = ref(200)
 const useAI = ref(true)
 
 const riskText = '高风险：本功能会读取正在运行的 QQ 进程内存以提取数据库密钥，并解密本机聊天库副本；' +
-  '它能读到你的全部 QQ 历史消息，属于强能力，仅在你有权访问并自担风险时使用。解密副本会在断开时删除，密钥不落盘。'
+  '它能读到你的全部 QQ 历史消息。仅限备份与分析你本人账号的数据，请勿用于获取他人聊天记录。' +
+  '解密与读取全程不联网；若勾选「生成 AI 摘要」，所选会话文本会发送到你配置的模型服务商。' +
+  '解密副本会在断开时删除，密钥不落盘。'
 
 const connected = computed(() => !!status.value?.available)
 const activeName = computed(() => {
@@ -170,7 +172,9 @@ async function copySummary() {
   }
 }
 
-detect()
+// 进入页面自动探测目录。探测只做文件系统扫描（见模板中的说明文案），
+// 不读进程内存、不解密、不联网；真正的敏感操作在「连接并解密」的二次确认之后。
+onMounted(detect)
 </script>
 
 <template>
@@ -205,6 +209,10 @@ detect()
           <div class="config-row"><span class="config-key">最近连接</span><span class="config-value mono">{{ status?.last_open_at || '—' }}</span></div>
         </div>
         <div v-if="status?.detail" class="small muted" style="margin-top:8px">{{ status.detail }}</div>
+        <div class="small muted" style="margin-top:6px">
+          自动探测只检查本机常见位置是否存在 QQ 数据库文件（仅读取目录与文件名，
+          不读取任何聊天内容、不联网、不触碰 QQ 进程）；解密需在下方二次确认后才会发生。
+        </div>
 
         <div class="row wrap" style="margin-top:12px">
           <button class="btn ghost" :disabled="!!busy" @click="detect">
@@ -224,7 +232,7 @@ detect()
 
         <div class="notice" style="margin-top:12px">
           <AppIcon name="lock" :size="14" />
-          <span class="grow">只读：不注入、不改 QQ 库、不联网；密钥仅在内存中使用，解密副本在断开或关闭应用时删除。</span>
+          <span class="grow">只读：不注入、不改 QQ 库；解密与读取全程不联网，密钥仅在内存中使用，解密副本在断开或关闭应用时删除。勾选「生成 AI 摘要」时，所选会话文本会发送到你配置的模型服务商。</span>
         </div>
       </section>
 
@@ -267,6 +275,7 @@ detect()
         <div class="field" style="width:120px"><label>条数</label><input v-model.number="limit" type="number" min="10" max="500" /></div>
         <div class="field" style="width:130px"><label>最低重要度</label><input v-model.number="minScore" type="number" min="0" max="1" step="0.05" /></div>
         <label class="row" style="gap:6px;padding-bottom:6px"><input type="checkbox" v-model="useAI" /> 生成 AI 摘要</label>
+        <span class="small muted" style="padding-bottom:6px">勾选后会把所选会话文本发送到你配置的模型服务（如 DeepSeek）；取消勾选则全程本地处理。</span>
         <button class="btn primary" :disabled="!!busy" @click="analyze">
           <span v-if="busy === 'analyze'" class="spin"></span>
           <AppIcon v-else name="spark" :size="14" />

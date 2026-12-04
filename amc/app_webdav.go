@@ -116,6 +116,13 @@ func (a *App) UploadBackupWebDAV(passphrase string) (backup.WebDAVResult, error)
 	if err != nil {
 		return backup.WebDAVResult{}, err
 	}
+	// 隐私保护：未加密备份包含整库明文记忆（历史版本还会打包 .env，可能含明文 API key），
+	// 一律不允许直接上传到第三方 WebDAV 服务器；请使用口令加密备份。
+	if !res.Encrypted {
+		return backup.WebDAVResult{}, fmt.Errorf(
+			"出于隐私保护，未加密的备份不允许上传到云端（内含整库明文记忆）：" +
+				"请在「备份并上传」时填写口令生成加密备份，或在本地手动备份后自行加密传输")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	out, err := backup.UploadWebDAV(ctx, cfg, res.Path)

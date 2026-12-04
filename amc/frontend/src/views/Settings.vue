@@ -741,6 +741,11 @@ async function testWebDAV() {
 }
 
 async function uploadWebDAV() {
+  // 隐私保护（与后端 UploadBackupWebDAV 双重校验）：未加密备份含整库明文记忆，不允许上传云端。
+  if (!backupUsePass.value) {
+    notify('出于隐私保护，未加密备份不允许上传云端：请先勾选「口令加密」并填写口令后再上传', 'error')
+    return
+  }
   webdavBusy.value = 'upload'
   try {
     const res = await api.uploadBackupWebDAV(backupUsePass.value ? backupPass.value : '')

@@ -191,7 +191,7 @@ func ApplyEncryptedToken() {
 	_ = os.Setenv("ANTHROPIC_API_KEY", token)
 }
 
-// BackupEnvPath 返回用户级配置备份（%APPDATA%\AI-Memory-Companion\.env）。
+// BackupEnvPath 返回旧版用户级明文配置备份路径（仅用于兼容清理，不再写入）。
 func BackupEnvPath() string {
 	base := os.Getenv("APPDATA")
 	if base == "" {
@@ -200,7 +200,17 @@ func BackupEnvPath() string {
 	return filepath.Join(base, "AI-Memory-Companion", EnvFileName)
 }
 
-// LoadEnvWithBackup 优先读取 root/.env；缺失时从用户级备份恢复，避免重装丢配置。
+// EncryptedEnvBackupPath 返回 DPAPI 加密的用户级配置备份文件路径。
+// DPAPI 为当前 Windows 用户作用域：拷到别的机器或换用户均无法解密，与 data/secret.bin 同级安全。
+func EncryptedEnvBackupPath() string {
+	base := os.Getenv("APPDATA")
+	if base == "" {
+		return ""
+	}
+	return filepath.Join(base, "AI-Memory-Companion", "env_backup.bin")
+}
+
+// LoadEnvWithBackup 优先读取 root/.env；缺失时从用户级加密备份恢复，避免重装丢配置。
 // 备份明显无效（示例地址/无 token）或设置了 AMC_NO_ENV_RESTORE=1 时不恢复。
 func LoadEnvWithBackup(root string) {
 	primary := filepath.Join(root, EnvFileName)
@@ -212,10 +222,21 @@ func LoadEnvWithBackup(root string) {
 		LoadDotEnv(primary)
 		return
 	}
+	// 优先恢复 DPAPI 加密的配置备份（新版格式）。
+	if enc := EncryptedEnvBackupPath(); enc != "" {
+		if data, ok, _ := secret.Load(enc); ok && looksLikeValidEnv([]byte(data)) {
+			if os.WriteFile(primary, []byte(data), 0o600) == nil {
+				LoadDotEnv(primary)
+				return
+			}
+		}
+	}
+	// 兼容旧版明文备份：恢复后立即删除明文副本，避免残留。
 	backup := BackupEnvPath()
 	if backup != "" {
 		if data, err := os.ReadFile(backup); err == nil && looksLikeValidEnv(data) {
 			if os.WriteFile(primary, data, 0o600) == nil {
+				_ = os.Remove(backup)
 				LoadDotEnv(primary)
 				return
 			}
@@ -248,18 +269,25 @@ func looksLikeValidEnv(data []byte) bool {
 	return false
 }
 
-// SaveEnvBackup 把 root/.env 复制到用户级备份位置。
+// SaveEnvBackup 把 root/.env 备份到用户级位置。
+// 安全约束：备份内容一律经 Windows DPAPI（当前用户作用域）加密后保存，
+// 绝不再落明文副本（旧版直接复制 .env，重装或误共享目录会泄漏 API key）；
+// DPAPI 不可用时宁可不备份。
 func SaveEnvBackup(root string) {
 	data, err := os.ReadFile(filepath.Join(root, EnvFileName))
 	if err != nil || !looksLikeValidEnv(data) {
 		return
 	}
-	backup := BackupEnvPath()
-	if backup == "" {
+	target := EncryptedEnvBackupPath()
+	if target == "" {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 		return
 	}
-	_ = os.WriteFile(backup, data, 0o600)
+	if err := secret.Save(target, string(data)); err != nil {
+		return
+	}
+	// 清理历史版本遗留的明文备份。
+	_ = os.Remove(BackupEnvPath())
 }

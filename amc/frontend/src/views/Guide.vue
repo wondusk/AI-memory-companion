@@ -133,8 +133,9 @@ amc chatcap [--min 0.3] [--max-pages 30] [--write]   # 滚动读取前台聊天�
 amc doctor --restore 备份.amcbackup                       # 加密备份需 AMC_BACKUP_PASSPHRASE
 amc importchat wxchat.txt [--min 0.3] [--write]       # 导入微信/QQ 导出记录(txt/html/mht)
 amc wechat detect                                     # 探测微信数据目录（不读内存）
-amc wechat sessions                                   # ⚠ 高风险：读内存取密钥并解密，列会话
-amc wechat messages wxid_xxx [--min 0.3] [--write]    # ⚠ 高风险：读会话并本地筛选/写入
+amc wechat sessions --yes                             # ⚠ 高风险：读内存取密钥并解密，列会话（--yes 确认）
+amc wechat messages wxid_xxx --yes [--min 0.3] [--write]  # ⚠ 高风险：读会话并本地筛选/写入
+amc qq detect / sessions --yes / messages --yes       # ⚠ 高风险：QQ 直连，同微信
 amc screen --once [--full-screen] [--ocr-backend local|umi|windows]
 amc ocr --install --paddle-from "D:/Umi-OCR/plugins/…"
 amc embed [--download] [--status] [--backfill]

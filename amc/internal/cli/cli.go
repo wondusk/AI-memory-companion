@@ -757,6 +757,7 @@ func cmdWeChat(args []string) error {
 	limit := fs.Int("limit", 30, "条数上限")
 	minScore := fs.Float64("min", 0.3, "最低重要度（本地筛选）")
 	write := fs.Bool("write", false, "把筛选后的候选写入记忆（脱敏 + 指纹去重）")
+	yes := fs.Bool("yes", false, "确认高风险操作（读进程内存取密钥并解密本地库）")
 	flagArgs, pos := splitFlags(fs, rest)
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -768,6 +769,15 @@ func cmdWeChat(args []string) error {
 		p := wechatdb.DetectDBDir(*dir)
 		fmt.Printf("找到：%v\n数据目录：%s\n说明：%s\n", p.Found, p.DBDir, p.Detail)
 		return nil
+	}
+
+	// sessions/messages 涉及读进程内存与解密，必须显式 --yes 确认（GUI 有二次确认弹窗，CLI 用参数等价）。
+	if !*yes {
+		fmt.Fprintln(os.Stderr, "\n  此操作能读到全部历史消息。仅限备份与分析你本人账号的数据；")
+		fmt.Fprintln(os.Stderr, "  请勿用于获取他人聊天记录。解密副本在命令结束时删除，密钥不落盘。")
+		fmt.Fprintln(os.Stderr, "  解密与读取不联网；如后续使用 AI 摘要，文本会发送到你配置的模型服务商。")
+		fmt.Fprintln(os.Stderr, "  确认执行请在命令后追加 --yes，例如：amc wechat sessions --yes")
+		return fmt.Errorf("高风险操作未确认（缺少 --yes）")
 	}
 
 	reader, err := wechatdb.Open(*dir, func(s string) { fmt.Println("·", s) })
@@ -841,6 +851,7 @@ func cmdQQ(args []string) error {
 	limit := fs.Int("limit", 30, "条数上限")
 	minScore := fs.Float64("min", 0.3, "最低重要度（本地筛选）")
 	write := fs.Bool("write", false, "把筛选后的候选写入记忆（脱敏 + 指纹去重）")
+	yes := fs.Bool("yes", false, "确认高风险操作（读进程内存取密钥并解密本地库）")
 	flagArgs, pos := splitFlags(fs, rest)
 	if err := fs.Parse(flagArgs); err != nil {
 		return err
@@ -852,6 +863,15 @@ func cmdQQ(args []string) error {
 		p := qqdb.DetectDBDir(*dir)
 		fmt.Printf("找到：%v\n数据目录：%s\n账号：%s\n说明：%s\n", p.Found, p.DBDir, p.Account, p.Detail)
 		return nil
+	}
+
+	// sessions/messages 涉及读进程内存与解密，必须显式 --yes 确认（与 GUI 二次确认等价）。
+	if !*yes {
+		fmt.Fprintln(os.Stderr, "\n  此操作能读到全部历史消息。仅限备份与分析你本人账号的数据；")
+		fmt.Fprintln(os.Stderr, "  请勿用于获取他人聊天记录。解密副本在命令结束时删除，密钥不落盘。")
+		fmt.Fprintln(os.Stderr, "  解密与读取不联网；如后续使用 AI 摘要，文本会发送到你配置的模型服务商。")
+		fmt.Fprintln(os.Stderr, "  确认执行请在命令后追加 --yes，例如：amc qq sessions --yes")
+		return fmt.Errorf("高风险操作未确认（缺少 --yes）")
 	}
 
 	reader, err := qqdb.Open(*dir, func(s string) { fmt.Println("·", s) })
