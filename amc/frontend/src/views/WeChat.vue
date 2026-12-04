@@ -153,6 +153,12 @@ async function pick(s) {
   }
 }
 
+async function reloadMessages() {
+  if (multi.value || !active.value) return
+  const s = sessions.value.find((x) => keyOf(x) === active.value)
+  if (s) await pick(s)
+}
+
 async function analyze() {
   if (!active.value) return
   busy.value = 'analyze'
@@ -401,7 +407,7 @@ onMounted(async () => {
         <span class="pill danger">读取内存</span>
       </div>
       <div class="row wrap" style="align-items:flex-end;gap:12px">
-        <div class="field" style="width:120px"><label>条数</label><input v-model.number="limit" type="number" min="10" max="500" /></div>
+        <div class="field" style="width:120px"><label>条数</label><input v-model.number="limit" type="number" min="10" max="500" @change="reloadMessages" /></div>
         <div class="field" style="width:130px"><label>最低重要度</label><input v-model.number="minScore" type="number" min="0" max="1" step="0.05" /></div>
         <label class="row" style="gap:6px;padding-bottom:6px"><input type="checkbox" v-model="useAI" /> 生成 AI 摘要</label>
         <span class="small muted" style="padding-bottom:6px">勾选后会把所选会话文本发送到你配置的模型服务（如 DeepSeek）；取消勾选则全程本地处理。</span>

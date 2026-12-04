@@ -122,19 +122,28 @@ function fmtBytes(n) {
 }
 
 async function refreshModels() {
+  const wasExtracting = models.value.some(m => m.state === 'extracting')
   modelsLoading.value = true
   try {
     models.value = (await api.modelCenter()) || []
     if (modelTimer) { clearTimeout(modelTimer); modelTimer = null }
-    if (models.value.some(m => m.state === 'extracting')) {
+    const extracting = models.value.some(m => m.state === 'extracting')
+    if (extracting) {
       modelTimer = setTimeout(refreshModels, 2500)
+    } else if (wasExtracting) {
+      // 解压期间不反复扫盘，只在完成时统计一次。
+      await loadStorage()
     }
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
     modelsLoading.value = false
   }
-  loadStorage()
+}
+
+async function refreshModelsAndStorage() {
+  await refreshModels()
+  await loadStorage()
 }
 
 const storage = ref([])
@@ -175,8 +184,7 @@ async function cleanStorage() {
   try {
     const freed = await api.cleanStorage(['logs', 'backups'])
     notify(freed > 0 ? `已释放 ${fmtBytes(freed)}` : '没有可清理的旧文件', 'ok')
-    await loadStorage()
-    await refreshModels()
+    await refreshModelsAndStorage()
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -225,6 +233,7 @@ async function refreshAll() {
     notify(formatError(err), 'error')
   }
   await Promise.all([refreshModels(), loadEmbedStatus()])
+  await loadStorage()
 }
 
 function onOCRProgress(p) {
@@ -247,6 +256,7 @@ async function uninstall(model) {
   try {
     models.value = (await api.uninstallModel(model.kind)) || []
     await loadEmbedStatus()
+    await loadStorage()
     notify(`已卸载 ${model.name}`, 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
@@ -260,7 +270,7 @@ async function installEmbed() {
   modelBusy.value = 'semantic'
   try {
     embedStatus.value = await api.installEmbedAssets()
-    await refreshModels()
+    await refreshModelsAndStorage()
     notify('语义检索已就绪，后台会自动生成向量', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
@@ -291,7 +301,7 @@ async function deployEngine(engine) {
   try {
     const report = await api.deployEngine(engine, '', '')
     notify(`引擎已部署：${report.engine}，${report.files} 个文件`, 'ok')
-    await refreshModels()
+    await refreshModelsAndStorage()
     config.value = await api.config()
   } catch (err) {
     notify(formatError(err), 'error')
@@ -310,7 +320,7 @@ async function deployFromFile(engine) {
     deploy.stage = 'extract'
     const report = await api.deployEngine(engine, '', path)
     notify(`已从本地包安装：${report.engine}，${report.files} 个文件`, 'ok')
-    await refreshModels()
+    await refreshModelsAndStorage()
     config.value = await api.config()
   } catch (err) {
     notify(formatError(err), 'error')
@@ -325,7 +335,7 @@ async function downloadSpeech() {
   try {
     await api.downloadModel()
     notify('语音模型已就绪', 'ok')
-    await refreshModels()
+    await refreshModelsAndStorage()
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
