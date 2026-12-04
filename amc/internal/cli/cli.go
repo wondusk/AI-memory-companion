@@ -33,6 +33,7 @@ import (
 	"amc/internal/ocr"
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
+	"amc/internal/qqdb"
 	"amc/internal/scheduler"
 	"amc/internal/store"
 	usagepkg "amc/internal/usage"
@@ -86,6 +87,8 @@ func Run(argv []string) int {
 		err = cmdImportChat(args)
 	case "wechat":
 		err = cmdWeChat(args)
+	case "qq":
+		err = cmdQQ(args)
 	case "ocr":
 		err = cmdOCR(args)
 	case "screen":
@@ -135,7 +138,7 @@ func IsCommand(name string) bool {
 	case "ingest", "list", "show", "edit", "delete", "import",
 		"nightly", "review", "chat", "chatcap", "importchat", "ocr", "screen", "stats",
 		"demo", "transcribe", "record", "index", "audio", "logs",
-		"doc", "handwriting", "embed", "usage", "doctor", "feed", "hot", "wechat":
+		"doc", "handwriting", "embed", "usage", "doctor", "feed", "hot", "wechat", "qq":
 		return true
 	}
 	return false
@@ -795,6 +798,90 @@ func cmdWeChat(args []string) error {
 		lines := make([]string, 0, len(msgs))
 		for _, m := range msgs {
 			if m.Type == 10000 || strings.TrimSpace(m.Content) == "" {
+				continue
+			}
+			fmt.Printf("[%s] %s：%s\n", m.Time, m.Sender, m.Content)
+			lines = append(lines, m.Content)
+		}
+		cands := chatsift.CandidatesFromCaptures(lines, *minScore, chatsift.DefaultRules())
+		fmt.Printf("\n本地筛选：候选 %d 条（阈值 %.2f）\n", len(cands), *minScore)
+		for _, c := range cands {
+			fmt.Printf("  [%.2f] %s\n", c.Importance, c.Text)
+		}
+		if *write && len(cands) > 0 {
+			db, err := store.Connect(config.DBPath())
+			if err != nil {
+				return err
+			}
+			defer db.Close()
+			written := 0
+			for _, c := range cands {
+				r, ierr := capture.IngestCapturedText(db, c.Text, "chat", capture.IngestOptions{Dedup: true, MinChars: 6})
+				if ierr == nil && r.SegmentID > 0 {
+					written++
+				}
+			}
+			fmt.Printf("已写入记忆 %d 条（脱敏后）\n", written)
+		}
+		return nil
+	default:
+		return fmt.Errorf("未知子命令：%s（支持 detect / sessions / messages）", sub)
+	}
+}
+
+// cmdQQ 直接读取 QQ(NTQQ) 本地聊天库（高风险：读进程内存取密钥、解密本地库）。
+// 子命令：detect / sessions / messages。
+func cmdQQ(args []string) error {
+	if len(args) == 0 {
+		return fmt.Errorf("用法：amc qq <detect|sessions|messages> [--dir 数据目录] …")
+	}
+	sub, rest := args[0], args[1:]
+	fs := flag.NewFlagSet("qq", flag.ContinueOnError)
+	dir := fs.String("dir", "", "Tencent Files 或 nt_db 目录（留空自动探测）")
+	limit := fs.Int("limit", 30, "条数上限")
+	minScore := fs.Float64("min", 0.3, "最低重要度（本地筛选）")
+	write := fs.Bool("write", false, "把筛选后的候选写入记忆（脱敏 + 指纹去重）")
+	flagArgs, pos := splitFlags(fs, rest)
+	if err := fs.Parse(flagArgs); err != nil {
+		return err
+	}
+
+	fmt.Fprintln(os.Stderr, "⚠ 高风险：本命令会读取正在运行的 QQ 进程内存以提取数据库密钥，并解密本机聊天库副本。")
+
+	if sub == "detect" {
+		p := qqdb.DetectDBDir(*dir)
+		fmt.Printf("找到：%v\n数据目录：%s\n账号：%s\n说明：%s\n", p.Found, p.DBDir, p.Account, p.Detail)
+		return nil
+	}
+
+	reader, err := qqdb.Open(*dir, func(s string) { fmt.Println("·", s) })
+	if err != nil {
+		return err
+	}
+	defer reader.Close()
+
+	switch sub {
+	case "sessions":
+		sess, err := reader.Sessions(*limit)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("会话 %d 个：\n", len(sess))
+		for _, s := range sess {
+			fmt.Printf("  %s\t%s\t%s\n", s.Talker, s.LastTime, s.LastMsg)
+		}
+		return nil
+	case "messages":
+		if len(pos) == 0 {
+			return fmt.Errorf("用法：amc qq messages <talker> [--limit 30] [--min 0.3] [--write]")
+		}
+		msgs, err := reader.Messages(pos[0], *limit)
+		if err != nil {
+			return err
+		}
+		lines := make([]string, 0, len(msgs))
+		for _, m := range msgs {
+			if strings.TrimSpace(m.Content) == "" {
 				continue
 			}
 			fmt.Printf("[%s] %s：%s\n", m.Time, m.Sender, m.Content)

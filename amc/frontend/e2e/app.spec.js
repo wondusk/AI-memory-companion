@@ -8,6 +8,7 @@ const views = [
   ['feed', '精选'],
   ['hot', '热榜'],
   ['capture', '采集'],
+  ['wechat', '微信直连'],
   ['graph', '图谱'],
   ['reports', '报告'],
   ['calendar', '日历'],

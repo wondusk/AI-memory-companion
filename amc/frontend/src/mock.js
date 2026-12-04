@@ -173,6 +173,51 @@ const fixtures = {
     risk: '高风险：读取微信进程内存并解密本地聊天库',
     risk_short: '高风险：读取微信进程内存并解密本地聊天库',
   }),
+  QQDetect: () => ({
+    available: false,
+    db_dir: 'C:/Users/demo/Documents/Tencent Files/728519549/nt_qq/nt_db',
+    account: '728519549',
+    found: true,
+    sessions: 0,
+    detail: '已找到 nt_msg.db（mock）',
+    risk: '高风险：读取 QQ 进程内存并解密本地聊天库',
+    risk_short: '高风险：读取 QQ 进程内存并解密本地聊天库',
+    last_open_at: '',
+    log: ['发现 1 个 QQ 进程', 'page1 salt=bc10c608928d0927758b667e21864ea8'],
+  }),
+  QQOpen: () => ({
+    available: true,
+    db_dir: 'C:/Users/demo/Documents/Tencent Files/728519549/nt_qq/nt_db',
+    account: '728519549',
+    found: true,
+    sessions: 2,
+    detail: '已连接 QQ 本地库（mock）',
+    risk: '高风险：读取 QQ 进程内存并解密本地聊天库',
+    risk_short: '高风险：读取 QQ 进程内存并解密本地聊天库',
+    last_open_at: '2026-12-04 12:00:00',
+    log: ['已获得密钥', '已解密并可查询'],
+  }),
+  QQClose: () => ({ available: false, db_dir: '', account: '', found: false, sessions: 0, detail: '已断开；解密副本已删除', risk: '', risk_short: '', last_open_at: '', log: [] }),
+  QQSessions: () => [
+    { talker: 'u_friend', name: 'u_friend', last_message: '明天下午三点评审', last_time: '2026-12-04 11:20:00', is_group: false },
+    { talker: '123456789', name: '123456789', last_message: '融资 8000 万到账', last_time: '2026-12-04 09:05:00', is_group: true },
+  ],
+  QQMessages: () => [
+    { seq: 1, time: '2026-12-04 11:10:00', sender: 'u_friend', is_self: false, content: '明天下午三点开产品评审会 记得带 Q3 报告 https://example.com/plan' },
+    { seq: 2, time: '2026-12-04 11:20:00', sender: '我', is_self: true, content: '好的，本周五上线新版本的计划不变吧？' },
+  ],
+  QQAnalyze: () => ({
+    session: 'u_friend',
+    total: 2,
+    candidates: [
+      { text: '明天下午三点开产品评审会 记得带 Q3 报告 https://example.com/plan', importance: 0.82, fingerprint: 'qfp1' },
+      { text: '融资 8000 万，本周五上线新版本', importance: 0.71, fingerprint: 'qfp2' },
+    ],
+    summary: '讨论主题：产品评审与版本上线。决定：本周五上线新版本。待办：明天 15:00 产品评审，需带 Q3 报告。',
+    warning: '',
+    risk: '高风险：读取 QQ 进程内存并解密本地聊天库',
+    risk_short: '高风险：读取 QQ 进程内存并解密本地聊天库',
+  }),
 }
 
 export function installMock() {
