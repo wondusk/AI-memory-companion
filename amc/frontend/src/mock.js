@@ -154,8 +154,9 @@ const fixtures = {
   }),
   WeChatClose: () => ({ available: false, db_dir: 'D:/xwechat_files/wxid_demo/db_storage', found: true, sessions: 0, messages: 0, detail: '已断开；解密副本已删除', risk: '', risk_short: '', last_open_at: '', log: [] }),
   WeChatSessions: () => [
-    { username: 'wxid_alice', name: 'Alice', last_message: '明天下午三点评审', last_time: '2026-12-04 11:20:00', unread: 0 },
-    { username: '12345678@chatroom', name: '项目群', last_message: '融资 8000 万到账', last_time: '2026-12-04 09:05:00', unread: 3 },
+    { username: 'wxid_alice', name: 'Alice', last_message: '明天下午三点评审', last_time: '2026-12-04 11:20:00', unread: 0, is_group: false },
+    { username: '12345678@chatroom', name: '项目群', last_message: '融资 8000 万到账', last_time: '2026-12-04 09:05:00', unread: 3, is_group: true },
+    { username: '87654321@chatroom', name: '产品研发群', last_message: '周五上线，大家自测完成了吗', last_time: '2026-12-03 18:40:00', unread: 1, is_group: true },
   ],
   WeChatMessages: () => [
     { seq: 1, time: '2026-12-04 11:10:00', sender: 'Alice', is_self: false, type: 1, content: '明天下午三点开产品评审会 记得带 Q3 报告 https://example.com/plan' },
@@ -201,6 +202,7 @@ const fixtures = {
   QQSessions: () => [
     { talker: 'u_friend', name: 'u_friend', last_message: '明天下午三点评审', last_time: '2026-12-04 11:20:00', is_group: false },
     { talker: '123456789', name: '123456789', last_message: '融资 8000 万到账', last_time: '2026-12-04 09:05:00', is_group: true },
+    { talker: '987654321', name: '产品研发群', last_message: '周五上线，大家自测完成了吗', last_time: '2026-12-03 18:40:00', is_group: true },
   ],
   QQMessages: () => [
     { seq: 1, time: '2026-12-04 11:10:00', sender: 'u_friend', is_self: false, content: '明天下午三点开产品评审会 记得带 Q3 报告 https://example.com/plan' },

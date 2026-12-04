@@ -49,6 +49,7 @@ type WeChatSession struct {
 	LastMsg  string `json:"last_message"`
 	LastTime string `json:"last_time"`
 	Unread   int    `json:"unread"`
+	IsGroup  bool   `json:"is_group"` // 群聊（username 以 @chatroom 结尾）
 }
 
 // WeChatMessage 是给前端的一条消息。
@@ -170,6 +171,7 @@ func (a *App) WeChatSessions(keyword string, limit int) ([]WeChatSession, error)
 		out = append(out, WeChatSession{
 			Username: s.Username, Name: name,
 			LastMsg: s.LastMsg, LastTime: s.LastTime, Unread: s.Unread,
+			IsGroup: strings.HasSuffix(s.Username, "@chatroom"),
 		})
 	}
 	return out, nil

@@ -126,3 +126,49 @@ test('QQ 直连：高风险横幅、二次确认与分析', async ({ page }) => 
   await expect(page.locator('.summary-box')).toBeVisible()
   await expect(page.locator('.cand-row').first()).toBeVisible()
 })
+
+test('微信直连：群聊筛选与多选批量分析', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item', { hasText: '微信直连' }).first().click()
+  await page.getByRole('button', { name: /连接并解密/ }).click()
+  await page.getByRole('button', { name: /我已知晓，继续/ }).click()
+  await expect(page.locator('.session-item').first()).toBeVisible()
+
+  // 仅群聊：私聊被过滤，只显示群会话。
+  await page.locator('.seg-btn', { hasText: '仅群聊' }).click()
+  await expect(page.locator('.session-item')).toHaveCount(2)
+  await expect(page.locator('.session-item', { hasText: 'Alice' })).toHaveCount(0)
+
+  // 多选：勾选特定群聊并批量分析，只读取所选会话。
+  await page.locator('.multi-toggle input').check()
+  await page.locator('.session-item', { hasText: '项目群' }).click()
+  await page.locator('.session-item', { hasText: '产品研发群' }).click()
+  await page.getByRole('button', { name: /批量分析所选/ }).click()
+  await expect(page.locator('.summary-box')).toBeVisible()
+  await expect(page.locator('.cand-src').first()).toBeVisible()
+
+  // 回到全部：私聊重新出现。
+  await page.locator('.seg-btn', { hasText: '全部' }).click()
+  await expect(page.locator('.session-item', { hasText: 'Alice' })).toBeVisible()
+})
+
+test('QQ 直连：群聊筛选与多选批量分析', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item', { hasText: 'QQ 直连' }).first().click()
+  await page.getByRole('button', { name: /连接并解密/ }).click()
+  await page.getByRole('button', { name: /我已知晓，继续/ }).click()
+  await expect(page.locator('.session-item').first()).toBeVisible()
+
+  // 仅群聊：私聊被过滤。
+  await page.locator('.seg-btn', { hasText: '仅群聊' }).click()
+  await expect(page.locator('.session-item')).toHaveCount(2)
+  await expect(page.locator('.session-item', { hasText: 'u_friend' })).toHaveCount(0)
+
+  // 多选：勾选特定群聊并批量分析。
+  await page.locator('.multi-toggle input').check()
+  await page.locator('.session-item', { hasText: '123456789' }).click()
+  await page.locator('.session-item', { hasText: '产品研发群' }).click()
+  await page.getByRole('button', { name: /批量分析所选/ }).click()
+  await expect(page.locator('.summary-box')).toBeVisible()
+  await expect(page.locator('.cand-src').first()).toBeVisible()
+})

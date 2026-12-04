@@ -19,6 +19,10 @@ const writeInfo = ref('')
 const minScore = ref(0.3)
 const limit = ref(200)
 const useAI = ref(true)
+const scope = ref('all') // 会话范围筛选：all | group | friend
+const multi = ref(false) // 多选模式：勾选特定群聊后批量分析，只读取所选会话
+const checked = ref([])
+const batchProgress = ref('')
 
 const riskText = '高风险：本功能会读取正在运行的 QQ 进程内存以提取数据库密钥，并解密本机聊天库副本；' +
   '它能读到你的全部 QQ 历史消息。仅限备份与分析你本人账号的数据，请勿用于获取他人聊天记录。' +
@@ -29,6 +33,17 @@ const connected = computed(() => !!status.value?.available)
 const activeName = computed(() => {
   const hit = sessions.value.find((s) => s.talker === active.value)
   return hit ? hit.name : active.value
+})
+const isGroup = (s) => !!s.is_group
+const keyOf = (s) => s.talker
+const visibleSessions = computed(() => {
+  if (scope.value === 'group') return sessions.value.filter((s) => isGroup(s))
+  if (scope.value === 'friend') return sessions.value.filter((s) => !isGroup(s))
+  return sessions.value
+})
+const analysisTitle = computed(() => {
+  if (analysis.value?.batch) return `已选 ${analysis.value.batch_count} 个会话`
+  return activeName.value
 })
 
 async function detect() {
@@ -72,6 +87,10 @@ async function close() {
     analysis.value = null
     selected.value = []
     active.value = ''
+    scope.value = 'all'
+    multi.value = false
+    checked.value = []
+    batchProgress.value = ''
     notify('已断开，解密副本已删除', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
@@ -92,8 +111,24 @@ async function loadSessions() {
   }
 }
 
+function setScope(v) {
+  scope.value = v
+}
+
+function onMultiChange() {
+  // 退出多选时清空勾选，避免隐藏的选中项被意外批量分析。
+  if (!multi.value) checked.value = []
+}
+
 async function pick(s) {
   if (busy.value) return
+  if (multi.value) {
+    const id = keyOf(s)
+    const i = checked.value.indexOf(id)
+    if (i >= 0) checked.value.splice(i, 1)
+    else checked.value.push(id)
+    return
+  }
   active.value = s.talker
   analysis.value = null
   selected.value = []
@@ -123,6 +158,62 @@ async function analyze() {
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
+    busy.value = ''
+  }
+}
+
+// 批量分析所选会话（多选模式）：只读取被勾选的会话，逐个分析后聚合展示。
+async function analyzeBatch() {
+  if (!checked.value.length) return
+  busy.value = 'analyze'
+  analysis.value = null
+  selected.value = []
+  writeInfo.value = ''
+  const items = checked.value
+    .map((id) => sessions.value.find((s) => keyOf(s) === id))
+    .filter(Boolean)
+  const cands = []
+  const seen = new Set()
+  const summaries = []
+  const warnings = []
+  let total = 0
+  try {
+    for (let i = 0; i < items.length; i++) {
+      const s = items[i]
+      batchProgress.value = `正在分析 ${i + 1}/${items.length}：${s.name}`
+      try {
+        const res = await api.qqAnalyze(s.talker, limit.value, minScore.value, useAI.value)
+        total += res.total || 0
+        for (const c of res.candidates || []) {
+          // 跨会话相同指纹只保留一条（写入侧本就按指纹去重），并标注来源会话。
+          if (!c.fingerprint || seen.has(c.fingerprint)) continue
+          seen.add(c.fingerprint)
+          cands.push({ ...c, source: s.name })
+        }
+        if (res.summary) summaries.push(`【${s.name}】\n${res.summary}`)
+        if (res.warning) warnings.push(`${s.name}：${res.warning}`)
+      } catch (err) {
+        warnings.push(`${s.name}：${formatError(err)}`)
+      }
+    }
+    analysis.value = {
+      batch: true,
+      batch_count: items.length,
+      total,
+      candidates: cands,
+      summary: summaries.join('\n\n'),
+      warning: warnings.join('；'),
+    }
+    selected.value = cands.map((c) => c.fingerprint)
+    const n = cands.length
+    notify(
+      n
+        ? `已分析 ${items.length} 个会话，筛选出 ${n} 条候选` + (summaries.length ? '，并生成摘要' : '')
+        : `已分析 ${items.length} 个会话，没有达到阈值的高价值内容`,
+      n ? 'ok' : 'error',
+    )
+  } finally {
+    batchProgress.value = ''
     busy.value = ''
   }
 }
@@ -238,12 +329,30 @@ onMounted(detect)
 
       <section class="panel">
         <div class="panel-head">
-          <div><h3>选择会话</h3><p class="panel-sub">从私聊与群聊消息表聚合，按最近活跃排序。</p></div>
+          <div><h3>选择会话</h3><p class="panel-sub">从私聊与群聊消息表聚合，按最近活跃排序；可筛选范围或多选批量分析。</p></div>
           <span class="pill">{{ sessions.length }} 个</span>
+        </div>
+        <div class="row wrap" style="margin-bottom:8px;gap:10px">
+          <div class="seg" role="group" aria-label="会话范围">
+            <button type="button" class="seg-btn" :class="{ on: scope === 'all' }" :disabled="!connected" @click="setScope('all')">全部</button>
+            <button type="button" class="seg-btn" :class="{ on: scope === 'group' }" :disabled="!connected" @click="setScope('group')">仅群聊</button>
+            <button type="button" class="seg-btn" :class="{ on: scope === 'friend' }" :disabled="!connected" @click="setScope('friend')">仅私聊</button>
+          </div>
+          <label class="row multi-toggle" style="gap:6px">
+            <input type="checkbox" v-model="multi" :disabled="!connected" @change="onMultiChange" /> 多选
+          </label>
         </div>
         <div class="row" style="margin-bottom:8px">
           <input v-model="keyword" class="grow" placeholder="按会话/最近消息搜索" :disabled="!connected" @keyup.enter="loadSessions" />
           <button class="btn sm" :disabled="!connected || !!busy" @click="loadSessions">刷新</button>
+        </div>
+        <div v-if="multi && connected" class="row between" style="margin-bottom:8px;gap:10px">
+          <span class="small muted">已选 {{ checked.length }} 个会话{{ batchProgress ? `；${batchProgress}` : '' }}；未勾选的不会读取</span>
+          <button class="btn sm primary" :disabled="!!busy || !checked.length" @click="analyzeBatch">
+            <span v-if="busy === 'analyze'" class="spin"></span>
+            <AppIcon v-else name="spark" :size="14" />
+            {{ busy === 'analyze' ? '分析中…' : `批量分析所选（${checked.length}）` }}
+          </button>
         </div>
         <div v-if="!connected" class="empty" style="padding:36px 12px">
           <span class="empty-icon"><AppIcon name="chat" :size="20" /></span>
@@ -251,24 +360,27 @@ onMounted(detect)
         </div>
         <div v-else class="session-list scroll">
           <button
-            v-for="s in sessions"
+            v-for="s in visibleSessions"
             :key="s.talker"
             class="session-item"
-            :class="{ active: s.talker === active }"
+            :class="{ active: !multi && s.talker === active, checkable: multi, picked: multi && checked.includes(s.talker) }"
             @click="pick(s)"
           >
+            <span v-if="multi" class="pick-box" :class="{ on: checked.includes(s.talker) }">
+              <AppIcon v-if="checked.includes(s.talker)" name="check" :size="12" />
+            </span>
             <span class="session-name">{{ s.name }} <span v-if="s.is_group" class="pill" style="font-size:10px;padding:0 5px">群</span></span>
             <span class="session-sub small muted">{{ s.last_message || '（无文本）' }}</span>
             <span class="session-time small muted">{{ s.last_time }}</span>
           </button>
-          <div v-if="!sessions.length" class="empty" style="padding:24px 12px"><div class="small">没有会话</div></div>
+          <div v-if="!visibleSessions.length" class="empty" style="padding:24px 12px"><div class="small">当前范围没有会话</div></div>
         </div>
       </section>
     </div>
 
-    <section v-if="active" class="panel" style="margin-top:16px">
+    <section v-if="active || analysis" class="panel" style="margin-top:16px">
       <div class="panel-head">
-        <div><h3>分析：{{ activeName }}</h3><p class="panel-sub">读取最近 {{ limit }} 条，本地打分筛选；可选生成摘要。</p></div>
+        <div><h3>分析：{{ analysisTitle }}</h3><p class="panel-sub">{{ analysis?.batch ? `已聚合所选 ${analysis.batch_count} 个会话的候选与摘要。` : `读取最近 ${limit} 条，本地打分筛选；可选生成摘要。` }}</p></div>
         <span class="pill danger">读取内存</span>
       </div>
       <div class="row wrap" style="align-items:flex-end;gap:12px">
@@ -321,7 +433,7 @@ onMounted(detect)
           <label v-for="c in analysis.candidates" :key="c.fingerprint" class="cand-row">
             <input type="checkbox" :value="c.fingerprint" v-model="selected" />
             <span class="cand-score">{{ c.importance.toFixed(2) }}</span>
-            <span class="cand-text">{{ c.text }}</span>
+            <span class="cand-text"><span v-if="c.source" class="cand-src">{{ c.source }}</span>{{ c.text }}</span>
           </label>
         </div>
         <div v-else class="empty" style="padding:22px"><div class="small">没有达到阈值的高价值内容，可调低「最低重要度」重试。</div></div>
@@ -366,6 +478,20 @@ onMounted(detect)
 .session-name { font-weight: 650; font-size: 13.5px; }
 .session-sub { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-time { grid-column: 2; grid-row: 1; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: var(--control-radius); overflow: hidden; }
+.seg-btn { border: none; background: transparent; padding: 5px 10px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.seg-btn + .seg-btn { border-left: 1px solid var(--line); }
+.seg-btn.on:not(:disabled) { background: color-mix(in srgb, var(--accent) 14%, var(--surface)); color: var(--accent); font-weight: 650; }
+.seg-btn:disabled { opacity: 0.5; cursor: default; }
+.multi-toggle { font-size: 12.5px; cursor: pointer; user-select: none; }
+.pick-box { flex: none; width: 16px; height: 16px; border: 1.5px solid var(--muted); border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; color: #fff; }
+.pick-box.on { background: var(--accent); border-color: var(--accent); }
+.session-item.checkable { grid-template-columns: auto 1fr auto; }
+.session-item.checkable .pick-box { grid-row: 1 / span 2; align-self: start; margin-top: 1px; }
+.session-item.checkable .session-name, .session-item.checkable .session-sub { grid-column: 2; }
+.session-item.checkable .session-time { grid-column: 3; }
+.session-item.picked { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); }
+.cand-src { display: inline-block; margin-right: 6px; padding: 0 6px; font-size: 11px; line-height: 18px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); vertical-align: 1px; }
 .msg-preview { margin-top: 12px; }
 .msg-preview-head { margin-bottom: 6px; }
 .msg-scroll { max-height: 260px; overflow: auto; display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--surface); }
