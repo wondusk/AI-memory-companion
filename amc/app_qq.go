@@ -204,8 +204,9 @@ func (a *App) QQAnalyze(talker string, limit int, minScore float64, useAI bool) 
 	if err != nil {
 		return QQAnalyzeResult{}, err
 	}
+	sessionTitle := reader.SessionTitle(talker)
 	res := QQAnalyzeResult{
-		Session: talker, Total: len(msgs),
+		Session: sessionTitle, Total: len(msgs),
 		Risk: QQRiskNotice, RiskShort: QQRiskNoticeShort,
 	}
 	var lines []string
@@ -215,7 +216,7 @@ func (a *App) QQAnalyze(talker string, limit int, minScore float64, useAI bool) 
 		}
 	}
 	for _, c := range chatsift.CandidatesFromCaptures(lines, minScore, chatsift.DefaultRules()) {
-		res.Candidates = append(res.Candidates, ChatCandidate{Text: c.Text, Importance: c.Importance, Fingerprint: c.Fingerprint})
+		res.Candidates = append(res.Candidates, ChatCandidate{Text: c.Text, Importance: c.Importance, Fingerprint: c.Fingerprint, Source: sessionTitle})
 	}
 	if !useAI {
 		return res, nil

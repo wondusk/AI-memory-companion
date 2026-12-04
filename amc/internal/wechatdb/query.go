@@ -69,6 +69,7 @@ var (
 	reVoiceLen   = regexp.MustCompile(`voicelength="(\d+)"`)
 	reLocLabel   = regexp.MustCompile(`label="([^"]+)"`)
 	reLocPoi     = regexp.MustCompile(`poiname="([^"]+)"`)
+	reAppSize    = regexp.MustCompile(`<totalsize>(\d+)</totalsize>`)
 )
 
 var appTypeLabels = map[int]string{
@@ -178,6 +179,13 @@ func normalizeContent(content string, localType int) string {
 	case 47:
 		return "[表情]"
 	case 34:
+		// voicelength 单位毫秒；能解析出来就带上时长，便于后续判断哪条语音值得听。
+		if v := reVoiceLen.FindStringSubmatch(content); v != nil {
+			if ms, err := strconv.Atoi(v[1]); err == nil && ms > 0 {
+				secs := (ms + 999) / 1000
+				return fmt.Sprintf("[语音 %d秒]", secs)
+			}
+		}
 		return "[语音]"
 	case 48:
 		if p := reLocPoi.FindStringSubmatch(content); p != nil {
@@ -201,6 +209,20 @@ func normalizeContent(content string, localType int) string {
 	_ = reEmojiCDN
 	_ = reVoiceLen
 	return content
+}
+
+// humanBytes 把字节数格式化成可读大小。
+func humanBytes(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
 // parseAppMessage 抽取 appmsg（链接/引用/合并转发等）的可读标题与引用。
@@ -234,6 +256,14 @@ func parseAppMessage(raw string) (content, referContent, referSender string) {
 		content = prefix + title + "\n" + des
 	} else if prefix != "" {
 		content = prefix + " " + title
+	}
+	// 文件消息补上大小，便于事后判断要不要找对方要原文件。
+	if appType == 6 {
+		if s := reAppSize.FindStringSubmatch(raw); s != nil {
+			if n, err := strconv.ParseInt(s[1], 10, 64); err == nil && n > 0 {
+				content += fmt.Sprintf("（%s）", humanBytes(n))
+			}
+		}
 	}
 	if appType == 57 && referContent != "" {
 		ref := referContent

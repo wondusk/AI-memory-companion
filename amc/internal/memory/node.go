@@ -92,6 +92,7 @@ type NodeDetailView struct {
 	Reps             int       `json:"reps"`
 	Lapses           int       `json:"lapses"`
 	SourceSegmentIDs string    `json:"source_segment_ids"`
+	Origins          []string  `json:"origins,omitempty"`
 	EdgesOut         []EdgeRow `json:"edges_out"`
 	EdgesIn          []EdgeRow `json:"edges_in"`
 }
@@ -460,6 +461,7 @@ func Detail(db *sql.DB, nodeID int64) (*NodeDetailView, error) {
 		return nil, err
 	}
 	n.DueAt, n.LastReviewedAt = due.String, lastReviewed.String
+	n.Origins = segmentOrigins(db, n.SourceSegmentIDs)
 	n.EdgesOut = make([]EdgeRow, 0)
 	n.EdgesIn = make([]EdgeRow, 0)
 
@@ -492,6 +494,37 @@ func Detail(db *sql.DB, nodeID int64) (*NodeDetailView, error) {
 	}
 	rows.Close()
 	return &n, nil
+}
+
+// segmentOrigins 解析节点的 source_segment_ids，返回去重后的聊天来源会话（已脱敏）。
+func segmentOrigins(db *sql.DB, raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if !strings.HasPrefix(raw, "[") {
+		return nil
+	}
+	var ids []int64
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil || len(ids) == 0 {
+		return nil
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]any, 0, len(ids))
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := db.Query(
+		"SELECT DISTINCT chat_origin FROM segment WHERE id IN ("+marks+") AND chat_origin<>''", args...)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var o string
+		if err := rows.Scan(&o); err == nil && o != "" {
+			out = append(out, o)
+		}
+	}
+	return out
 }
 
 // TodoReminders 返回已到期或指定日期前到期的 todo。

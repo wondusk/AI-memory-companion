@@ -53,3 +53,41 @@ func TestChatWritePersistentDedup(t *testing.T) {
 		t.Fatalf("新内容应写入 1 条，实际 %d", third.Written)
 	}
 }
+
+// TestChatWriteItemsPersistsOrigin 验证带来源会话的写入会把 chat_origin 落库（脱敏后）。
+func TestChatWriteItemsPersistsOrigin(t *testing.T) {
+	a := newTestApp(t)
+
+	out, err := a.ChatWriteItems([]ChatWriteItem{
+		{Text: "明天上午十点评审上线方案", Origin: "测试群"},
+	})
+	if err != nil {
+		t.Fatalf("带来源写入失败: %v", err)
+	}
+	if out.Written != 1 {
+		t.Fatalf("应写入 1 条，实际 %d", out.Written)
+	}
+	var origin string
+	if err := a.db.QueryRow("SELECT chat_origin FROM segment WHERE id=?", out.SegmentIDs[0]).Scan(&origin); err != nil {
+		t.Fatal(err)
+	}
+	if origin != "测试群" {
+		t.Fatalf("来源应保留（无敏感词时不脱敏），实际 %q", origin)
+	}
+
+	// 不带来源的写入保持空字符串。
+	out2, err := a.ChatWriteItems([]ChatWriteItem{{Text: "周五之前给出最终的数据口径"}})
+	if err != nil {
+		t.Fatalf("无来源写入失败: %v", err)
+	}
+	if out2.Written != 1 {
+		t.Fatalf("应写入 1 条，实际 %d", out2.Written)
+	}
+	var empty string
+	if err := a.db.QueryRow("SELECT chat_origin FROM segment WHERE id=?", out2.SegmentIDs[0]).Scan(&empty); err != nil {
+		t.Fatal(err)
+	}
+	if empty != "" {
+		t.Fatalf("无来源应为空，实际 %q", empty)
+	}
+}

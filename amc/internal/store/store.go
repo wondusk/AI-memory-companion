@@ -26,7 +26,8 @@ var schemaStatements = []string{
 	    text_masked TEXT NOT NULL,
 	    source      TEXT NOT NULL DEFAULT 'manual',
 	    processed   INTEGER NOT NULL DEFAULT 0 CHECK (processed IN (0, 1)),
-	    document_id INTEGER
+	    document_id INTEGER,
+	    chat_origin TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_segment_processed ON segment(processed)`,
 	`CREATE INDEX IF NOT EXISTS idx_segment_pending ON segment(processed, document_id, ts_start)`,
@@ -206,6 +207,10 @@ func InitDB(db *sql.DB) error {
 		// 聊天读取：segment.chat_meta 存消息指纹，用于跨次持久去重。
 		func(d *sql.DB) error {
 			return addColumnIfMissing(d, "segment", "chat_meta", "TEXT NOT NULL DEFAULT ''")
+		},
+		// 聊天出处：segment.chat_origin 记录消息来自的会话/群名（脱敏后），供节点溯源。
+		func(d *sql.DB) error {
+			return addColumnIfMissing(d, "segment", "chat_origin", "TEXT NOT NULL DEFAULT ''")
 		},
 		migrateV9ToV10,
 	}

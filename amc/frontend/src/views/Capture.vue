@@ -232,16 +232,16 @@ async function previewChat() {
 async function writeChat() {
   const res = chatResult.value
   if (!res) return
-  const texts = (res.candidates || [])
+  const items = (res.candidates || [])
     .filter((c) => chatSelected.value.includes(c.fingerprint))
-    .map((c) => c.text)
-  if (!texts.length) {
+    .map((c) => ({ text: c.text, origin: res.origin || res.window || '' }))
+  if (!items.length) {
     notify('请至少勾选一条', 'error')
     return
   }
   busy.value = 'chatwrite'
   try {
-    const out = await api.chatWriteCandidates(texts)
+    const out = await api.chatWriteItems(items)
     const skip = out.skipped || 0
     chatWriteInfo.value = `新增 ${out.written} 条` + (skip ? `，跳过 ${skip} 条（与已有重复）` : '') + '；nightly 整合后可在记忆库查看'
     notify(`已写入 ${out.written} 条` + (skip ? `，跳过 ${skip} 条重复` : ''), 'ok')

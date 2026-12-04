@@ -29,7 +29,7 @@ const summarySystem = `你是记忆索引助手。为每个节点写一句不超
 // DaySegments 返回某天未处理、非文档来源的片段。
 func DaySegments(db *sql.DB, dateStr string) ([]agent.SegmentPayload, []int64, error) {
 	rows, err := db.Query(`
-		SELECT id, ts_start, text_masked FROM segment
+		SELECT id, ts_start, text_masked, COALESCE(chat_origin,'') FROM segment
 		WHERE processed=0 AND document_id IS NULL AND substr(ts_start, 1, 10)=?
 		ORDER BY ts_start`, dateStr)
 	if err != nil {
@@ -40,11 +40,11 @@ func DaySegments(db *sql.DB, dateStr string) ([]agent.SegmentPayload, []int64, e
 	var ids []int64
 	for rows.Next() {
 		var id int64
-		var ts, text string
-		if err := rows.Scan(&id, &ts, &text); err != nil {
+		var ts, text, origin string
+		if err := rows.Scan(&id, &ts, &text, &origin); err != nil {
 			return nil, nil, err
 		}
-		payloads = append(payloads, agent.SegmentPayload{SegmentID: id, TS: ts, Text: text})
+		payloads = append(payloads, agent.SegmentPayload{SegmentID: id, TS: ts, Text: text, Origin: origin})
 		ids = append(ids, id)
 	}
 	return payloads, ids, rows.Err()

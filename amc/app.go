@@ -80,6 +80,8 @@ type App struct {
 	chatScanPage  int
 	hotkey        *hotkey.Hotkey
 	nightlyRunner *schedule.Runner
+	chatAutoRunner *schedule.Runner
+	chatAutoMu     sync.Mutex
 	feedRunner    *schedule.Runner
 	feedMu        sync.Mutex
 	hotMu         sync.Mutex
@@ -123,6 +125,12 @@ type Settings struct {
 	CleanupLast    string   `json:"cleanup_last"`
 	// 关闭 WebView2 硬件加速：省显存与 GPU 进程内存，低配/远程桌面可选。
 	DisableGPU bool `json:"disable_gpu"`
+	// 聊天日报：每天定时分析指定的微信/QQ 会话并推送汇报。
+	ChatAutoEnabled bool     `json:"chat_auto_enabled"`
+	ChatAutoTime    string   `json:"chat_auto_time"`
+	ChatAutoTargets []string `json:"chat_auto_targets"` // 每行一个：微信:名称 / QQ:名称 / 名称
+	ChatAutoUseAI   bool     `json:"chat_auto_use_ai"`
+	ChatAutoWrite   bool     `json:"chat_auto_write"`
 }
 
 // NewApp 创建应用。
@@ -233,6 +241,7 @@ func (a *App) loadSettings() Settings {
 		TodoNotify: true, UpdateCheck: true, SemanticSearch: true, Theme: "system",
 		FeedEnabled: false, FeedBriefTime: "08:30", FeedDailyPush: true, FeedUseInterest: true,
 		HotEnabled: true, HotIntervalHours: 2,
+		ChatAutoEnabled: false, ChatAutoTime: "09:00", ChatAutoUseAI: true,
 		CleanupPolicy: "off", CleanupTargets: []string{"logs", "backups"}}
 	if data, err := os.ReadFile(a.settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
@@ -273,6 +282,9 @@ func (a *App) SaveSettings(s Settings) (Settings, error) {
 	if s.FeedBriefTime == "" {
 		s.FeedBriefTime = "08:30"
 	}
+	if s.ChatAutoTime == "" {
+		s.ChatAutoTime = "09:00"
+	}
 	if s.HotIntervalHours <= 0 {
 		s.HotIntervalHours = 2
 	}
@@ -287,6 +299,10 @@ func (a *App) SaveSettings(s Settings) (Settings, error) {
 	hour, minute, _ := schedule.ParseTime(s.NightlyTime)
 	if a.nightlyRunner != nil {
 		a.nightlyRunner.Update(hour, minute, s.NightlyEnabled)
+	}
+	chatHour, chatMinute, _ := schedule.ParseTime(s.ChatAutoTime)
+	if a.chatAutoRunner != nil {
+		a.chatAutoRunner.Update(chatHour, chatMinute, s.ChatAutoEnabled)
 	}
 	a.updateFeedRunner(s)
 	return a.loadSettings(), nil
@@ -372,6 +388,13 @@ func (a *App) startScheduler() {
 	a.nightlyRunner = schedule.New(hour, minute, s.NightlyEnabled)
 	a.nightlyRunner.Start(func() {
 		_, _ = a.RunNightly("", false)
+	})
+	chatHour, chatMinute, _ := schedule.ParseTime(s.ChatAutoTime)
+	a.chatAutoRunner = schedule.New(chatHour, chatMinute, s.ChatAutoEnabled)
+	a.chatAutoRunner.Start(func() {
+		if _, err := a.RunChatAuto(); err != nil {
+			logging.Warn("聊天日报失败：%v", err)
+		}
 	})
 }
 

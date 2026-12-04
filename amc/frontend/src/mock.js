@@ -29,6 +29,7 @@ const settings = {
   feed_enabled: false, feed_brief_time: '08:30', feed_daily_push: true, feed_use_interest: true,
   interest_topics: ['RAG', '记忆'], blocked_topics: [],
   hot_enabled: true, hot_interval_hours: 2,
+  chat_auto_enabled: false, chat_auto_time: '09:00', chat_auto_targets: [], chat_auto_use_ai: true, chat_auto_write: false,
   cleanup_policy: 'off', cleanup_targets: ['logs', 'backups'],
 }
 
@@ -114,6 +115,9 @@ const fixtures = {
     { node_id: 3, type: 'todo', title: '给聊天读取补持久去重', card_type: 'recall', question: '聊天去重用什么做指纹？', answer: 'chat_meta 里的消息指纹', step: 1, due_at: iso(0), importance: 0.9, source: 'llm' },
   ],
   TodoReminders: () => [{ id: 3, title: '给聊天读取补持久去重', due_at: iso(0) }],
+  ChatWriteCandidates: () => ({ written: 0, skipped: 0, segment_ids: [] }),
+  ChatWriteItems: () => ({ written: 0, skipped: 0, segment_ids: [] }),
+  RunChatAuto: () => ({ run_at: new Date().toISOString(), sessions: [], warnings: [] }),
   ListFeeds: () => [{ id: 1, name: '示例订阅', kind: 'rss', enabled: true, url: 'https://example.com/rss', min_score: 0.6 }],
   FeedStatus: () => [{ id: 1, name: '示例订阅', kind: 'rss', status: 'ok', stale: false, last_run: new Date().toISOString(), shown: 3, error: '' }],
   FeedItems: () => [

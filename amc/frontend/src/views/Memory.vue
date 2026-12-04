@@ -394,6 +394,10 @@ watch(focusNode, consumeFocus)
                 <div class="meta-item"><div class="meta-label">遗忘次数</div><div class="meta-value">{{ detail.lapses }}</div></div>
                 <div class="meta-item"><div class="meta-label">来源片段</div><div class="meta-value mono">{{ detail.source_segment_ids }}</div></div>
               </div>
+              <div v-if="detail.origins && detail.origins.length" class="row wrap" style="margin-top:10px;gap:6px">
+                <span class="small muted">来源会话：</span>
+                <span v-for="o in detail.origins" :key="o" class="pill">{{ o }}</span>
+              </div>
               <div class="row small muted wrap" style="margin-top:10px;gap:14px">
                 <span>出边 {{ detail.edges_out?.length || 0 }}</span>
                 <span>入边 {{ detail.edges_in?.length || 0 }}</span>

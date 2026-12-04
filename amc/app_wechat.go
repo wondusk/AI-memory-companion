@@ -247,7 +247,7 @@ func (a *App) WeChatAnalyze(talker string, limit int, minScore float64, useAI bo
 	}
 	for _, c := range chatsift.CandidatesFromCaptures(lines, minScore, chatsift.DefaultRules()) {
 		res.Candidates = append(res.Candidates, ChatCandidate{
-			Text: c.Text, Importance: c.Importance, Fingerprint: c.Fingerprint,
+			Text: c.Text, Importance: c.Importance, Fingerprint: c.Fingerprint, Source: name,
 		})
 	}
 

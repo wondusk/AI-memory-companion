@@ -249,6 +249,8 @@ type SegmentPayload struct {
 	SegmentID int64  `json:"segment_id"`
 	TS        string `json:"ts"`
 	Text      string `json:"text"`
+	// Origin 是可选的来源说明（如聊天会话/群名，已脱敏）；为空表示没有来源信息。
+	Origin string `json:"origin,omitempty"`
 }
 
 // mapKeys 返回 map 的键，用于错误诊断。

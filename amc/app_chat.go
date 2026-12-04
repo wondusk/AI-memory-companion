@@ -8,6 +8,8 @@ import (
 	"amc/internal/capture"
 	"amc/internal/chatimport"
 	"amc/internal/chatsift"
+	"amc/internal/memory"
+	"amc/internal/privacy"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -17,6 +19,8 @@ type ChatCandidate struct {
 	Text        string  `json:"text"`
 	Importance  float64 `json:"importance"`
 	Fingerprint string  `json:"fingerprint"`
+	// Source 是候选消息的来源会话（群名/联系人/窗口标题），写库时作为出处保留。
+	Source string `json:"source,omitempty"`
 }
 
 // ChatScanResult 是「读取当前聊天窗口」的预览结果。
@@ -25,6 +29,8 @@ type ChatScanResult struct {
 	Pages      int             `json:"pages"`
 	Chars      int             `json:"chars"`
 	Candidates []ChatCandidate `json:"candidates"`
+	// Origin 是写入记忆时记录的出处（默认取窗口标题，脱敏后入库）。
+	Origin string `json:"origin,omitempty"`
 	// Hint 是给用户的非阻断提示（如窗口偏窄导致消息被拆行）。
 	Hint string `json:"hint"`
 }
@@ -107,7 +113,7 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 	}
 
 	cands := chatsift.CandidatesFromCaptures(res.Captures, minScore, chatsift.DefaultRules())
-	out := ChatScanResult{Window: info.Title, Pages: res.Pages, Chars: res.Chars}
+	out := ChatScanResult{Window: info.Title, Pages: res.Pages, Chars: res.Chars, Origin: info.Title}
 	for _, c := range cands {
 		out.Candidates = append(out.Candidates, ChatCandidate{
 			Text: c.Text, Importance: c.Importance, Fingerprint: c.Fingerprint,
@@ -120,16 +126,32 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 	return out, nil
 }
 
+// ChatWriteItem 是一条待写入的聊天消息，可带来源会话。
+type ChatWriteItem struct {
+	Text   string `json:"text"`
+	Origin string `json:"origin"`
+}
+
 // ChatWriteCandidates 把用户确认后的消息写入记忆（segment source=chat，走脱敏与去重）。
 // 通过 segment.chat_meta 记录的指纹做跨次持久去重：同一条消息反复读取也只入库一次。
 func (a *App) ChatWriteCandidates(texts []string) (ChatWriteResult, error) {
+	items := make([]ChatWriteItem, 0, len(texts))
+	for _, t := range texts {
+		items = append(items, ChatWriteItem{Text: t})
+	}
+	return a.ChatWriteItems(items)
+}
+
+// ChatWriteItems 与 ChatWriteCandidates 相同，但每条消息可携带来源会话（群名/窗口标题），
+// 脱敏后写入 segment.chat_origin，整合出的记忆节点即可回溯到「来自哪个会话」。
+func (a *App) ChatWriteItems(items []ChatWriteItem) (ChatWriteResult, error) {
 	if err := a.ensureDB(); err != nil {
 		return ChatWriteResult{}, err
 	}
 	out := ChatWriteResult{}
 	seen := map[string]bool{}
-	for _, raw := range texts {
-		text := strings.TrimSpace(raw)
+	for _, item := range items {
+		text := strings.TrimSpace(item.Text)
 		if text == "" {
 			continue
 		}
@@ -150,11 +172,32 @@ func (a *App) ChatWriteCandidates(texts []string) (ChatWriteResult, error) {
 			out.Skipped++
 			continue
 		}
-		_, _ = a.db.Exec("UPDATE segment SET chat_meta = ? WHERE id = ?", fp, res.SegmentID)
+		if origin := a.maskChatOrigin(item.Origin); origin != "" {
+			_, _ = a.db.Exec("UPDATE segment SET chat_meta = ?, chat_origin = ? WHERE id = ?", fp, origin, res.SegmentID)
+		} else {
+			_, _ = a.db.Exec("UPDATE segment SET chat_meta = ? WHERE id = ?", fp, res.SegmentID)
+		}
 		out.SegmentIDs = append(out.SegmentIDs, res.SegmentID)
 		out.Written++
 	}
 	return out, nil
+}
+
+// maskChatOrigin 用与正文一致的占位符规则给来源会话名脱敏（群名里出现人名会被替换）。
+func (a *App) maskChatOrigin(origin string) string {
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return ""
+	}
+	existing, persons, err := capture.LoadPlaceholders(a.db)
+	if err != nil {
+		return origin
+	}
+	masked, newMap := privacy.Mask(origin, persons, existing)
+	if len(newMap) > 0 {
+		_ = memory.SaveEntityMap(a.db, newMap)
+	}
+	return strings.TrimSpace(masked)
 }
 
 // ChatScanState 返回当前预览进度（已扫描页数），供界面轮询显示。

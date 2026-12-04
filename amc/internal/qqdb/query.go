@@ -3,6 +3,7 @@ package qqdb
 import (
 	"database/sql"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -514,6 +515,9 @@ func isEmoticonCode(s string) bool {
 	return n >= 2 && n <= 12
 }
 
+// reFileSuffix 匹配常见文件扩展名，用于从文件消息的嵌套字段里找文件名。
+var reFileSuffix = regexp.MustCompile(`(?i)\.(docx?|xlsx?|pptx?|pdf|zip|rar|7z|txt|md|mp4|mp3|m4a|mov|exe|apk|csv|psd|key|numbers|pages)$`)
+
 // guessMedia 判断非文本消息的大致类型（图片/语音/文件等）。
 func guessMedia(fields protoMap) string {
 	// 仅做粗略判断：有 45416（图片类型）→ 图片。
@@ -521,7 +525,34 @@ func guessMedia(fields protoMap) string {
 		return "[图片]"
 	}
 	if _, ok := fields[45402]; ok {
+		// 文件消息尽量给出文件名，便于后续按重要性入库。
+		if name := findFileName(fields, 0); name != "" {
+			return "文件: " + name
+		}
 		return "[文件]"
+	}
+	return ""
+}
+
+// findFileName 在嵌套 protobuf 里找带常见扩展名的可读文本（即文件名）。
+func findFileName(fields protoMap, depth int) string {
+	if depth > 6 {
+		return ""
+	}
+	for _, vals := range fields {
+		for _, v := range vals {
+			if v.wire != 2 {
+				continue
+			}
+			if t := printableText(v.b); t != "" && len([]rune(t)) <= 200 && reFileSuffix.MatchString(strings.ToLower(t)) {
+				return t
+			}
+			if sub := parseProto(v.b); len(sub) > 0 {
+				if name := findFileName(sub, depth+1); name != "" {
+					return name
+				}
+			}
+		}
 	}
 	return ""
 }

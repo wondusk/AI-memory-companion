@@ -50,6 +50,7 @@ const settings = reactive({
   feed_enabled: false, feed_brief_time: '08:30', feed_daily_push: true, feed_use_interest: true,
   interest_topics: [], blocked_topics: [],
   hot_enabled: true, hot_interval_hours: 2,
+  chat_auto_enabled: false, chat_auto_time: '09:00', chat_auto_targets: [], chat_auto_use_ai: true, chat_auto_write: false,
   cleanup_policy: 'off', cleanup_targets: ['logs', 'backups'],
   disable_gpu: false,
 })
@@ -194,6 +195,7 @@ async function refreshAll() {
     config.value = cfg
     if (s) Object.assign(settings, s)
     syncPrefForm()
+    syncChatAutoForm()
     if (config.value) {
       if (!keyTouched.model && !keyForm.model) keyForm.model = config.value.model || ''
       if (!keyTouched.base_url && !keyForm.base_url) keyForm.base_url = config.value.base_url || ''
@@ -343,6 +345,38 @@ async function savePrefs(extra = {}) {
 
 async function saveSchedule() {
   await savePrefs()
+}
+
+// ===== 聊天日报（微信/QQ 定时分析）=====
+const chatAutoTargets = ref('')
+const chatAutoRunning = ref(false)
+
+function syncChatAutoForm() {
+  chatAutoTargets.value = (settings.chat_auto_targets || []).join('\n')
+}
+
+async function saveChatAuto() {
+  settings.chat_auto_targets = String(chatAutoTargets.value || '')
+    .split('\n')
+    .map((x) => x.trim())
+    .filter(Boolean)
+  await savePrefs()
+}
+
+async function runChatAutoNow() {
+  chatAutoRunning.value = true
+  try {
+    const r = await api.chatAutoRun()
+    const n = (r?.sessions || []).reduce((sum, x) => sum + (x.new_items || 0), 0)
+    const warnings = (r?.warnings || []).concat((r?.sessions || []).filter((x) => x.warning).map((x) => `${x.session}：${x.warning}`))
+    if (n > 0) notify(`分析完成：发现 ${n} 条新内容`, 'ok')
+    else notify('分析完成：没有新的高价值内容', 'error')
+    if (warnings.length) notify(warnings[0], 'error')
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    chatAutoRunning.value = false
+  }
 }
 
 // ===== 信息源 =====
@@ -1263,6 +1297,37 @@ onBeforeUnmount(() => {
             <label class="row small" style="gap:6px"><input v-model="settings.nightly_enabled" type="checkbox" /> 每天自动运行</label>
             <input v-model="settings.nightly_time" type="time" style="width:130px" />
             <button class="btn sm" @click="saveSchedule">保存</button>
+          </div>
+          <div class="divider"></div>
+          <div class="row between wrap">
+            <div>
+              <div class="small" style="font-weight:700">聊天日报（微信/QQ）</div>
+              <div class="small muted">每天定时分析指定会话并推送汇报；保留「立即分析」手动触发。默认只汇报不写库。</div>
+            </div>
+            <span class="pill" :class="settings.chat_auto_enabled ? 'ok' : ''">{{ settings.chat_auto_enabled ? '已开启' : '已关闭' }}</span>
+          </div>
+          <div class="row wrap" style="margin-top:10px">
+            <label class="row small" style="gap:6px"><input v-model="settings.chat_auto_enabled" type="checkbox" /> 每天自动分析</label>
+            <input v-model="settings.chat_auto_time" type="time" style="width:120px" aria-label="聊天日报时间" />
+            <label class="row small" style="gap:6px"><input v-model="settings.chat_auto_use_ai" type="checkbox" /> AI 摘要</label>
+            <label class="row small" style="gap:6px"><input v-model="settings.chat_auto_write" type="checkbox" /> 自动入库</label>
+            <button class="btn sm" @click="saveChatAuto">保存</button>
+            <button class="btn sm ghost" :disabled="chatAutoRunning" @click="runChatAutoNow">
+              {{ chatAutoRunning ? '分析中…' : '立即分析' }}
+            </button>
+          </div>
+          <div class="field" style="margin-top:10px">
+            <label>要分析的会话（每行一个；可写「微信:群名」「QQ:群号」，不写前缀则两边都找）</label>
+            <textarea
+              v-model="chatAutoTargets"
+              rows="4"
+              style="width:100%"
+              placeholder="微信:AI 研发群&#10;QQ:123456&#10;家人群"
+              aria-label="聊天日报会话列表"
+            ></textarea>
+          </div>
+          <div class="small muted" style="margin-top:6px">
+            注意：到点后会自动读取微信/QQ 本地库（与「微信直连 / QQ 直连」同一风险口径；读取不联网，AI 摘要会把所选文本发给模型服务商）。会话名以应用内会话列表显示名为准。
           </div>
           <div class="divider"></div>
           <div class="row between wrap">

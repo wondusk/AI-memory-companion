@@ -517,6 +517,9 @@ func IngestCapturedText(db *sql.DB, text, source string, opt IngestOptions) (Ing
 	}, nil
 }
 
+// LoadPlaceholders 返回占位符映射与已知人名，供调用方对来源字段等附加文本做脱敏。
+func LoadPlaceholders(db *sql.DB) (map[string]string, []string, error) { return loadPlaceholders(db) }
+
 func loadPlaceholders(db *sql.DB) (map[string]string, []string, error) {
 	rows, err := db.Query("SELECT placeholder, real_value, kind FROM placeholder_map")
 	if err != nil {

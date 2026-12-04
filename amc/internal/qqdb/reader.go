@@ -168,6 +168,20 @@ func (r *Reader) Messages(talker string, limit int) ([]Message, error) {
 // Details 返回密钥提取阶段诊断（不含密钥）。
 func (r *Reader) Details() []string { return r.info }
 
+// SessionTitle 返回 QQ 会话显示名（群名/好友名，查不到返回原值）。
+func (r *Reader) SessionTitle(talker string) string {
+	if r == nil {
+		return talker
+	}
+	if g := r.names.group(talker); g != "" {
+		return g
+	}
+	if f := r.names.friend(talker); f != "" {
+		return f
+	}
+	return talker
+}
+
 // Close 关闭连接并删除解密临时目录。
 func (r *Reader) Close() {
 	if r.db != nil {

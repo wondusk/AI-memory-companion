@@ -227,20 +227,22 @@ function selectNone() {
 
 async function writeSelected() {
   const cands = analysis.value?.candidates || []
-  const texts = cands.filter((c) => selected.value.includes(c.fingerprint)).map((c) => c.text)
-  if (!texts.length) {
+  const items = cands
+    .filter((c) => selected.value.includes(c.fingerprint))
+    .map((c) => ({ text: c.text, origin: c.source || activeName.value || '' }))
+  if (!items.length) {
     notify('请至少勾选一条', 'error')
     return
   }
   const ok = await confirm({
     title: '写入记忆确认',
-    message: `将把 ${texts.length} 条聊天内容经脱敏、指纹去重后写入记忆库。原始聊天不会入库，解密副本不受影响。`,
+    message: `将把 ${items.length} 条聊天内容经脱敏、指纹去重后写入记忆库，并记录来源会话。原始聊天不会入库，解密副本不受影响。`,
     confirmText: '写入',
   })
   if (!ok) return
   busy.value = 'write'
   try {
-    const out = await api.chatWriteCandidates(texts)
+    const out = await api.chatWriteItems(items)
     const skip = out.skipped || 0
     writeInfo.value = `新增 ${out.written} 条` + (skip ? `，跳过 ${skip} 条（重复或过短）` : '') + '；整合后可在记忆库查看'
     notify(`已写入 ${out.written} 条` + (skip ? `，跳过 ${skip} 条` : ''), 'ok')
