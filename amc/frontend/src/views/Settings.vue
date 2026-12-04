@@ -51,6 +51,7 @@ const settings = reactive({
   interest_topics: [], blocked_topics: [],
   hot_enabled: true, hot_interval_hours: 2,
   cleanup_policy: 'off', cleanup_targets: ['logs', 'backups'],
+  disable_gpu: false,
 })
 const keyForm = reactive({ key: '', model: '', base_url: '' })
 const keyTouched = reactive({ model: false, base_url: false })
@@ -138,11 +139,33 @@ async function refreshModels() {
 const storage = ref([])
 const storageBusy = ref('')
 const storageTotal = computed(() => storage.value.reduce((sum, s) => sum + (s.bytes || 0), 0))
+const legacyEntry = computed(() => storage.value.find((s) => s.key === 'legacy'))
 
 async function loadStorage() {
   try {
     storage.value = (await api.storageAudit()) || []
   } catch (_) {}
+}
+
+async function cleanLegacy() {
+  const e = legacyEntry.value
+  if (!e || !e.bytes) return
+  if (!(await confirm({
+    title: '清理旧版本安装文件',
+    message: `将删除 ${e.files} 个升级前的 amc.exe 备份（${fmtBytes(e.bytes)}）。当前版本、数据与设置不受影响。`,
+    confirmText: '删除',
+    danger: true,
+  }))) return
+  storageBusy.value = 'legacy'
+  try {
+    const freed = await api.cleanStorage(['legacy'])
+    notify(freed > 0 ? `已释放 ${fmtBytes(freed)}` : '没有可清理的旧版本文件', 'ok')
+    await loadStorage()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    storageBusy.value = ''
+  }
 }
 
 async function cleanStorage() {
@@ -1031,6 +1054,17 @@ onBeforeUnmount(() => {
           <div class="divider"></div>
           <div class="row between wrap">
             <div>
+              <div class="small" style="font-weight:700">禁用硬件加速</div>
+              <div class="small muted">低配或远程桌面可开启：省显存与 GPU 进程内存，动画会略慢；重启应用后生效。</div>
+            </div>
+            <label class="row" style="gap:8px;cursor:pointer">
+              <input v-model="settings.disable_gpu" type="checkbox" @change="savePrefs()" />
+              <span class="small">{{ settings.disable_gpu ? '已开启' : '已关闭' }}</span>
+            </label>
+          </div>
+          <div class="divider"></div>
+          <div class="row between wrap">
+            <div>
               <div class="small" style="font-weight:700">关闭窗口</div>
               <div class="small muted">关闭按钮只隐藏到托盘，采集与定时任务继续运行；退出请用托盘菜单或下方按钮。</div>
             </div>
@@ -1140,6 +1174,9 @@ onBeforeUnmount(() => {
           </table>
           <div class="row wrap" style="margin-top:12px;align-items:center">
             <button class="btn primary sm" :disabled="!!storageBusy" @click="cleanStorage">{{ storageBusy ? '清理中…' : '立即清理（日志归档 + 旧自动备份）' }}</button>
+            <button v-if="legacyEntry?.bytes" class="btn danger sm" :disabled="!!storageBusy" @click="cleanLegacy">
+              {{ storageBusy === 'legacy' ? '清理中…' : '清理旧版本备份（' + fmtBytes(legacyEntry.bytes) + '）' }}
+            </button>
             <button class="btn ghost sm" @click="loadStorage"><AppIcon name="refresh" :size="13" /> 重新统计</button>
             <label class="row small" style="gap:6px;margin-left:8px">自动清理
               <select v-model="settings.cleanup_policy" style="width:120px" @change="savePrefs()" aria-label="自动清理策略">

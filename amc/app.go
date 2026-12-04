@@ -121,6 +121,8 @@ type Settings struct {
 	CleanupPolicy  string   `json:"cleanup_policy"`
 	CleanupTargets []string `json:"cleanup_targets"`
 	CleanupLast    string   `json:"cleanup_last"`
+	// 关闭 WebView2 硬件加速：省显存与 GPU 进程内存，低配/远程桌面可选。
+	DisableGPU bool `json:"disable_gpu"`
 }
 
 // NewApp 创建应用。
@@ -1797,6 +1799,9 @@ func (a *App) Quit() {
 		db := a.db
 		a.mu.Unlock()
 		if db != nil {
+			// 退出前合并 WAL 并刷新查询统计，避免 -wal 长期膨胀。
+			_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
+			_, _ = db.Exec("PRAGMA optimize")
 			_ = db.Close()
 			_ = os.WriteFile(a.cleanExitPath(), []byte(time.Now().Format(time.RFC3339)), 0o644)
 		}

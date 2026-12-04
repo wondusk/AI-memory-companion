@@ -34,6 +34,7 @@ func main() {
 	}
 
 	app := NewApp()
+	disableGPU := app.loadSettings().DisableGPU
 	instanceID := "ai-memory-companion-6f2d3c1a"
 	if v := strings.TrimSpace(os.Getenv("AMC_INSTANCE_ID")); v != "" {
 		instanceID = v
@@ -65,6 +66,7 @@ func main() {
 			WebviewIsTransparent: false,
 			WindowIsTranslucent:  false,
 			DisableWindowIcon:    false,
+			WebviewGpuIsDisabled: disableGPU,
 		},
 	})
 	if err != nil {

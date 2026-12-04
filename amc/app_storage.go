@@ -69,6 +69,7 @@ func (a *App) StorageAudit() []StorageEntry {
 	runtimeBytes, runtimeFiles := dirSize(filepath.Join(root, "data", "llama-runtime"))
 	modelsBytes, modelsFiles := dirSize(filepath.Join(root, "models"))
 	engineBytes, engineFiles := dirSize(ocr.EnginesDir())
+	legacyBytes, legacyFiles := legacyBackupStats(root)
 
 	return []StorageEntry{
 		{Key: "db", Label: "记忆数据库", Path: dbPath, Bytes: dbBytes, Files: dbFiles, Clean: false, Note: "核心数据，不可清理；可用备份迁移"},
@@ -77,7 +78,28 @@ func (a *App) StorageAudit() []StorageEntry {
 		{Key: "runtime", Label: "语义运行时", Path: filepath.Join(root, "data", "llama-runtime"), Bytes: runtimeBytes, Files: runtimeFiles, Clean: false, Note: "卸载语义模型时可一并移除"},
 		{Key: "models", Label: "模型文件", Path: filepath.Join(root, "models"), Bytes: modelsBytes, Files: modelsFiles, Clean: false, Note: "语义/语音模型，请在模型卡片里卸载"},
 		{Key: "engines", Label: "OCR 引擎", Path: ocr.EnginesDir(), Bytes: engineBytes, Files: engineFiles, Clean: false, Note: "请在模型卡片里卸载"},
+		{Key: "legacy", Label: "旧版本安装文件", Path: filepath.Join(root, "amc.exe.bak-*"), Bytes: legacyBytes, Files: legacyFiles, Clean: true, Note: "升级前的旧 amc.exe 备份，删除不影响当前版本与数据"},
 	}
+}
+
+// legacyBackupStats 统计安装目录里升级时留下的 amc.exe.bak-* 备份。
+func legacyBackupStats(root string) (int64, int) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0, 0
+	}
+	var total int64
+	n := 0
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), "amc.exe.bak-") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			total += info.Size()
+			n++
+		}
+	}
+	return total, n
 }
 
 // CleanStorage 清理指定类别（logs/backups），返回释放字节数。
@@ -103,6 +125,22 @@ func (a *App) CleanStorage(targets []string) (int64, error) {
 			after := sizeBackupDir(dir)
 			if before > after {
 				freed += before - after
+			}
+		case "legacy":
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				continue
+			}
+			for _, e := range entries {
+				if e.IsDir() || !strings.HasPrefix(e.Name(), "amc.exe.bak-") {
+					continue
+				}
+				p := filepath.Join(root, e.Name())
+				if info, ierr := e.Info(); ierr == nil {
+					if os.Remove(p) == nil {
+						freed += info.Size()
+					}
+				}
 			}
 		}
 	}
