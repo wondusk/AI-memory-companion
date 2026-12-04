@@ -9,6 +9,7 @@ const views = [
   ['hot', '热榜'],
   ['capture', '采集'],
   ['wechat', '微信直连'],
+  ['qq', 'QQ 直连'],
   ['graph', '图谱'],
   ['reports', '报告'],
   ['calendar', '日历'],
@@ -102,6 +103,23 @@ test('微信直连：高风险横幅、二次确认与分析', async ({ page }) 
   await page.getByRole('button', { name: /我已知晓，继续/ }).click()
 
   // 连接后列出会话，选中会话并分析。
+  await expect(page.locator('.session-item').first()).toBeVisible()
+  await page.locator('.session-item').first().click()
+  await page.getByRole('button', { name: /读取并分析/ }).click()
+  await expect(page.locator('.summary-box')).toBeVisible()
+  await expect(page.locator('.cand-row').first()).toBeVisible()
+})
+
+test('QQ 直连：高风险横幅、二次确认与分析', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item', { hasText: 'QQ 直连' }).first().click()
+  await expect(page.locator('.risk-banner')).toBeVisible()
+  await expect(page.locator('.risk-banner')).toContainText('高风险')
+
+  await page.getByRole('button', { name: /连接并解密/ }).click()
+  await expect(page.locator('.modal-card[role="dialog"]')).toBeVisible()
+  await page.getByRole('button', { name: /我已知晓，继续/ }).click()
+
   await expect(page.locator('.session-item').first()).toBeVisible()
   await page.locator('.session-item').first().click()
   await page.getByRole('button', { name: /读取并分析/ }).click()

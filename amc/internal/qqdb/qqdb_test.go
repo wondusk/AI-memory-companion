@@ -31,16 +31,19 @@ func encryptQQPage(encKey, plain []byte, pgno int, salt, iv []byte) []byte {
 		mode.CryptBlocks(out[:pageSize-reserveSz], body[:pageSize-reserveSz])
 	}
 	copy(out[pageSize-reserveSz:pageSize-reserveSz+ivSize], iv)
-	// HMAC-SHA1 over ciphertext[saltSize:(pageSize-reserve)] + page number(le)。
+	// HMAC-SHA1 over (ciphertext[16:(page-reserve)] + IV[16]) + page number(le)。
+	// IV 位于 reserve 起始处，是 SQLCipher 的 HMAC 覆盖范围一部分。
 	macKey := toMACKey(encKey, salt)
 	mac := hmac.New(sha1.New, macKey)
 	if pgno == 1 {
-		mac.Write(out[saltSize : pageSize-reserveSz])
+		mac.Write(out[saltSize : pageSize-reserveSz+ivSize])
 	} else {
-		mac.Write(out[:pageSize-reserveSz])
+		mac.Write(out[:pageSize-reserveSz+ivSize])
 	}
 	mac.Write([]byte{byte(pgno), 0, 0, 0})
-	copy(out[pageSize-hmacSz:pageSize], mac.Sum(nil)[:hmacSz])
+	// QQ 实际布局：IV(16) 后紧随 HMAC(20)，页尾余 12 字节 padding。
+	hmacStart := pageSize - reserveSz + ivSize
+	copy(out[hmacStart:hmacStart+hmacSz], mac.Sum(nil)[:hmacSz])
 	return out
 }
 
@@ -59,9 +62,9 @@ func buildQQDB(t *testing.T, dir string, key []byte) string {
 	iv := bytes.Repeat([]byte{0x22}, ivSize)
 	plain := make([]byte, pageSize)
 	copy(plain, []byte(sqliteHdr))
-	// 真实 SQLite 头：offset16=页大小(0x1000, LE)、18=写版本1、19=读版本1。
-	plain[16] = 0x00
-	plain[17] = 0x10
+	// 真实 SQLite 头：offset16=页大小(4096，大端 0x10 0x00)、18=写版本1、19=读版本1。
+	plain[16] = 0x10
+	plain[17] = 0x00
 	plain[18] = 0x01
 	plain[19] = 0x01
 	copy(plain[saltSize+16:pageSize-reserveSz], bytes.Repeat([]byte{0x33}, pageSize-saltSize-reserveSz-16))

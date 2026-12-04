@@ -180,8 +180,9 @@ func quickCheck(encKey, page1 []byte) bool {
 	for i := 0; i < 16; i++ {
 		pt[i] ^= iv[i]
 	}
-	// 解出的正是明文页 offset 16 起的头：页大小 4096（LE 00 10）、写版本 1、读版本 1。
-	return pt[0] == 0x00 && pt[1] == 0x10 && pt[2] == 0x01 && pt[3] == 0x01
+	// 解出的正是明文页 offset 16 起的头：首字段是页大小 4096（大端 0x10 0x00）。
+	// 读写版本不固定为 1/1——WAL 模式下解密后是 2/2，只校验页大小即可。
+	return pt[0] == 0x10 && pt[1] == 0x00
 }
 
 // scanForKey 在可读内存里滑窗找 32 字节候选：用 quickCheck（4 字节判据）廉价筛，命中再做 HMAC。

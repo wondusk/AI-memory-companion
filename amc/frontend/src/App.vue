@@ -13,6 +13,7 @@ import Feed from './views/Feed.vue'
 import Hot from './views/Hot.vue'
 import Capture from './views/Capture.vue'
 import WeChat from './views/WeChat.vue'
+import QQ from './views/QQ.vue'
 import Guide from './views/Guide.vue'
 import Settings from './views/Settings.vue'
 import Pet from './views/Pet.vue'
@@ -181,7 +182,7 @@ provide('setMode', setMode)
 
 const views = {
   dashboard: Dashboard, memory: Memory, chat: Chat, doc: DocGen,
-  feed: Feed, hot: Hot, graph: Graph, reports: Reports, capture: Capture, wechat: WeChat, guide: Guide, settings: Settings,
+  feed: Feed, hot: Hot, graph: Graph, reports: Reports, capture: Capture, wechat: WeChat, qq: QQ, guide: Guide, settings: Settings,
   notifications: Notifications, calendar: Calendar,
 }
 const currentView = computed(() => views[tab.value] || Dashboard)
@@ -195,6 +196,7 @@ const navItems = [
   { key: 'hot', icon: 'clock', label: '热榜' },
   { key: 'capture', icon: 'scan', label: '采集' },
   { key: 'wechat', icon: 'chat', label: '微信直连', risky: true },
+  { key: 'qq', icon: 'chat', label: 'QQ 直连', risky: true },
   { key: 'graph', icon: 'graph', label: '图谱' },
   { key: 'reports', icon: 'file', label: '报告' },
   { key: 'calendar', icon: 'calendar', label: '日历' },

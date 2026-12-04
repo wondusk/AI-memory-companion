@@ -22,8 +22,6 @@ const useAI = ref(true)
 
 const riskText = '高风险：本功能会读取正在运行的 QQ 进程内存以提取数据库密钥，并解密本机聊天库副本；' +
   '它能读到你的全部 QQ 历史消息，属于强能力，仅在你有权访问并自担风险时使用。解密副本会在断开时删除，密钥不落盘。'
-const experimentalText = '实验性：QQ(NTQQ) 库格式与解密已实现，但自动取密钥（扫内存）在部分版本上尚不能稳定命中，' +
-  '可能提示“未能提取到密钥”。此时可改用官方导出/已解密库，或等待后续版本支持。'
 
 const connected = computed(() => !!status.value?.available)
 const activeName = computed(() => {
@@ -178,7 +176,6 @@ detect()
 <template>
   <div class="page">
     <PageHeader title="QQ 直连" subtitle="直接读取并分析本机 QQ(NTQQ) 聊天记录：读进程内存取密钥、解密本地库副本，再做本地筛选与摘要。">
-      <span class="pill warn"><AppIcon name="spark" :size="12" /> 实验性</span>
       <span class="pill danger"><AppIcon name="lock" :size="12" /> 高风险</span>
       <button v-if="connected" class="btn ghost sm" :disabled="!!busy" @click="close">
         {{ busy === 'close' ? '断开中…' : '断开并删除副本' }}

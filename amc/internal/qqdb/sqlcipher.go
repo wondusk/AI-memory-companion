@@ -40,21 +40,32 @@ func deriveKey(passphrase, salt []byte) []byte {
 	return pbkdf2.Key(passphrase, salt, kdfIter, keySize, sha512.New)
 }
 
-// verifyKey 校验 32 字节 encKey 能否解开 page1（HMAC-SHA1 校验页尾）。
+// verifyKey 校验 32 字节 encKey 能否解开 page1（HMAC-SHA1）。
+// HMAC 覆盖「密文 + 本页 IV」+ 页号。QQ 的 reserve=48 里有 12 字节 padding，
+// HMAC 可能在页尾，也可能紧随 IV（页尾-padding 处），两种位置都试。
 func verifyKey(encKey, page1 []byte) bool {
 	if len(encKey) != keySize || len(page1) < pageSize {
 		return false
 	}
 	salt := page1[:saltSize]
 	macKey := deriveMACKey(encKey, salt)
-	hmacData := page1[saltSize : pageSize-reserveSz]
-	stored := page1[pageSize-hmacSz : pageSize]
+	hmacData := page1[saltSize : pageSize-reserveSz+ivSize]
 	mac := hmac.New(sha1.New, macKey)
 	mac.Write(hmacData)
 	var pgno [4]byte
 	binary.LittleEndian.PutUint32(pgno[:], 1)
 	mac.Write(pgno[:])
-	return hmac.Equal(mac.Sum(nil)[:hmacSz], stored)
+	sum := mac.Sum(nil)[:hmacSz]
+	if hmac.Equal(sum, page1[pageSize-hmacSz:pageSize]) {
+		return true
+	}
+	// 紧随 IV 的位置：IV 之后紧接 HMAC（padding 在页尾）。
+	hmacStart := pageSize - reserveSz + ivSize
+	hmacEnd := hmacStart + hmacSz
+	if hmacEnd > pageSize {
+		return false
+	}
+	return hmac.Equal(sum, page1[hmacStart:hmacEnd])
 }
 
 // decryptPage 解密单页（pgno==1 时写回 SQLite 头）。只返回前 pageSize-reserve 字节明文。
