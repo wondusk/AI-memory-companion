@@ -40,6 +40,8 @@
 
 ### 修复
 
+- QQ 直连显示 uin/uid 而非昵称：会话标题改为读取 `profile_info.db.profile_info_v6`（备注优先、昵称兜底）与 `group_info.db.group_detail_info_ver1`（群备注优先、群名兜底），消息发送者优先用 `group_member3` 群名片；各库密钥不同，改为一次内存扫描同时匹配多库密钥
+- QQ 消息正文出现 19 位数字 / 裸 uid / `/download?...`：protobuf 解析把 varint（消息 ID、时间戳）当成了文本，现只取 length-delimited 字段，并过滤资源链接与 nt_uid
 - 便携版屏幕读取不可用：便携版与安装包都不捆绑 Rapid/Paddle，而「手动截图」按钮、`Ctrl+Alt+E` 热键、托盘截图与托盘启动采集都只查找本地引擎，直接报「没有可用的本地 OCR 引擎」；现在这些入口统一走同一套解析，本地引擎缺失时自动回退 Windows 系统 OCR（`amc screen` 默认后端口径一致）
 - 屏幕读取丢行结构：Windows OCR 原先用 `$result.Text` 输出，会把整屏压成一行；按行的敏感内容过滤因此只有一行，屏幕上任何一处出现密码/密钥特征词就会把整屏丢弃。改为逐行输出 `$result.Lines`，同时把 CRLF 规范化为 LF
 - 读到自身界面：点击应用内「手动截图」时前台窗口就是应用本身，会把界面文字识别进记忆库；现在跳过自身进程，并提示切到目标窗口（按钮自带 2 秒缓冲）

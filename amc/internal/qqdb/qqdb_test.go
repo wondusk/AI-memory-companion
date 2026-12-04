@@ -128,6 +128,28 @@ func TestProtoText(t *testing.T) {
 	if got := textFromBody(img); got != "[图片]" {
 		t.Fatalf("图片应返回占位，得到 %q", got)
 	}
+	// 转发聊天记录 / 卡片消息不应把 XML/JSON 当正文。
+	if got := textFromBody(encodeBytesField(1, []byte(`<?xml version="1.0"?><msg serviceID="35" action="viewMultiMsg">`))); got != "[聊天记录]" {
+		t.Fatalf("聊天记录应返回占位，得到 %q", got)
+	}
+	if got := textFromBody(encodeBytesField(1, []byte(`{"app":"com.tencent.template.public","prompt":"x"}`))); got != "[卡片消息]" {
+		t.Fatalf("卡片消息应返回占位，得到 %q", got)
+	}
+}
+
+// varint（如消息 ID）不能被当成文本返回。
+func TestVarintIsNotText(t *testing.T) {
+	buf := appendVarint(nil, uint64(40020)<<3|0) // field 40020, wire 0
+	buf = appendVarint(buf, 7715347004643448210)
+	if got := textFromBody(buf); got != "" {
+		t.Fatalf("varint 被当成了文本：%q", got)
+	}
+	// 真正的文本字段（wire 2）仍能取到。
+	text := append(appendVarint(nil, uint64(40800)<<3|2), byte(len("hello!")))
+	text = append(text, []byte("hello!")...)
+	if got := textFromBody(text); got != "hello!" {
+		t.Fatalf("正常文本应保留，得到 %q", got)
+	}
 }
 
 func encodeBytesField(field int, val []byte) []byte {
@@ -155,26 +177,65 @@ func TestQueryTableAndSessions(t *testing.T) {
 
 	body := encodeBytesField(1, encodeBytesField(2, []byte("你好，测试消息")))
 	stmts := []string{
-		`CREATE TABLE c2c_msg_table ([40001] INTEGER, [40003] INTEGER, [40050] INTEGER, [40021] TEXT, [40033] TEXT, [40800] BLOB)`,
-		`CREATE TABLE group_msg_table ([40001] INTEGER, [40003] INTEGER, [40050] INTEGER, [40021] TEXT, [40033] TEXT, [40800] BLOB)`,
+		`CREATE TABLE c2c_msg_table ([40001] INTEGER, [40003] INTEGER, [40050] INTEGER, [40021] TEXT, [40033] TEXT, [40093] TEXT, [40800] BLOB)`,
+		`CREATE TABLE group_msg_table ([40001] INTEGER, [40003] INTEGER, [40050] INTEGER, [40021] TEXT, [40033] TEXT, [40093] TEXT, [40800] BLOB)`,
+		`CREATE TABLE profile_info_v6 ([1000] TEXT, [1002] INTEGER, [20002] TEXT, [20009] TEXT)`,
+		`CREATE TABLE group_detail_info_ver1 ([60001] INTEGER, [60007] TEXT, [60026] TEXT)`,
 	}
 	for _, s := range stmts {
 		if _, err := db.Exec(s); err != nil {
 			t.Fatal(err)
 		}
 	}
-	db.Exec(`INSERT INTO c2c_msg_table VALUES (1,100,1733300000,'u_friend','u_friend',?)`, body)
+	// talker 用 uin，能通过个人资料映射到备注名。
+	if _, err := db.Exec(`INSERT INTO c2c_msg_table VALUES (1,100,1733300000,'123456','123456','发送者昵称',?)`, body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO group_msg_table VALUES (2,101,1733300100,'999','888','群友昵称',?)`, body); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO profile_info_v6 VALUES ('u_friend',123456,'好友昵称','好友备注')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO group_detail_info_ver1 VALUES (999,'群名称','群备注')`); err != nil {
+		t.Fatal(err)
+	}
 
-	rows, err := queryTable(db, "c2c_msg_table", "u_friend", 10)
+	book := &nameBook{byUID: map[string]string{}, byUIN: map[string]string{}, groups: map[string]string{}}
+	loadFriends(db, book)
+	loadGroups(db, book)
+
+	rows, err := queryTable(db, "c2c_msg_table", "123456", 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(rows) != 1 || textFromBody(rows[0].body) != "你好，测试消息" {
 		t.Fatalf("查询异常: %+v", rows)
 	}
+	if rows[0].sendNick != "发送者昵称" {
+		t.Fatalf("应读到 40093 发送者昵称，得到 %q", rows[0].sendNick)
+	}
 
-	sess, err := listSessions(db, 10)
-	if err != nil || len(sess) != 1 || sess[0].Talker != "u_friend" {
+	sess, err := listSessions(db, 10, book)
+	if err != nil || len(sess) != 2 {
 		t.Fatalf("会话异常: %+v err=%v", sess, err)
+	}
+	titles := map[string]string{}
+	for _, s := range sess {
+		titles[s.Talker] = s.Title
+	}
+	if titles["123456"] != "好友备注" {
+		t.Fatalf("私聊标题应为备注名，得到 %q", titles["123456"])
+	}
+	if titles["999"] != "群备注" {
+		t.Fatalf("群聊标题应为群备注，得到 %q", titles["999"])
+	}
+
+	// 无映射时应回退到 talker。
+	sess2, _ := listSessions(db, 10, nil)
+	for _, s := range sess2 {
+		if s.Title != s.Talker {
+			t.Fatalf("无昵称映射应回退 talker，得到 %q", s.Title)
+		}
 	}
 }

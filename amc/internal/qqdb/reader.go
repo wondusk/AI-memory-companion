@@ -16,9 +16,10 @@ func openFileRead(p string) (*os.File, error) { return os.Open(p) }
 // Reader 持有一次 QQ 读取会话：解密出的临时目录与打开的 nt_msg 连接。
 // 必须先 Close，Close 会删除全部解密副本。
 type Reader struct {
-	dir  string
-	db   *sql.DB
-	info []string
+	dir   string
+	db    *sql.DB
+	names *nameBook
+	info  []string
 }
 
 // Open 执行：探测目录→提取密钥→解密 nt_msg.db 到临时目录→打开。dbDir 为空时自动探测。
@@ -42,9 +43,21 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 	}
 
 	emit("正在读取 QQ 进程内存以提取密钥…")
-	key, details, err := extractDBKey(msgDB)
+	// 昵称/群名在 profile_info.db、group_info.db，各库密钥不同，需一并提取。
+	targets := []string{msgDB}
+	for _, f := range []string{"profile_info.db", "group_info.db"} {
+		p := filepath.Join(target, f)
+		if _, err := os.Stat(p); err == nil {
+			targets = append(targets, p)
+		}
+	}
+	keys, details, err := extractKeysFor(targets)
 	if err != nil {
 		return nil, err
+	}
+	msgKey := keys["nt_msg.db"]
+	if msgKey == "" {
+		return nil, errors.New("未能提取 nt_msg.db 的密钥")
 	}
 	emit("已获得密钥，正在解密 nt_msg.db…")
 
@@ -55,9 +68,14 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 	r := &Reader{dir: tmp, info: details}
 
 	outPath := filepath.Join(tmp, "nt_msg.db")
-	ok, derr := decryptDatabase(msgDB, outPath, key)
+	ok, derr := decryptDatabase(msgDB, outPath, msgKey)
+	if derr == nil && ok {
+		// 各库用各自密钥解密；昵称读取失败不影响消息读取。
+		r.names = loadNameBook(target, keys, tmp)
+	}
 	// 解密后立即清空密钥引用。
-	key = ""
+	keys = nil
+	msgKey = ""
 	if derr != nil || !ok {
 		r.Close()
 		if derr != nil {
@@ -85,7 +103,7 @@ func (r *Reader) Sessions(limit int) ([]Session, error) {
 	if r.db == nil {
 		return nil, errors.New("未打开数据库")
 	}
-	return listSessions(r.db, limit)
+	return listSessions(r.db, limit, r.names)
 }
 
 // Messages 读取某会话最近消息（跨 c2c/group 表合并，按时间升序）。
@@ -114,12 +132,28 @@ func (r *Reader) Messages(talker string, limit int) ([]Message, error) {
 			if content == "" {
 				continue
 			}
+			sender := row.sendName
+			if !row.isSelf {
+				disp := row.sendNick
+				if disp == "" {
+					disp = row.sendCard
+				}
+				if disp == "" && t.group {
+					disp = r.names.card(row.talker, row.senderID)
+				}
+				if disp == "" {
+					disp = r.names.friend(row.senderID)
+				}
+				if disp != "" {
+					sender = disp
+				}
+			}
 			ts := ""
 			if row.msgTime > 0 {
 				ts = unixToLocal(row.msgTime)
 			}
 			all = append(all, Message{
-				Seq: row.seq, Time: ts, Talker: row.talker, Sender: row.sendName,
+				Seq: row.seq, Time: ts, Talker: row.talker, Sender: sender,
 				SenderID: row.senderID, IsSelf: row.isSelf, IsGroup: t.group, Content: content,
 			})
 		}

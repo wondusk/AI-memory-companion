@@ -8,6 +8,7 @@ import (
 	"crypto/aes"
 	"errors"
 	"fmt"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -119,20 +120,44 @@ func highEntropy(b []byte) bool {
 	return len(uniq) >= 15
 }
 
-// extractDBKey 在 QQ 进程内存中搜索能解开 page1 的 32 字节密钥。
+// keyTarget 是一个待取密钥的数据库（各自 salt 不同、密钥也不同）。
+type keyTarget struct {
+	file  string
+	page1 []byte
+	key   string
+}
+
+// extractDBKey 在 QQ 进程内存中搜索能解开 page1 的 32 字节密钥（单库）。
 func extractDBKey(dbPath string) (string, []string, error) {
-	info, err := readPage1(dbPath)
+	keys, details, err := extractKeysFor([]string{dbPath})
 	if err != nil {
-		return "", nil, err
+		return "", details, err
 	}
+	return keys[baseName(dbPath)], details, nil
+}
+
+// extractKeysFor 一次扫描内存，同时为多个数据库匹配各自的密钥（按文件名返回）。
+func extractKeysFor(paths []string) (map[string]string, []string, error) {
 	var details []string
+	var targets []*keyTarget
+	for _, p := range paths {
+		info, err := readPage1(p)
+		if err != nil {
+			details = append(details, fmt.Sprintf("%s 读取页头失败：%v", baseName(p), err))
+			continue
+		}
+		targets = append(targets, &keyTarget{file: baseName(p), page1: info})
+		details = append(details, fmt.Sprintf("%s salt=%s", baseName(p), hexEncode(info[:saltSize])))
+	}
+	if len(targets) == 0 {
+		return nil, details, errors.New("没有可读取的数据库文件")
+	}
+
 	pids := findQQPIDs()
 	if len(pids) == 0 {
-		return "", details, errors.New("未发现运行中的 QQ（QQ.exe），请先打开并登录 QQ")
+		return nil, details, errors.New("未发现运行中的 QQ（QQ.exe），请先打开并登录 QQ")
 	}
 	details = append(details, fmt.Sprintf("发现 %d 个 QQ 进程", len(pids)))
-	details = append(details, "page1 salt="+hexEncode(info[:saltSize]))
-
 	for _, pi := range pids {
 		h, err := windows.OpenProcess(procVMRead|procQueryInfo, false, pi.pid)
 		if err != nil {
@@ -141,14 +166,39 @@ func extractDBKey(dbPath string) (string, []string, error) {
 		}
 		regions := enumRegions(h)
 		details = append(details, fmt.Sprintf("PID=%d 可读区=%d", pi.pid, len(regions)))
-		if key, ok := scanForKey(h, regions, info); ok {
-			windows.CloseHandle(h)
-			details = append(details, "已定位密钥")
-			return key, details, nil
-		}
+		scanTargets(h, regions, targets)
 		windows.CloseHandle(h)
+		if allTargetsFound(targets) {
+			details = append(details, "已定位全部密钥")
+			break
+		}
 	}
-	return "", details, errors.New("未能从 QQ 内存中提取到可用的数据库密钥（QQ 版本可能不受支持）")
+
+	keys := map[string]string{}
+	var missing []string
+	for _, t := range targets {
+		if t.key != "" {
+			keys[t.file] = t.key
+		} else {
+			missing = append(missing, t.file)
+		}
+	}
+	if len(keys) == 0 {
+		return nil, details, errors.New("未能从 QQ 内存中提取到可用的数据库密钥（QQ 版本可能不受支持）")
+	}
+	if len(missing) > 0 {
+		details = append(details, "未取到密钥："+strings.Join(missing, "、"))
+	}
+	return keys, details, nil
+}
+
+func allTargetsFound(ts []*keyTarget) bool {
+	for _, t := range ts {
+		if t.key == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // readPage1 读取剥离 1024 头后的第一页（含 salt 与 HMAC）。
@@ -185,37 +235,40 @@ func quickCheck(encKey, page1 []byte) bool {
 	return pt[0] == 0x10 && pt[1] == 0x00
 }
 
-// scanForKey 在可读内存里滑窗找 32 字节候选：用 quickCheck（4 字节判据）廉价筛，命中再做 HMAC。
-// 不先做高熵过滤——那需要在热循环里分配 map，是主要性能瓶颈；quickCheck 误报率已足够低。
-func scanForKey(h windows.Handle, regions []memRegion, page1 []byte) (string, bool) {
-	try := func(i int, data []byte) (string, bool) {
+// scanTargets 在可读内存里滑窗，为多个数据库分别匹配 32 字节密钥。
+// 先全量按 8 字节步进扫（快），仍有库未命中时才做逐字节补齐。
+func scanTargets(h windows.Handle, regions []memRegion, targets []*keyTarget) {
+	try := func(i int, data []byte) {
 		cand := data[i : i+keySize]
-		if !quickCheck(cand, page1) {
-			return "", false
-		}
-		if verifyKey(cand, page1) {
-			return hexEncode(cand), true
-		}
-		return "", false
-	}
-	for _, r := range regions {
-		data := readMemory(h, r.base, r.size)
-		if data == nil {
-			continue
-		}
-		for i := 0; i+keySize <= len(data); i += 8 {
-			if k, ok := try(i, data); ok {
-				return k, true
-			}
-		}
-		for i := 0; i+keySize <= len(data); i++ {
-			if i%8 == 0 {
+		for _, t := range targets {
+			if t.key != "" {
 				continue
 			}
-			if k, ok := try(i, data); ok {
-				return k, true
+			if quickCheck(cand, t.page1) && verifyKey(cand, t.page1) {
+				t.key = hexEncode(cand)
 			}
 		}
 	}
-	return "", false
+	for pass := 0; pass < 2; pass++ {
+		step := 8
+		if pass == 1 {
+			step = 1
+		}
+		for _, r := range regions {
+			if allTargetsFound(targets) {
+				return
+			}
+			data := readMemory(h, r.base, r.size)
+			if data == nil {
+				continue
+			}
+			n := len(data) - keySize
+			for i := 0; i <= n; i += step {
+				if pass == 1 && i%8 == 0 {
+					continue
+				}
+				try(i, data)
+			}
+		}
+	}
 }

@@ -868,7 +868,7 @@ func cmdQQ(args []string) error {
 		}
 		fmt.Printf("会话 %d 个：\n", len(sess))
 		for _, s := range sess {
-			fmt.Printf("  %s\t%s\t%s\n", s.Talker, s.LastTime, s.LastMsg)
+			fmt.Printf("  %s\t%s\t%s\t%s\n", s.Title, s.Talker, s.LastTime, s.LastMsg)
 		}
 		return nil
 	case "messages":

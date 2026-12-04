@@ -38,7 +38,9 @@ type msgRow struct {
 	msgTime  int64
 	talker   string
 	senderID string
+	sendNick string
 	sendName string
+	sendCard string
 	isSelf   bool
 	body     []byte
 }
@@ -70,6 +72,8 @@ func queryTable(db *sql.DB, table, talker string, limit int) ([]msgRow, error) {
 	colTime := pick("40050", "40051")
 	colTalker := pick("40021", "40020")
 	colSender := pick("40033", "40030")
+	colNick := pick("40093")
+	colCard := pick("40090")
 	colBody := pick("40800")
 
 	if colBody == "" || colTalker == "" {
@@ -95,6 +99,16 @@ func queryTable(db *sql.DB, table, talker string, limit int) ([]msgRow, error) {
 	sel = append(sel, colTalker)
 	if colSender != "" {
 		sel = append(sel, colSender)
+	} else {
+		sel = append(sel, "''")
+	}
+	if colNick != "" {
+		sel = append(sel, colNick)
+	} else {
+		sel = append(sel, "''")
+	}
+	if colCard != "" {
+		sel = append(sel, colCard)
 	} else {
 		sel = append(sel, "''")
 	}
@@ -128,11 +142,13 @@ func queryTable(db *sql.DB, table, talker string, limit int) ([]msgRow, error) {
 	for rows.Next() {
 		var msgID, seq, mt int64
 		var talkerVal, sender string
+		var nick, card sql.NullString
 		var body []byte
-		if err := rows.Scan(&msgID, &seq, &mt, &talkerVal, &sender, &body); err != nil {
+		if err := rows.Scan(&msgID, &seq, &mt, &talkerVal, &sender, &nick, &card, &body); err != nil {
 			continue
 		}
-		r := msgRow{msgID: msgID, seq: seq, msgTime: mt, talker: talkerVal, senderID: sender, body: body}
+		r := msgRow{msgID: msgID, seq: seq, msgTime: mt, talker: talkerVal, senderID: sender,
+			sendNick: strings.TrimSpace(nick.String), sendCard: strings.TrimSpace(card.String), body: body}
 		r.sendName, r.isSelf = decodeSender(sender)
 		out = append(out, r)
 	}
@@ -189,7 +205,7 @@ func decodeSender(raw string) (name string, isSelf bool) {
 }
 
 // c2cSessions / groupSessions 从两张消息表聚合会话列表。
-func listSessions(db *sql.DB, limit int) ([]Session, error) {
+func listSessions(db *sql.DB, limit int, names *nameBook) ([]Session, error) {
 	var out []Session
 	for _, tc := range []struct {
 		table string
@@ -244,9 +260,17 @@ func listSessions(db *sql.DB, limit int) ([]Session, error) {
 				continue
 			}
 			seen[talker] = true
+			title := talker
+			if tc.group {
+				if g := names.group(talker); g != "" {
+					title = g
+				}
+			} else if f := names.friend(talker); f != "" {
+				title = f
+			}
 			s := Session{
 				Talker:  talker,
-				Title:   talker,
+				Title:   title,
 				LastMsg: textFromBody(body),
 				IsGroup: tc.group,
 			}
@@ -272,6 +296,15 @@ func textFromBody(body []byte) string {
 	}
 	fields := parseProto(body)
 	t := extractText(fields)
+	if strings.HasPrefix(t, "<?xml") || strings.Contains(t, "viewMultiMsg") {
+		return "[聊天记录]"
+	}
+	if strings.HasPrefix(t, "{") && strings.Contains(t, `"app":`) {
+		return "[卡片消息]"
+	}
+	if isUIDText(t) || isResourcePath(t) {
+		t = ""
+	}
 	if t == "" {
 		if kind := guessMedia(fields); kind != "" {
 			return kind
@@ -280,11 +313,38 @@ func textFromBody(body []byte) string {
 	return t
 }
 
-// protoMap 是 fieldNumber -> 原始值（bytes 或 varint）。
-type protoMap map[int][][]byte
+// isUIDText 判断字符串是否是 QQ 的 nt_uid（u_ 开头的长串），这类值不是消息正文。
+func isUIDText(s string) bool {
+	if !strings.HasPrefix(s, "u_") || len(s) < 20 {
+		return false
+	}
+	for _, r := range s {
+		if r == '_' || r == '-' || (r >= '0' && r <= '9') || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
-// parseProto 解析一层 protobuf，返回每个字段号对应的若干 bytes 值。
-// varint 值以十进制字符串存入（便于文本字段判断）。
+// isResourcePath 判断是否是 QQ 内部资源链接（文件/图片路径），不是消息正文。
+func isResourcePath(s string) bool {
+	return strings.HasPrefix(s, "/download?") || strings.HasPrefix(s, "/offpic") ||
+		strings.HasPrefix(s, "/image") || strings.HasPrefix(s, "http://gchat.qpic.cn")
+}
+
+// protoVal 是 protobuf 的一个字段值及其 wire 类型。
+// 只有 wire==2（length-delimited）才是潜在的文本/嵌套消息；varint 是数字（消息 ID、时间戳等），
+// 绝不能当成文本。
+type protoVal struct {
+	wire int
+	b    []byte
+}
+
+// protoMap 是 fieldNumber -> 字段值列表。
+type protoMap map[int][]protoVal
+
+// parseProto 解析一层 protobuf。
 func parseProto(buf []byte) protoMap {
 	out := protoMap{}
 	i := 0
@@ -303,14 +363,14 @@ func parseProto(buf []byte) protoMap {
 				return out
 			}
 			i += m
-			out[field] = append(out[field], []byte(strconv.FormatUint(v, 10)))
+			out[field] = append(out[field], protoVal{wire: 0, b: []byte(strconv.FormatUint(v, 10))})
 		case 2: // length-delimited
 			l, m := readVarint(buf, i)
 			if m == 0 || l > uint64(len(buf)-i-m) {
 				return out
 			}
 			i += m
-			out[field] = append(out[field], buf[i:i+int(l)])
+			out[field] = append(out[field], protoVal{wire: 2, b: buf[i : i+int(l)]})
 			i += int(l)
 		case 5:
 			i += 4
@@ -342,16 +402,19 @@ func readVarint(buf []byte, i int) (uint64, int) {
 }
 
 // extractText 在 protobuf 里递归找可读 UTF-8 文本。
-// QQ 文本消息的元素结构：外层 [40800] -> 子消息含若干字段，文本内容一般是长度有限的 UTF-8。
+// 只看 length-delimited 字段（wire==2）；varint 是消息 ID/时间戳等数字，不能当文本。
 func extractText(fields protoMap) string {
 	best := ""
 	for _, vals := range fields {
 		for _, v := range vals {
-			if t := printableText(v); len([]rune(t)) > len([]rune(best)) {
+			if v.wire != 2 {
+				continue
+			}
+			if t := printableText(v.b); len([]rune(t)) > len([]rune(best)) {
 				best = t
 			}
 			// 递归一层，处理嵌套元素。
-			if sub := parseProto(v); len(sub) > 0 {
+			if sub := parseProto(v.b); len(sub) > 0 {
 				if t := extractText(sub); len([]rune(t)) > len([]rune(best)) {
 					best = t
 				}
