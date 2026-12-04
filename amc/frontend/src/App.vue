@@ -12,6 +12,7 @@ import Reports from './views/Reports.vue'
 import Feed from './views/Feed.vue'
 import Hot from './views/Hot.vue'
 import Capture from './views/Capture.vue'
+import WeChat from './views/WeChat.vue'
 import Guide from './views/Guide.vue'
 import Settings from './views/Settings.vue'
 import Pet from './views/Pet.vue'
@@ -180,7 +181,7 @@ provide('setMode', setMode)
 
 const views = {
   dashboard: Dashboard, memory: Memory, chat: Chat, doc: DocGen,
-  feed: Feed, hot: Hot, graph: Graph, reports: Reports, capture: Capture, guide: Guide, settings: Settings,
+  feed: Feed, hot: Hot, graph: Graph, reports: Reports, capture: Capture, wechat: WeChat, guide: Guide, settings: Settings,
   notifications: Notifications, calendar: Calendar,
 }
 const currentView = computed(() => views[tab.value] || Dashboard)
@@ -193,6 +194,7 @@ const navItems = [
   { key: 'feed', icon: 'spark', label: '精选' },
   { key: 'hot', icon: 'clock', label: '热榜' },
   { key: 'capture', icon: 'scan', label: '采集' },
+  { key: 'wechat', icon: 'chat', label: '微信直连', risky: true },
   { key: 'graph', icon: 'graph', label: '图谱' },
   { key: 'reports', icon: 'file', label: '报告' },
   { key: 'calendar', icon: 'calendar', label: '日历' },
@@ -280,6 +282,7 @@ async function openCenter() {
           >
             <AppIcon :name="item.icon" :size="18" />
             <span class="nav-text">{{ item.label }}</span>
+            <span v-if="item.risky" class="nav-risk" title="高风险功能">险</span>
             <span v-if="item.key === 'notifications' && unreadBadge > 0" class="nav-badge">{{ unreadBadge > 99 ? '99+' : unreadBadge }}</span>
           </button>
         </div>

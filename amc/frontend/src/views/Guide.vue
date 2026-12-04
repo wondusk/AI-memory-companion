@@ -6,7 +6,7 @@ import PageHeader from '../components/PageHeader.vue'
 const navigate = inject('navigate', null)
 
 const timeline = [
-  { title: '白天采集', text: '手动记录、前台窗口 OCR、录音、文档导入，以及微信 / QQ 聊天读取。' },
+  { title: '白天采集', text: '手动记录、前台窗口 OCR、录音、文档导入，以及微信 / QQ 聊天读取（滚动 OCR、文件导入、微信直连）。' },
   { title: '本地脱敏', text: '手机号 / 邮箱 / 身份证 / 姓名 → 稳定占位符；密码、令牌、卡号整行丢弃。' },
   { title: '夜间整合', text: '每日摘要 subagent → 记忆管理 agent（简略索引 + 按需详情）→ 写入记忆图。' },
   { title: '次日复习', text: '桌宠读本地缓存卡片；按记得 / 模糊 / 不记得调整下次出现时间。' },
@@ -104,7 +104,8 @@ function go(key) {
           <h3><AppIcon name="chat" :size="15" /> 聊天读取与备份</h3>
         </div>
         <ul class="guide-list">
-          <li><b>滚动读取</b>：采集 → 聊天读取 →「预览当前聊天」，3 秒内切到微信 / QQ 会话窗口。程序模拟滚轮 + 截图 OCR 上翻历史，本地按重要度筛选、勾选后写入；不读进程内存、不碰数据库。</li>
+          <li><b>滚动读取</b>：采集 → 聊天读取 →「预览当前聊天」，3 秒内切到微信 / QQ 会话窗口。程序模拟滚轮 + 截图 OCR 上翻历史，本地按重要度筛选、勾选后写入；本方式不读进程内存、不碰数据库。</li>
+          <li><b>微信直连（高风险）</b>：侧栏「微信直连」直接读取本机微信 4.x 本地库——读取微信进程内存取 SQLCipher 密钥、解密 db_storage 副本后离线查询，可选生成 AI 摘要。只读、不注入、不改微信库、不联网；解密副本在断开或退出时删除，密钥不落盘；写入记忆仍走脱敏与指纹去重。启用前需在红色确认框里明确同意。</li>
           <li><b>导入聊天记录文件</b>：微信 / QQ「导出聊天记录」得到的 txt / html / mht，用「导入聊天记录文件」一次解析完整历史（比滚动 OCR 更全）。</li>
           <li><b>去重</b>：同一消息反复读取也只入库一次（按指纹）。</li>
           <li><b>WebDAV 备份</b>：设置 → 数据与备份 → 填地址 / 用户 / 密码，「备份并上传」把备份传到坚果云 / Nextcloud / ownCloud；密码用 DPAPI 本机加密。</li>
@@ -130,6 +131,9 @@ amc chat --question "我最近学了什么"
 amc chatcap [--min 0.3] [--max-pages 30] [--write]   # 滚动读取前台聊天窗口
 amc doctor --restore 备份.amcbackup                       # 加密备份需 AMC_BACKUP_PASSPHRASE
 amc importchat wxchat.txt [--min 0.3] [--write]       # 导入微信/QQ 导出记录(txt/html/mht)
+amc wechat detect                                     # 探测微信数据目录（不读内存）
+amc wechat sessions                                   # ⚠ 高风险：读内存取密钥并解密，列会话
+amc wechat messages wxid_xxx [--min 0.3] [--write]    # ⚠ 高风险：读会话并本地筛选/写入
 amc screen --once [--full-screen] [--ocr-backend local|umi|windows]
 amc ocr --install --paddle-from "D:/Umi-OCR/plugins/…"
 amc embed [--download] [--status] [--backfill]

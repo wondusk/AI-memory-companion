@@ -88,3 +88,22 @@ test('写作生成后 Markdown 与公式渲染', async ({ page }) => {
   await expect(page.locator('.md-view table')).toBeVisible()
   await expect(page.locator('.md-view .katex').first()).toBeVisible()
 })
+
+test('微信直连：高风险横幅、二次确认与分析', async ({ page }) => {
+  await page.goto('/?mock=1')
+  await page.locator('.nav-item', { hasText: '微信直连' }).first().click()
+  await expect(page.locator('.risk-banner')).toBeVisible()
+  await expect(page.locator('.risk-banner')).toContainText('高风险')
+
+  // 点击连接应弹出二次确认（danger 文案），而不是直接连。
+  await page.getByRole('button', { name: /连接并解密/ }).click()
+  await expect(page.locator('.modal-card[role="dialog"]')).toBeVisible()
+  await page.getByRole('button', { name: /我已知晓，继续/ }).click()
+
+  // 连接后列出会话，选中会话并分析。
+  await expect(page.locator('.session-item').first()).toBeVisible()
+  await page.locator('.session-item').first().click()
+  await page.getByRole('button', { name: /读取并分析/ }).click()
+  await expect(page.locator('.summary-box')).toBeVisible()
+  await expect(page.locator('.cand-row').first()).toBeVisible()
+})

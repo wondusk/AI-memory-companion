@@ -128,6 +128,51 @@ const fixtures = {
   HotAll: () => [],
   TodayIntegrated: () => [],
   HotClusters: () => [],
+  WeChatDetect: () => ({
+    available: false,
+    db_dir: 'D:/xwechat_files/wxid_demo/db_storage',
+    found: true,
+    sessions: 0,
+    messages: 0,
+    detail: '已找到 message*.db（mock）',
+    risk: '高风险：读取微信进程内存并解密本地聊天库',
+    risk_short: '高风险：读取微信进程内存并解密本地聊天库',
+    last_open_at: '',
+    log: ['发现 3 个库、2 个不同 salt', '扫描 PID=1234'],
+  }),
+  WeChatOpen: () => ({
+    available: true,
+    db_dir: 'D:/xwechat_files/wxid_demo/db_storage',
+    found: true,
+    sessions: 2,
+    messages: 0,
+    detail: '已连接微信本地库（mock）',
+    risk: '高风险：读取微信进程内存并解密本地聊天库',
+    risk_short: '高风险：读取微信进程内存并解密本地聊天库',
+    last_open_at: '2026-12-04 12:00:00',
+    log: ['已解密 3 个库'],
+  }),
+  WeChatClose: () => ({ available: false, db_dir: 'D:/xwechat_files/wxid_demo/db_storage', found: true, sessions: 0, messages: 0, detail: '已断开；解密副本已删除', risk: '', risk_short: '', last_open_at: '', log: [] }),
+  WeChatSessions: () => [
+    { username: 'wxid_alice', name: 'Alice', last_message: '明天下午三点评审', last_time: '2026-12-04 11:20:00', unread: 0 },
+    { username: '12345678@chatroom', name: '项目群', last_message: '融资 8000 万到账', last_time: '2026-12-04 09:05:00', unread: 3 },
+  ],
+  WeChatMessages: () => [
+    { seq: 1, time: '2026-12-04 11:10:00', sender: 'Alice', is_self: false, type: 1, content: '明天下午三点开产品评审会 记得带 Q3 报告 https://example.com/plan' },
+    { seq: 2, time: '2026-12-04 11:20:00', sender: '我', is_self: true, type: 1, content: '好的，本周五上线新版本的计划不变吧？' },
+  ],
+  WeChatAnalyze: () => ({
+    session: 'Alice',
+    total: 2,
+    candidates: [
+      { text: '明天下午三点开产品评审会 记得带 Q3 报告 https://example.com/plan', importance: 0.82, fingerprint: 'fp1' },
+      { text: '融资 8000 万，本周五上线新版本', importance: 0.71, fingerprint: 'fp2' },
+    ],
+    summary: '讨论主题：产品评审与版本上线。决定：本周五上线新版本。待办：明天 15:00 产品评审，需带 Q3 报告。',
+    warning: '',
+    risk: '高风险：读取微信进程内存并解密本地聊天库',
+    risk_short: '高风险：读取微信进程内存并解密本地聊天库',
+  }),
 }
 
 export function installMock() {

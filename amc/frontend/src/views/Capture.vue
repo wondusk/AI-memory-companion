@@ -513,7 +513,7 @@ onBeforeUnmount(() => {
           <p class="small muted" style="margin:6px 0 0">也可「导入聊天记录文件」：选择微信/QQ 导出的 txt/html/mht，一次导入完整历史（比滚动 OCR 更全）。</p>
           <div class="notice" style="margin-top:12px">
             <AppIcon name="lock" :size="14" />
-            <span class="grow">只做输入模拟 + 截图 OCR，不读聊天进程内存；截图只在内存、入库统一脱敏。点击后会留 3 秒让你切到目标窗口。</span>
+            <span class="grow">本页「读取当前聊天窗口」只做输入模拟 + 截图 OCR，不读聊天进程内存；截图只在内存、入库统一脱敏。点击后会留 3 秒让你切到目标窗口。需要直接读取本地聊天库时，请到「微信直连」（高风险，会读进程内存）。</span>
           </div>
           <p class="small muted" style="margin:10px 0 0">默认写入前预览确认；被判定为闲聊/打卡/表情的消息会自动剔除。</p>
         </section>

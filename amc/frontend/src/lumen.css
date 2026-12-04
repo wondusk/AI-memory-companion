@@ -219,6 +219,11 @@ input[type="checkbox"] { accent-color: var(--accent); }
   border-radius: 99px; background: var(--accent); color: var(--surface);
   font-size: 10.5px; font-weight: 700; line-height: 1; display: grid; place-items: center;
 }
+.nav-risk {
+  margin-left: 6px; flex: none; width: 16px; height: 16px; border-radius: 5px;
+  display: grid; place-items: center; font-size: 10px; font-weight: 700; line-height: 1;
+  background: var(--danger-soft); color: var(--danger-ink); border: 1px solid var(--danger-line);
+}
 .themes { display: flex; gap: 8px; align-items: center; padding-left: 6px; }
 .swatch { width: 17px; height: 17px; border-radius: 50%; border: 3px solid var(--surface); box-shadow: 0 0 0 1px var(--line); padding: 0; }
 .swatch.active { box-shadow: 0 0 0 1.5px var(--accent); }
