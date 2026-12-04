@@ -280,7 +280,10 @@ onBeforeUnmount(() => {
 
 // 进入页面自动探测目录。探测只做文件系统扫描（见下方说明文案），
 // 不读进程内存、不解密、不联网；真正的敏感操作在「连接并解密」的二次确认之后。
-onMounted(detect)
+onMounted(async () => {
+  await detect()
+  if (connected.value) await loadSessions()
+})
 </script>
 
 <template>

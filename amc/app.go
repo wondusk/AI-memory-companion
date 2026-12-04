@@ -57,44 +57,44 @@ type App struct {
 	ctx      context.Context
 	ctxReady chan struct{}
 
-	mu            sync.Mutex
-	llmMu         sync.RWMutex
-	settingsMu    sync.Mutex
-	embedOpMu     sync.Mutex
-	vecMu         sync.Mutex
-	vecCache      map[int64][]float32
-	vecAt         time.Time
-	vecTimer      *time.Timer
-	backupMu      sync.Mutex
-	restoreMu     sync.Mutex
-	trayMu        sync.Mutex
-	trayLast      tray.State
-	dbHealth      string
-	quitOnce      sync.Once
-	reminderMu    sync.Mutex
-	reminderSeen  map[string]string
-	db            *sql.DB
-	client        *llm.Client
-	chat          *memory.ChatAgent
-	ocrEngine     *ocr.Engine
-	captureCancel context.CancelFunc
-	captureStatus CaptureStatus
-	chatScanPage  int
-	hotkey        *hotkey.Hotkey
-	nightlyRunner *schedule.Runner
+	mu             sync.Mutex
+	llmMu          sync.RWMutex
+	settingsMu     sync.Mutex
+	embedOpMu      sync.Mutex
+	vecMu          sync.Mutex
+	vecCache       map[int64][]float32
+	vecAt          time.Time
+	vecTimer       *time.Timer
+	backupMu       sync.Mutex
+	restoreMu      sync.Mutex
+	trayMu         sync.Mutex
+	trayLast       tray.State
+	dbHealth       string
+	quitOnce       sync.Once
+	reminderMu     sync.Mutex
+	reminderSeen   map[string]string
+	db             *sql.DB
+	client         *llm.Client
+	chat           *memory.ChatAgent
+	ocrEngine      *ocr.Engine
+	captureCancel  context.CancelFunc
+	captureStatus  CaptureStatus
+	chatScanPage   int
+	hotkey         *hotkey.Hotkey
+	nightlyRunner  *schedule.Runner
 	chatAutoRunner *schedule.Runner
 	chatAutoMu     sync.Mutex
-	feedRunner    *schedule.Runner
-	feedMu        sync.Mutex
-	hotMu         sync.Mutex
-	windowMode    string
-	wasMaximised  bool
-	embedder      *embed.Manager
-	recorder      asr.Recording
-	audioStatus   AudioStatus
-	initErr       string
-	modelState    string
-	modelErr      string
+	feedRunner     *schedule.Runner
+	feedMu         sync.Mutex
+	hotMu          sync.Mutex
+	windowMode     string
+	wasMaximised   bool
+	embedder       *embed.Manager
+	recorder       asr.Recording
+	audioStatus    AudioStatus
+	initErr        string
+	modelState     string
+	modelErr       string
 }
 
 // Settings 持久化设置。
@@ -436,7 +436,8 @@ func (a *App) startTray() {
 		},
 	})
 	go func() {
-		ticker := time.NewTicker(3 * time.Second)
+		// 采集/录音切换时会主动刷新；这里只做兜底，10 秒足够更新最近采集时间。
+		ticker := time.NewTicker(10 * time.Second)
 		for range ticker.C {
 			a.refreshTray()
 		}
@@ -658,6 +659,7 @@ func (a *App) StartAudio(modelPath, source string) (AudioStatus, error) {
 	a.recorder = rec
 	a.audioStatus = AudioStatus{Running: true, Available: true}
 	a.mu.Unlock()
+	a.refreshTray()
 	return a.audioStatus, nil
 }
 
@@ -671,6 +673,7 @@ func (a *App) StopAudio() AudioStatus {
 	if rec != nil {
 		rec.Stop()
 	}
+	a.refreshTray()
 	return a.audioStatus
 }
 
@@ -1322,6 +1325,7 @@ func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
 		Running: true, Backend: engineName, Engine: engineName, Interval: interval,
 	}
 	tray.SetTooltip("AI 记忆增强伙伴 · 正在采集（" + a.captureStatus.Backend + "）")
+	go a.refreshTray()
 	go func() {
 		_ = reader.Run(ctx, func(status string, result *capture.IngestResult) {
 			a.mu.Lock()
@@ -1359,6 +1363,7 @@ func (a *App) StopCapture() CaptureStatus {
 	}
 	a.captureStatus.Running = false
 	tray.SetTooltip("AI 记忆增强伙伴 · 采集已暂停")
+	go a.refreshTray()
 	return a.captureStatus
 }
 

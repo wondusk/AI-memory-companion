@@ -21,6 +21,7 @@ const kindMeta = {
   todo: { label: '待办', icon: 'check' },
   capture: { label: '采集', icon: 'scan' },
   audio: { label: '录音', icon: 'mic' },
+  chat_auto: { label: '聊天日报', icon: 'chat' },
   update: { label: '更新', icon: 'download' },
 }
 
@@ -111,7 +112,7 @@ defineExpose({ reload: load })
 
 <template>
   <div class="page">
-    <PageHeader title="通知中心" subtitle="系统通知的历史记录：夜间整合、待办、精选、复习与更新。">
+    <PageHeader title="通知中心" subtitle="系统通知的历史记录：夜间整合、聊天日报、待办、精选、复习与更新。">
       <div class="row" style="gap:6px">
         <button class="btn sm ghost" :disabled="!!busy" @click="markAll"><AppIcon name="check" :size="13" /> 全部已读</button>
         <button class="btn sm ghost" :disabled="!!busy || !items.length" @click="clearAll"><AppIcon name="trash" :size="13" /> 清空</button>

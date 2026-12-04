@@ -121,7 +121,7 @@ func (a *App) RunChatAuto() (ChatAutoReport, error) {
 		report.Sessions = append(report.Sessions, a.chatAutoRunQQ(s, qqNames)...)
 	}
 
-	a.notifyWith("chat_auto", "聊天日报", chatAutoBody(report), "wechat")
+	a.notifyWith("chat_auto", "聊天日报", chatAutoBody(report), chatAutoLink(report))
 	logging.Info("聊天日报完成：%s", chatAutoBody(report))
 	return report, nil
 }
@@ -276,6 +276,19 @@ func (a *App) chatAutoAnalyzeOne(platform, talker, display string, s Settings) C
 	return r
 }
 
+// chatAutoLink 选择通知跳转页：只分析 QQ 时去 QQ 页，其余去微信页。
+func chatAutoLink(report ChatAutoReport) string {
+	if len(report.Sessions) == 0 {
+		return "wechat"
+	}
+	for _, s := range report.Sessions {
+		if s.Platform != "qq" {
+			return "wechat"
+		}
+	}
+	return "qq"
+}
+
 // chatAutoBody 组装通知正文。
 func chatAutoBody(report ChatAutoReport) string {
 	newTotal, written := 0, 0
@@ -309,5 +322,37 @@ func chatAutoBody(report ChatAutoReport) string {
 	if len(report.Warnings) > 0 {
 		body += fmt.Sprintf("（%d 条提示，详见通知中心）", len(report.Warnings))
 	}
+	// 附带少量原文摘要，让通知中心不用再逐个会话翻找；最多 3 个会话、每条 60 字。
+	previewed := 0
+	for _, s := range report.Sessions {
+		if len(s.Top) == 0 || previewed >= 3 {
+			continue
+		}
+		label := s.Session
+		if s.Platform == "wechat" {
+			label = "微信·" + label
+		} else if s.Platform == "qq" {
+			label = "QQ·" + label
+		}
+		lines := make([]string, 0, 2)
+		for i, t := range s.Top {
+			if i >= 2 {
+				break
+			}
+			lines = append(lines, truncateRunes(t, 60))
+		}
+		if len(lines) > 0 {
+			body += "\n" + label + "：" + strings.Join(lines, " / ")
+			previewed++
+		}
+	}
 	return body
+}
+
+func truncateRunes(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return string(r[:n]) + "…"
 }
