@@ -58,8 +58,9 @@ func logf(level, format string, args ...any) {
 		_, _ = os.Stderr.WriteString(line)
 		return
 	}
+	// 日志不逐行 fsync：fsync 每次都会强制刷盘，热榜/采集频繁写日志时
+	// 会造成明显的磁盘 I/O；进程正常退出时再统一刷一次即可。
 	_, _ = file.WriteString(line)
-	_ = file.Sync()
 }
 
 // Info 记录普通日志。
@@ -76,6 +77,7 @@ func Close() {
 	mu.Lock()
 	defer mu.Unlock()
 	if file != nil {
+		_ = file.Sync()
 		_ = file.Close()
 		file = nil
 	}

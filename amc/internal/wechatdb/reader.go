@@ -57,7 +57,7 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 	}
 	emit(fmt.Sprintf("密钥提取完成（%.2fs）", time.Since(keyStart).Seconds()))
 
-	tmp, err := os.MkdirTemp("", "amc-wxdump-*")
+	tmp, err := os.MkdirTemp("", fmt.Sprintf("amc-wxdump-%d-*", os.Getpid()))
 	if err != nil {
 		return nil, err
 	}

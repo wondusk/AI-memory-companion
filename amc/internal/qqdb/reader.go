@@ -61,7 +61,7 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 	}
 	emit("已获得密钥，正在解密 nt_msg.db…")
 
-	tmp, err := os.MkdirTemp("", "amc-qqdump-*")
+	tmp, err := os.MkdirTemp("", fmt.Sprintf("amc-qqdump-%d-*", os.Getpid()))
 	if err != nil {
 		return nil, err
 	}
