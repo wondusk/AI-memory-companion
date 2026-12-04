@@ -143,6 +143,8 @@ provide('radius', radius)
 provide('setRadius', setRadius)
 const focusNode = ref(null)
 provide('focusNode', focusNode)
+const settingsSection = ref('')
+provide('settingsSection', settingsSection)
 
 const confirmState = ref(null)
 let confirmResolve = null

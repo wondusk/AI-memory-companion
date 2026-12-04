@@ -15,6 +15,7 @@ const selected = ref(null)
 const detail = ref(null)
 const loading = ref(false)
 const busy = ref(false)
+const pendingSegments = ref(0)
 const aiInstruction = ref('')
 const form = reactive({ title: '', content: '', summary: '', type: 'fact', importance: 0.5, status: 'active', due_at: '' })
 let selectSeq = 0
@@ -54,6 +55,7 @@ async function load() {
     nodes.value = ((await api.listNodes()) || []).filter(n => n.type !== 'day')
     searched.value = false
     if (!selected.value && nodes.value.length) select(nodes.value[0])
+    api.stats().then((s) => { pendingSegments.value = s?.pending_segments || 0 }).catch(() => {})
   } catch (err) {
     notify(formatError(err), 'error')
   } finally {
@@ -300,7 +302,9 @@ watch(focusNode, consumeFocus)
           <div v-if="!filtered.length" class="empty">
             <span class="empty-icon"><AppIcon name="library" :size="22" /></span>
             <div>没有匹配的记忆</div>
-            <div class="small">{{ statusFilter === 'archived' ? '回收站是空的。' : '换个关键词，或先在概览页记录一条。' }}</div>
+            <div v-if="statusFilter === 'archived'" class="small">回收站是空的。</div>
+            <div v-else-if="pendingSegments > 0" class="small">有 {{ pendingSegments }} 条待整合片段，配置 API Key 或运行夜间整合后会出现在这里。</div>
+            <div v-else class="small">换个关键词，或先在概览页记录一条。</div>
           </div>
           <div v-else-if="filtered.length > visible.length" class="small muted" style="padding:10px 12px">
             仅显示前 {{ visible.length }} 条，请用搜索缩小范围。

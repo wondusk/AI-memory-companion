@@ -6,6 +6,12 @@ import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
 const navigate = inject('navigate')
+const settingsSection = inject('settingsSection', null)
+
+function gotoSettings(section) {
+  if (settingsSection) settingsSection.value = section
+  navigate('settings')
+}
 
 const tab = ref('screen')
 const tabs = [
@@ -462,7 +468,7 @@ onBeforeUnmount(() => {
           <div v-if="!config?.ocr_ready" class="notice warn">
             <AppIcon name="spark" :size="14" />
             <span class="grow">本地 OCR 引擎未安装，当前使用 {{ ocrLabel }}。需要更高精度可在设置里下载 Rapid / Paddle。</span>
-            <button class="btn sm" @click="navigate('settings')">去设置</button>
+            <button class="btn sm" @click="gotoSettings('models')">去设置</button>
           </div>
           <p class="small muted" style="margin:12px 0 0">默认排除密码管理器 / 网银 / 登录页；敏感行整行丢弃。</p>
         </section>
@@ -590,7 +596,7 @@ onBeforeUnmount(() => {
             <button v-if="!model.available && model.state !== 'extracting'" class="btn sm" :disabled="busy === 'model'" @click="downloadModel">
               {{ busy === 'model' ? '下载中…' : '下载模型（约 42 MB）' }}
             </button>
-            <button class="btn ghost sm" @click="navigate('settings')">模型管理</button>
+            <button class="btn ghost sm" @click="gotoSettings('models')">模型管理</button>
           </div>
         </section>
 
@@ -612,7 +618,7 @@ onBeforeUnmount(() => {
       <section class="panel">
         <div class="panel-head">
           <div><h3>文档导入</h3><p class="panel-sub">PDF / DOCX / TXT / Markdown，交给文档阅读 agent。</p></div>
-          <button class="btn ghost sm" @click="navigate('settings')">管理已导入文档</button>
+          <button class="btn ghost sm" @click="gotoSettings('data')">管理已导入文档</button>
         </div>
         <div class="field">
           <label>文件路径</label>

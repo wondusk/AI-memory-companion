@@ -190,11 +190,6 @@ detect()
       </div>
     </div>
 
-    <div class="notice warn" role="note" style="margin-bottom:16px">
-      <AppIcon name="spark" :size="14" />
-      <span class="grow">{{ experimentalText }}</span>
-    </div>
-
     <div class="capture-grid">
       <section class="panel">
         <div class="panel-head">

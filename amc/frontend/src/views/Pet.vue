@@ -239,7 +239,7 @@ onBeforeUnmount(() => {
             <button class="btn ghost skip" :disabled="busy" title="太简单，换更难的题型" @click="flagCard('too_easy')">太简单</button>
           </div>
         </template>
-        <p class="hint small muted">空格 显示答案 · 1 记得 / 2 模糊 / 3 不记得 · Esc 跳过</p>
+        <p class="hint small muted">{{ revealed ? '1 记得 / 2 模糊 / 3 不记得 · Esc 跳过' : '空格 显示答案 · Esc 跳过' }}</p>
 
         <div v-if="editing" class="col" style="border-top:1px solid var(--line);padding-top:14px">
           <div class="field"><label>标题</label><input v-model="form.title" /></div>

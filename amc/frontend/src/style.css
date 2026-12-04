@@ -912,7 +912,6 @@ select { cursor: pointer; }
   white-space: pre-wrap;
 }
 .pet-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.pet-actions .skip { grid-column: 1 / -1; }
 .pet-footer { padding: 12px 18px 16px; display: flex; gap: 8px; align-items: center; }
 .pet-empty { margin: 16px; padding: 36px 24px; text-align: center; color: var(--muted); border: 1px dashed var(--line-strong); border-radius: 18px; background: var(--pet-empty-bg); }
 

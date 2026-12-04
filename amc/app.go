@@ -1772,6 +1772,9 @@ func (a *App) ToggleMaximise() {
 // Quit 退出应用。
 func (a *App) Quit() {
 	a.quitOnce.Do(func() {
+		// 直连读取的解密副本必须随进程退出删除，不能只依赖用户点「断开」。
+		a.QQClose()
+		a.WeChatClose()
 		a.StopCapture()
 		if a.hotkey != nil {
 			a.hotkey.Stop()

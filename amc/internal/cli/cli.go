@@ -1114,7 +1114,8 @@ func cmdDoctor(args []string) error {
 	shown := 0
 	for i := len(entries) - 1; i >= 0 && shown < 7; i-- {
 		name := entries[i].Name()
-		if strings.HasPrefix(name, "amc-backup-") &&
+		isBackup := strings.HasPrefix(name, "amc-backup-") || strings.HasPrefix(name, "amc-auto-backup-")
+		if isBackup &&
 			(strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, backup.EncryptedExt)) {
 			fmt.Println("备份：", filepath.Join(dir, name))
 			shown++

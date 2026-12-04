@@ -6,6 +6,7 @@ import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
 const navigate = inject('navigate', null)
+const settingsSection = inject('settingsSection', null)
 const confirm = inject('confirm')
 
 const items = ref([])
@@ -167,6 +168,7 @@ function scoreClass(score) {
 }
 
 function gotoAddFeed() {
+  if (settingsSection) settingsSection.value = 'feeds'
   if (navigate) navigate('settings')
 }
 
@@ -235,7 +237,7 @@ onMounted(load)
         <div class="empty">
           <span class="empty-icon"><AppIcon name="spark" :size="22" /></span>
           <div>还没有配置信息源</div>
-          <div class="small">先到「设置 → 订阅源」添加一个 RSS 地址，或从内置源里挑几个。</div>
+          <div class="small">先到「设置 → 信息源」添加一个 RSS 地址，或从内置源里挑几个。</div>
           <button class="btn sm" style="margin-top:12px" @click="gotoAddFeed">去添加</button>
         </div>
       </div>

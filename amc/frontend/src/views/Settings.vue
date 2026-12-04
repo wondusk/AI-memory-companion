@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -27,6 +27,13 @@ const sections = [
   { key: 'about', label: '关于与更新', icon: 'spark' },
 ]
 const active = ref('appearance')
+const settingsSection = inject('settingsSection', null)
+watch(settingsSection, (v) => {
+  if (v && sections.some((s) => s.key === v)) {
+    active.value = v
+    settingsSection.value = ''
+  }
+}, { immediate: true })
 
 const models = ref([])
 const modelsLoading = ref(false)

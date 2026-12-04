@@ -5,6 +5,7 @@ import AppIcon from '../components/AppIcon.vue'
 
 const notify = inject('notify')
 const navigate = inject('navigate')
+const settingsSection = inject('settingsSection', null)
 const setMode = inject('setMode')
 const focusNode = inject('focusNode', null)
 
@@ -93,6 +94,11 @@ async function runNightly(offline) {
   }
 }
 
+function gotoSettings(section) {
+  if (settingsSection) settingsSection.value = section
+  navigate('settings')
+}
+
 function openNode(id) {
   if (focusNode) focusNode.value = id
   navigate('memory')
@@ -138,7 +144,7 @@ onBeforeUnmount(() => { if (clockTimer) clearInterval(clockTimer) })
         <b>{{ hasLLM ? '先记下第一条记忆' : '连接云端模型后就可以开始' }}</b>
         <div class="small muted">{{ hasLLM ? '在下方输入今天学到或发生的事，提交后会本地脱敏并整合。' : '去设置页填写 API Key；没有 Key 时仍然可以本地记录。' }}</div>
       </div>
-      <button v-if="!hasLLM" class="btn primary sm" @click="navigate('settings')">去设置</button>
+      <button v-if="!hasLLM" class="btn primary sm" @click="gotoSettings('api')">去设置</button>
       <button class="btn ghost sm" @click="dismissSetup">收起</button>
     </section>
 
@@ -227,7 +233,7 @@ onBeforeUnmount(() => { if (clockTimer) clearInterval(clockTimer) })
           <div class="row small muted wrap" style="margin-top:12px;gap:12px">
             <span>待处理文档 {{ stats?.pending_documents ?? 0 }}</span>
             <span>明日卡片 {{ stats?.cards_tomorrow ?? 0 }}</span>
-            <button class="btn ghost sm" style="margin-left:auto" @click="navigate('settings')">定时设置</button>
+            <button class="btn ghost sm" style="margin-left:auto" @click="gotoSettings('automation')">定时设置</button>
           </div>
         </div>
       </div>
