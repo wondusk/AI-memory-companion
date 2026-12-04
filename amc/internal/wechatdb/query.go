@@ -61,7 +61,6 @@ func md5Hex(s string) string {
 var (
 	reAppTitle   = regexp.MustCompile(`(?s)<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>`)
 	reAppDes     = regexp.MustCompile(`(?s)<des>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</des>`)
-	reAppURL     = regexp.MustCompile(`(?s)<url>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</url>`)
 	reAppType    = regexp.MustCompile(`<type>(\d+)</type>`)
 	reContentTag = regexp.MustCompile(`(?s)<content>(.*?)</content>`)
 	reCDATA      = regexp.MustCompile(`(?s)<!\[CDATA\[(.*?)\]\]>`)
@@ -70,6 +69,8 @@ var (
 	reLocLabel   = regexp.MustCompile(`label="([^"]+)"`)
 	reLocPoi     = regexp.MustCompile(`poiname="([^"]+)"`)
 	reAppSize    = regexp.MustCompile(`<totalsize>(\d+)</totalsize>`)
+	reReferMsg   = regexp.MustCompile(`(?s)<refermsg>(.*?)</refermsg>`)
+	reReferName  = regexp.MustCompile(`(?s)<displayname>(.*?)</displayname>`)
 )
 
 var appTypeLabels = map[int]string{
@@ -239,11 +240,11 @@ func parseAppMessage(raw string) (content, referContent, referSender string) {
 	if ty := reAppType.FindStringSubmatch(raw); ty != nil {
 		appType, _ = strconv.Atoi(ty[1])
 	}
-	if r := regexp.MustCompile(`(?s)<refermsg>(.*?)</refermsg>`).FindStringSubmatch(raw); r != nil {
+	if r := reReferMsg.FindStringSubmatch(raw); r != nil {
 		if c := reContentTag.FindStringSubmatch(r[1]); c != nil {
 			referContent = strings.TrimSpace(c[1])
 		}
-		if dn := regexp.MustCompile(`(?s)<displayname>(.*?)</displayname>`).FindStringSubmatch(r[1]); dn != nil {
+		if dn := reReferName.FindStringSubmatch(r[1]); dn != nil {
 			referSender = strings.TrimSpace(dn[1])
 		}
 	}

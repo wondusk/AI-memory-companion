@@ -186,20 +186,24 @@ func ListWebDAV(ctx context.Context, cfg WebDAVConfig) ([]RemoteFile, error) {
 	return parsePropfind(data, u), nil
 }
 
+// PROPFIND 响应解析用的正则：包级只编译一次，避免每次列目录重复编译。
+var (
+	propfindRespRe  = regexp.MustCompile(`(?is)<(?:d:|D:)?response>(.*?)</(?:d:|D:)?response>`)
+	propfindHrefRe  = regexp.MustCompile(`(?is)<(?:d:|D:)?href>(.*?)</(?:d:|D:)?href>`)
+	propfindSizeRe  = regexp.MustCompile(`(?is)<(?:d:|D:)?getcontentlength>(\d+)</(?:d:|D:)?getcontentlength>`)
+	propfindIsColRe = regexp.MustCompile(`(?is)<(?:d:|D:)?collection\s*/>`)
+)
+
 // parsePropfind 解析 PROPFIND 响应里的文件（仅 .zip，跳过目录自身）。
 func parsePropfind(data []byte, base *url.URL) []RemoteFile {
 	files := []RemoteFile{}
 	// 逐个 <d:response> / <response> 块解析，兼容 D: / d: 前缀。
-	respRe := regexp.MustCompile(`(?is)<(?:d:|D:)?response>(.*?)</(?:d:|D:)?response>`)
-	hrefRe := regexp.MustCompile(`(?is)<(?:d:|D:)?href>(.*?)</(?:d:|D:)?href>`)
-	sizeRe := regexp.MustCompile(`(?is)<(?:d:|D:)?getcontentlength>(\d+)</(?:d:|D:)?getcontentlength>`)
-	isColRe := regexp.MustCompile(`(?is)<(?:d:|D:)?collection\s*/>`)
-	for _, blk := range respRe.FindAllStringSubmatch(string(data), -1) {
+	for _, blk := range propfindRespRe.FindAllStringSubmatch(string(data), -1) {
 		block := blk[1]
-		if isColRe.MatchString(block) {
+		if propfindIsColRe.MatchString(block) {
 			continue // 目录
 		}
-		hm := hrefRe.FindStringSubmatch(block)
+		hm := propfindHrefRe.FindStringSubmatch(block)
 		if hm == nil {
 			continue
 		}
@@ -210,7 +214,7 @@ func parsePropfind(data []byte, base *url.URL) []RemoteFile {
 			continue
 		}
 		var size int64
-		if sm := sizeRe.FindStringSubmatch(block); sm != nil {
+		if sm := propfindSizeRe.FindStringSubmatch(block); sm != nil {
 			size, _ = strconv.ParseInt(sm[1], 10, 64)
 		}
 		// 绝对 href 直接可用；相对 href 以 base 解析。

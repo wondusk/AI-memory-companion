@@ -286,7 +286,6 @@ type parsedChat struct {
 	args      map[string]any
 	answer    string
 	citations []int64
-	proposal  *Proposal
 }
 
 func parseChatResponse(raw any) (parsedChat, error) {

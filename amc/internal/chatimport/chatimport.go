@@ -119,22 +119,29 @@ func parseMHT(text string) []Message {
 	return parseHTML(text)
 }
 
+// HTML 清洗正则：包级只编译一次。导入 HTML/MHT 聊天记录时 stripHTML 会被批量调用，
+// 原先每次都要重新编译二十余个正则，是明显的重复开销。
+var (
+	stripScriptRe = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`)
+	stripStyleRe  = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`)
+	// 块级标签（开/闭）统一转成换行，便于按行切分消息。
+	stripBlockRe  = regexp.MustCompile(`(?i)</?(?:br|p|div|tr|li|h1|h2|h3|h4|table|blockquote)\b[^>]*>`)
+	stripAnyTagRe = regexp.MustCompile(`(?is)<[^>]+>`)
+	stripSpaceRe  = regexp.MustCompile("[ \t\u00a0]+")
+)
+
 // stripHTML 去掉标签、脚本、样式，返回纯文本，块级标签转成换行以便按行切分。
 func stripHTML(s string) string {
 	// 移除 script / style
-	s = regexp.MustCompile(`(?is)<script[^>]*>.*?</script>`).ReplaceAllString(s, "")
-	s = regexp.MustCompile(`(?is)<style[^>]*>.*?</style>`).ReplaceAllString(s, "")
-	// 块级元素换行（开/闭标签都要处理）
-	for _, tag := range []string{"br", "p", "div", "tr", "li", "h1", "h2", "h3", "h4", "table", "blockquote"} {
-		s = regexp.MustCompile(`(?i)<`+tag+`\b[^>]*>`).ReplaceAllString(s, "\n")
-		s = regexp.MustCompile(`(?i)</`+tag+`\s*>`).ReplaceAllString(s, "\n")
-	}
+	s = stripScriptRe.ReplaceAllString(s, "")
+	s = stripStyleRe.ReplaceAllString(s, "")
+	// 块级元素换行（开/闭标签一次替换）
+	s = stripBlockRe.ReplaceAllString(s, "\n")
 	// 其余标签移除
-	s = regexp.MustCompile(`(?is)<[^>]+>`).ReplaceAllString(s, "")
+	s = stripAnyTagRe.ReplaceAllString(s, "")
 	s = html.UnescapeString(s)
-	// 折叠多余空白行
 	// 折叠多余空白（含 NBSP 全角空格）
-	s = regexp.MustCompile("[ \t\u00a0]+").ReplaceAllString(s, " ")
+	s = stripSpaceRe.ReplaceAllString(s, " ")
 	return s
 }
 

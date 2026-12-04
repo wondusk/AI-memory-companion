@@ -162,13 +162,15 @@ func addField32(tf map[string]float32, text string, weight float32) {
 	if text == "" {
 		return
 	}
-	compact := []rune(strings.ToLower(strings.Join(strings.Fields(text), "")))
+	// 只做一次小写转换：n-gram 与英文/数字分词复用同一份结果。
+	lower := strings.ToLower(text)
+	compact := []rune(strings.Join(strings.Fields(lower), ""))
 	for n := 2; n <= 3; n++ {
 		for i := 0; i+n <= len(compact); i++ {
 			tf[string(compact[i:i+n])] += weight
 		}
 	}
-	for _, word := range wordRe.FindAllString(strings.ToLower(text), -1) {
+	for _, word := range wordRe.FindAllString(lower, -1) {
 		tf[word] += weight
 	}
 }

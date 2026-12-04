@@ -2,7 +2,7 @@
 
 Go + Wails v2 + Vue 3 的完整重写：白天采集 → 本地脱敏 → 夜间多智能体整合 → 次日间隔复习。当前发布版 **0.2.2**。
 
-与原 Python 版共用 SQLite 基线（Python 版 schema **v3**；Go 版迁移到 **v9**，新增列/表由启动迁移补齐），可直接打开旧的 `data/memory.db`。
+与原 Python 版共用 SQLite 基线（Python 版 schema **v3**；Go 版迁移到 **v10**，新增列/表由启动迁移补齐），可直接打开旧的 `data/memory.db`。
 
 界面套用 **Lumen** 设计系统：10 套配色 × 浅色 / 深色 / 跟随系统（同色相只切深浅）、可选液态玻璃质感、可调圆角、默认最大化。
 
@@ -265,7 +265,7 @@ amc/
 ├── cmd/amc/                  CLI
 ├── internal/
 │   ├── config/               .env、DB 路径、LLM 配置
-│   ├── store/                SQLite schema v9（兼容 Python v3 基线）、迁移与索引
+│   ├── store/                SQLite schema v10（兼容 Python v3 基线）、迁移与索引
 │   ├── privacy/              脱敏、敏感行丢弃、采集清洗
 │   ├── textutil/             规范化、截断与切块
 │   ├── llm/                  DeepSeek Anthropic 兼容客户端

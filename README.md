@@ -63,7 +63,7 @@ powershell -ExecutionPolicy Bypass -File packaging/package.ps1
 
 ## Python 原版（已冻结，仅参考）
 
-`backend/` 是项目的原始 Python + PyQt6 实现，**已冻结（FROZEN）**：后续只维护 Go 版，Go 是唯一的 schema owner（SQLite 迁移到 v9），schema 版本号只由 Go 演进。Python 侧保留作参考实现、控制中心（`python -m backend.control_center`）与聊天消息重要性筛选（`backend/highpriority_filter.py`，纯本地启发式打分）等独立实验，**不再演进 schema**；两者的 `schema_meta.version` 语义从第 3 版起已分叉，请勿让 Python 与 Go 写同一份 `memory.db`。日常请使用 Go 桌面版。
+`backend/` 是项目的原始 Python + PyQt6 实现，**已冻结（FROZEN）**：后续只维护 Go 版，Go 是唯一的 schema owner（SQLite 迁移到 v10），schema 版本号只由 Go 演进。Python 侧保留作参考实现、控制中心（`python -m backend.control_center`）与聊天消息重要性筛选（`backend/highpriority_filter.py`，纯本地启发式打分）等独立实验，**不再演进 schema**；两者的 `schema_meta.version` 语义从第 3 版起已分叉，请勿让 Python 与 Go 写同一份 `memory.db`。日常请使用 Go 桌面版。
 
 ```bash
 python -m pip install -r requirements.txt

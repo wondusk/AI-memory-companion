@@ -119,7 +119,7 @@ func TestConsolidateDayCreatesNode(t *testing.T) {
 	fake := newFakeLLM(t, func(system, user string) string {
 		switch {
 		case strings.Contains(system, "记忆库管理"):
-			return fmt.Sprintf(`{"decisions":[{"part_index":0,"action":"create","importance":0.8}]}`)
+			return `{"decisions":[{"part_index":0,"action":"create","importance":0.8}]}`
 		case strings.Contains(system, "每日记忆压缩"):
 			return fmt.Sprintf(`{"summary":"学习了洛必达","topics":["高数"],
 				"parts":[{"type":"concept","title":"洛必达法则","summary":"0/0 型极限",

@@ -260,11 +260,15 @@ func foldFragments(lines []string) []string {
 	return out
 }
 
+// fingerprintReplacer 归一化易混淆的全角/半角符号（OCR 常把 : / . 识别成全角），
+// 包级只创建一次，避免每条消息重复构造 Replacer。
+var fingerprintReplacer = strings.NewReplacer("：", ":", "／", "/", "．", ".")
+
 // Fingerprint 生成稳定指纹：同一消息无论何时 OCR 到都对应同一指纹。
 func Fingerprint(text, group, sender string) string {
 	compact := strings.Join(strings.Fields(normalizeSpace(text)), "")
-	// 指纹阶段归一化易混淆的全角/半角符号（OCR 常把 : / . 识别成全角），避免同一消息产生多份指纹。
-	compact = strings.NewReplacer("：", ":", "／", "/", "．", ".").Replace(compact)
+	// 指纹阶段归一化易混淆的全角/半角符号，避免同一消息产生多份指纹。
+	compact = fingerprintReplacer.Replace(compact)
 	compact = strings.ToLower(compact)
 	raw := group + "|" + sender + "|" + compact
 	sum := sha256.Sum256([]byte(raw))

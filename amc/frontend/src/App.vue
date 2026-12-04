@@ -115,15 +115,15 @@ const toast = ref(null)
 const fatal = ref('')
 let toastTimer = null
 
+function onSystemDarkChange(e) { systemDark.value = e.matches }
+function onWindowError(e) { fatal.value = '渲染错误：' + (e.message || e.error || '未知') }
+function onUnhandledRejection(e) { fatal.value = '未处理异常：' + (e.reason?.message || e.reason || '未知') }
+
 onMounted(() => {
-  media.addEventListener('change', (e) => { systemDark.value = e.matches })
+  media.addEventListener('change', onSystemDarkChange)
   window.addEventListener('keydown', onGlobalKey)
-  window.addEventListener('error', (e) => {
-    fatal.value = '渲染错误：' + (e.message || e.error || '未知')
-  })
-  window.addEventListener('unhandledrejection', (e) => {
-    fatal.value = '未处理异常：' + (e.reason?.message || e.reason || '未知')
-  })
+  window.addEventListener('error', onWindowError)
+  window.addEventListener('unhandledrejection', onUnhandledRejection)
 })
 
 function notify(message, kind = 'ok') {
@@ -235,6 +235,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   if (unreadTimer) clearInterval(unreadTimer)
   document.removeEventListener('visibilitychange', onUnreadVisibility)
+  window.removeEventListener('keydown', onGlobalKey)
+  window.removeEventListener('error', onWindowError)
+  window.removeEventListener('unhandledrejection', onUnhandledRejection)
+  media.removeEventListener('change', onSystemDarkChange)
 })
 
 const paletteOpen = ref(false)
@@ -263,11 +267,6 @@ function onPaletteOpen(item) {
   }
   if (item.target === 'notifications') refreshUnread()
 }
-
-onBeforeUnmount(() => {
-  window.removeEventListener('keydown', onGlobalKey)
-  if (unreadTimer) clearInterval(unreadTimer)
-})
 
 async function toggleMode() {
   await setMode(mode.value === 'center' ? 'pet' : 'center')

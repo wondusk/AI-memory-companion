@@ -112,7 +112,9 @@ func (a *App) hotRefreshJob() {
 func (a *App) startHotRunner() {
 	go func() {
 		// 启动后稍等，避免和模型解压、数据库自检抢资源。
-		time.Sleep(2 * time.Minute)
+		if a.sleepOrStop(2 * time.Minute) {
+			return
+		}
 		for {
 			if a.loadSettings().HotEnabled {
 				a.hotRefreshJob()
@@ -121,7 +123,9 @@ func (a *App) startHotRunner() {
 			if hours <= 0 {
 				hours = 2
 			}
-			time.Sleep(time.Duration(hours) * time.Hour)
+			if a.sleepOrStop(time.Duration(hours) * time.Hour) {
+				return
+			}
 		}
 	}()
 }

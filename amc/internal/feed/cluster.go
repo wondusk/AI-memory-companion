@@ -74,8 +74,7 @@ func ClusterHot(items []HotItem, opt ClusterOptions) []HotCluster {
 	for i := range parent {
 		parent[i] = i
 	}
-	var find func(int) int
-	find = func(x int) int {
+	find := func(x int) int {
 		for parent[x] != x {
 			parent[x] = parent[parent[x]]
 			x = parent[x]
@@ -90,16 +89,21 @@ func ClusterHot(items []HotItem, opt ClusterOptions) []HotCluster {
 	}
 
 	// 先做一轮粗筛：只比较「共享至少一个 3-gram」的候选，避免 O(n²) 全量。
+	// 每个标题的 3-gram、bigram 与紧凑串都只预计算一次，避免在成对比较时反复重建。
 	grams := make([]map[string]struct{}, len(limited))
+	bigrams := make([]map[string]struct{}, len(limited))
+	compacts := make([][]rune, len(limited))
 	for i, it := range limited {
 		grams[i] = ngrams(it.Title, 3)
+		bigrams[i] = bigramsOf(it.Title)
+		compacts[i] = compactRunes(it.Title)
 	}
 	for i := 0; i < len(limited); i++ {
 		for j := i + 1; j < len(limited); j++ {
 			if !shareAny(grams[i], grams[j]) {
 				continue
 			}
-			if titleSimilarity(limited[i].Title, limited[j].Title) >= opt.Similarity {
+			if titleSimilarityPrepared(compacts[i], compacts[j], bigrams[i], bigrams[j]) >= opt.Similarity {
 				union(i, j)
 			}
 		}
@@ -247,12 +251,19 @@ func shareAny(a, b map[string]struct{}) bool {
 // 否则「巴菲特去世」会把「巴菲特只买过2家中国公司股票」也吸进来
 // ——它们共享人名，却是两件事。
 func titleSimilarity(a, b string) float64 {
-	ra := compactRunes(a)
-	rb := compactRunes(b)
+	ra, rb := compactRunes(a), compactRunes(b)
 	if len(ra) == 0 || len(rb) == 0 {
 		return 0
 	}
-	A, B := bigramsOf(a), bigramsOf(b)
+	return titleSimilarityPrepared(ra, rb, bigramsOf(a), bigramsOf(b))
+}
+
+// titleSimilarityPrepared 与 titleSimilarity 等价，但接收调用方预计算好的紧凑串与
+// bigram 集合，避免在成对聚合时对同一标题反复 NormalizeSpace / 切片 / 建 bigram。
+func titleSimilarityPrepared(ra, rb []rune, A, B map[string]struct{}) float64 {
+	if len(ra) == 0 || len(rb) == 0 {
+		return 0
+	}
 	inter := 0
 	for k := range A {
 		if _, ok := B[k]; ok {
@@ -266,6 +277,9 @@ func titleSimilarity(a, b string) float64 {
 	}
 	if len(rb) < shorterRunes {
 		shorterRunes = len(rb)
+	}
+	if shorterBigrams == 0 || shorterRunes == 0 {
+		return 0
 	}
 	coverage := float64(inter) / float64(shorterBigrams)
 

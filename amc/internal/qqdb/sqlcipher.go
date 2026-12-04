@@ -35,11 +35,6 @@ const (
 	sqliteHdr = "SQLite format 3\x00"
 )
 
-// deriveKey 按 QQ 的 SQLCipher3 配方派生 32 字节主密钥：PBKDF2-HMAC-SHA512，4000 轮。
-func deriveKey(passphrase, salt []byte) []byte {
-	return pbkdf2.Key(passphrase, salt, kdfIter, keySize, sha512.New)
-}
-
 // verifyKey 校验 32 字节 encKey 能否解开 page1（HMAC-SHA1）。
 // HMAC 覆盖「密文 + 本页 IV」+ 页号。QQ 的 reserve=48 里有 12 字节 padding，
 // HMAC 可能在页尾，也可能紧随 IV（页尾-padding 处），两种位置都试。

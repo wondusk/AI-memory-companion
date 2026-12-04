@@ -1,4 +1,4 @@
-// Package store 提供 SQLite 存储层：schema v9、连接与幂等迁移。
+// Package store 提供 SQLite 存储层：schema v10、连接与幂等迁移。
 package store
 
 import (
@@ -168,7 +168,7 @@ func InitDB(db *sql.DB) error {
 	// 所有迁移都是幂等 DDL（CREATE ... IF NOT EXISTS / addColumnIfMissing）。
 	// 这里不再依据 schema_meta.version 跳过：库可能被其他实现（如 Python schema v3）
 	// 打过更高的版本号却缺少 Go 需要的列，按数字跳过会漏建（如 document.archived）。
-	// 每次启动都幂等 ensure 一遍，任何来源的旧库都能补齐到 v9。
+	// 每次启动都幂等 ensure 一遍，任何来源的旧库都能补齐到 v10。
 	steps := []func(*sql.DB) error{
 		migrateV1ToV2,
 		migrateV2ToV3,

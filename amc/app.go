@@ -71,6 +71,8 @@ type App struct {
 	trayLast       tray.State
 	dbHealth       string
 	quitOnce       sync.Once
+	shutdown       chan struct{} // 关闭该通道通知后台循环退出（Quit 时 close）
+	shutdownOnce   sync.Once
 	reminderMu     sync.Mutex
 	reminderSeen   map[string]string
 	db             *sql.DB
@@ -141,6 +143,20 @@ func NewApp() *App {
 		ctxReady:      make(chan struct{}),
 		embedder:      embed.NewManager(),
 		captureStatus: CaptureStatus{Backend: "local"},
+		shutdown:      make(chan struct{}),
+	}
+}
+
+// sleepOrStop 等待 d；若期间应用开始退出则返回 true，后台循环据此提前结束，
+// 避免退出过程中后台任务继续访问已关闭的数据库。
+func (a *App) sleepOrStop(d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-a.shutdown:
+		return true
+	case <-t.C:
+		return false
 	}
 }
 
@@ -342,13 +358,18 @@ func (a *App) reminderLoop() {
 		}
 		a.notifyWith("review", "今天有记忆要复习", fmt.Sprintf("有 %d 张卡片到期，点托盘「桌宠模式」开始复习。", len(due)), "pet")
 	}
-	for now := range ticker.C {
-		s := a.loadSettings()
-		if !s.ReminderEnabled {
-			continue
+	for {
+		select {
+		case <-a.shutdown:
+			return
+		case now := <-ticker.C:
+			s := a.loadSettings()
+			if !s.ReminderEnabled {
+				continue
+			}
+			fire("morning", s.ReminderMorning, now)
+			fire("evening", s.ReminderEvening, now)
 		}
-		fire("morning", s.ReminderMorning, now)
-		fire("evening", s.ReminderEvening, now)
 	}
 }
 
@@ -438,8 +459,14 @@ func (a *App) startTray() {
 	go func() {
 		// 采集/录音切换时会主动刷新；这里只做兜底，10 秒足够更新最近采集时间。
 		ticker := time.NewTicker(10 * time.Second)
-		for range ticker.C {
-			a.refreshTray()
+		defer ticker.Stop()
+		for {
+			select {
+			case <-a.shutdown:
+				return
+			case <-ticker.C:
+				a.refreshTray()
+			}
 		}
 	}()
 }
@@ -1485,10 +1512,6 @@ func (a *App) CheckOCR(engineName, dir string) (ocr.Info, error) {
 
 // ===== 常驻、通知与更新 =====
 
-func (a *App) notify(title, body string) {
-	a.notifyWith("", title, body, "")
-}
-
 // notifyWith 发系统通知并落库，link 供通知中心「查看」跳转（如 feed/hot/pet）。
 func (a *App) notifyWith(kind, title, body, link string) {
 	if err := notify.Send(title, body); err != nil {
@@ -1549,10 +1572,14 @@ func (a *App) startTodoReminderLoop() {
 	a.reminderSeen = reminder.LoadState(a.reminderStatePath())
 	a.reminderMu.Unlock()
 	go func() {
-		time.Sleep(20 * time.Second)
+		if a.sleepOrStop(20 * time.Second) {
+			return
+		}
 		for {
 			a.checkTodoReminders()
-			time.Sleep(10 * time.Minute)
+			if a.sleepOrStop(10 * time.Minute) {
+				return
+			}
 		}
 	}()
 }
@@ -1708,7 +1735,9 @@ func (a *App) startUpdateCheck() {
 		return
 	}
 	go func() {
-		time.Sleep(45 * time.Second)
+		if a.sleepOrStop(45 * time.Second) {
+			return
+		}
 		release, err := updater.Check(context.Background(),
 			&http.Client{Timeout: 15 * time.Second}, updater.Repo(), version.Version)
 		if err != nil {
@@ -1826,6 +1855,12 @@ func (a *App) ToggleMaximise() {
 // Quit 退出应用。
 func (a *App) Quit() {
 	a.quitOnce.Do(func() {
+		// 通知所有后台定时循环退出，避免它们在数据库关闭后继续访问。
+		a.shutdownOnce.Do(func() {
+			if a.shutdown != nil {
+				close(a.shutdown)
+			}
+		})
 		// 直连读取的解密副本必须随进程退出删除，不能只依赖用户点「断开」。
 		a.QQClose()
 		a.WeChatClose()
@@ -1837,6 +1872,14 @@ func (a *App) Quit() {
 		if a.nightlyRunner != nil {
 			a.nightlyRunner.Stop()
 		}
+		if a.chatAutoRunner != nil {
+			a.chatAutoRunner.Stop()
+		}
+		a.feedMu.Lock()
+		if a.feedRunner != nil {
+			a.feedRunner.Stop()
+		}
+		a.feedMu.Unlock()
 		if a.recorder != nil {
 			a.recorder.Stop()
 			a.recorder = nil
@@ -2147,12 +2190,16 @@ func (a *App) invalidateVectorCache() {
 
 func (a *App) startEmbedBackfill() {
 	go func() {
-		time.Sleep(90 * time.Second)
+		if a.sleepOrStop(90 * time.Second) {
+			return
+		}
 		for {
 			if n := a.BackfillEmbeddings(32); n > 0 {
 				logging.Info("语义向量回填：%d 条", n)
 			}
-			time.Sleep(5 * time.Minute)
+			if a.sleepOrStop(5 * time.Minute) {
+				return
+			}
 		}
 	}()
 }
@@ -2502,13 +2549,20 @@ func (a *App) DbHealth() map[string]any {
 
 func (a *App) startAutoBackup() {
 	go func() {
-		time.Sleep(25 * time.Second)
+		if a.sleepOrStop(25 * time.Second) {
+			return
+		}
 		a.autoBackupDaily()
 		ticker := time.NewTicker(6 * time.Hour)
 		defer ticker.Stop()
-		for range ticker.C {
-			a.autoBackupDaily()
-			a.applyCleanupPolicy("tick")
+		for {
+			select {
+			case <-a.shutdown:
+				return
+			case <-ticker.C:
+				a.autoBackupDaily()
+				a.applyCleanupPolicy("tick")
+			}
 		}
 	}()
 }

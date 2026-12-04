@@ -36,9 +36,6 @@ var (
 	procGetCursorPos = user32Scroll.NewProc("GetCursorPos")
 )
 
-// pointW 与 system 的 POINT 结构对齐。
-type pointW struct{ X, Y int32 }
-
 // mouseInput 用于 SendInput，结构与 MOUSEINPUT 对齐。
 type mouseInput struct {
 	Dx          int32

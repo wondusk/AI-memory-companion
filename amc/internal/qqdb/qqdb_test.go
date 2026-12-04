@@ -157,7 +157,7 @@ func TestProtoText(t *testing.T) {
 
 // varint（如消息 ID）不能被当成文本返回。
 func TestVarintIsNotText(t *testing.T) {
-	buf := appendVarint(nil, uint64(40020)<<3|0) // field 40020, wire 0
+	buf := appendVarint(nil, uint64(40020)<<3) // field 40020, wire 0
 	buf = appendVarint(buf, 7715347004643448210)
 	if got := textFromBody(buf); got != "" {
 		t.Fatalf("varint 被当成了文本：%q", got)

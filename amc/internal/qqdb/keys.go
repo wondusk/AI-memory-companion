@@ -142,15 +142,6 @@ type keyTarget struct {
 	found atomic.Bool
 }
 
-// extractDBKey 在 QQ 进程内存中搜索能解开 page1 的 32 字节密钥（单库）。
-func extractDBKey(dbPath string) (string, []string, error) {
-	keys, details, err := extractKeysFor([]string{dbPath})
-	if err != nil {
-		return "", details, err
-	}
-	return keys[baseName(dbPath)], details, nil
-}
-
 // extractKeysFor 一次扫描内存，同时为多个数据库匹配各自的密钥（按文件名返回）。
 func extractKeysFor(paths []string) (map[string]string, []string, error) {
 	var details []string
