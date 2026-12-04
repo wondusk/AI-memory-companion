@@ -1412,9 +1412,22 @@ func (a *App) ManualScreenshot() (capture.IngestResult, error) {
 	}
 	status, result := reader.CaptureOnce()
 	if result == nil {
-		return capture.IngestResult{Action: status, Reason: statusReason(status)}, nil
+		return statusResult(status), nil
 	}
 	return *result, nil
+}
+
+// statusResult 把「动作码: 详情」拆成稳定的动作码与可读原因；
+// 前端与测试只依赖动作码，不必解析错误详情。
+func statusResult(status string) capture.IngestResult {
+	action := status
+	for _, prefix := range []string{"excluded", "capture-failed", "ocr-failed", "hash-failed", "ingest-failed"} {
+		if strings.HasPrefix(status, prefix+": ") {
+			action = prefix
+			break
+		}
+	}
+	return capture.IngestResult{Action: action, Reason: statusReason(status)}
 }
 
 // statusReason 把采集状态码翻译成用户可读的原因，避免界面只显示英文状态码。

@@ -5,6 +5,19 @@ import (
 	"testing"
 )
 
+func TestStatusResultStripsDetail(t *testing.T) {
+	res := statusResult("ocr-failed: exit status 1")
+	if res.Action != "ocr-failed" {
+		t.Fatalf("动作码应为 ocr-failed，实际 %q", res.Action)
+	}
+	if !strings.Contains(res.Reason, "OCR 失败") {
+		t.Fatalf("原因应可读，实际 %q", res.Reason)
+	}
+	if got := statusResult("no-window"); got.Action != "no-window" || got.Reason == "" {
+		t.Fatalf("普通状态应保留动作码与原因，实际 %+v", got)
+	}
+}
+
 // 便携版不捆绑 Rapid/Paddle：手动截图（界面按钮、Ctrl+Alt+E、托盘）必须回退系统 OCR，
 // 而不是直接报“没有可用的本地 OCR 引擎”。
 func TestManualScreenshotPortableFallback(t *testing.T) {
