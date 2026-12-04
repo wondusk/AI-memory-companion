@@ -114,13 +114,15 @@ func (a *App) WeChatOpen(dbDir string) (WeChatStatus, error) {
 		}, err
 	}
 	wechatReader = reader
-	wechatDir = dbDir
 	wechatMesCnt = 0
 	wechatOpened = time.Now()
 
 	sess, _ := reader.Sessions("", 0)
+	// 传入的 dbDir 可能为空（自动探测），改用实际目录，断开后界面仍能显示。
+	paths := wechatdb.DetectDBDir(dbDir)
+	wechatDir = paths.DBDir
 	return WeChatStatus{
-		Available: true, Found: true, DBDir: dbDir, Sessions: len(sess),
+		Available: true, Found: true, DBDir: paths.DBDir, Sessions: len(sess),
 		Detail: "已连接微信本地库（内存副本已建立，将在关闭时删除）",
 		Risk:   WeChatRiskNotice, RiskShort: WeChatRiskNoticeShort,
 		LastOpenAt: wechatOpened.Format("2006-01-02 15:04:05"), Log: wechatLog,

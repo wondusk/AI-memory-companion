@@ -104,12 +104,13 @@ func (a *App) QQOpen(dbDir string) (QQStatus, error) {
 		}, err
 	}
 	qqReader = reader
-	qqDir = dbDir
 	qqOpened = time.Now()
 	sess, _ := reader.Sessions(0)
+	// 传入的 dbDir 可能为空（自动探测），这里改用实际探测到的目录，断开后界面仍能显示。
 	paths := qqdb.DetectDBDir(dbDir)
+	qqDir = paths.DBDir
 	return QQStatus{
-		Available: true, Found: true, DBDir: dbDir, Account: paths.Account,
+		Available: true, Found: true, DBDir: paths.DBDir, Account: paths.Account,
 		Sessions: len(sess), Detail: "已连接 QQ 本地库（内存副本将在断开时删除）",
 		Risk: QQRiskNotice, RiskShort: QQRiskNoticeShort,
 		LastOpenAt: qqOpened.Format("2006-01-02 15:04:05"), Log: qqLog,
