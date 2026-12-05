@@ -58,6 +58,10 @@ type App struct {
 	ctxReady chan struct{}
 
 	mu             sync.Mutex
+	dbInitMu       sync.Mutex
+	audioOpMu      sync.Mutex
+	captureOpMu    sync.Mutex
+	hotkeyOpMu     sync.Mutex
 	llmMu          sync.RWMutex
 	settingsMu     sync.Mutex
 	embedOpMu      sync.Mutex
@@ -76,13 +80,18 @@ type App struct {
 	reminderMu     sync.Mutex
 	reminderSeen   map[string]string
 	db             *sql.DB
+	connectDB      func(string) (*sql.DB, error)
 	client         *llm.Client
 	chat           *memory.ChatAgent
 	ocrEngine      *ocr.Engine
 	captureCancel  context.CancelFunc
+	captureSeq     uint64
 	captureStatus  CaptureStatus
 	chatScanPage   int
+	chatScanOpMu   sync.Mutex
+	chatScanCancel context.CancelFunc
 	hotkey         *hotkey.Hotkey
+	hotkeyKey      string
 	nightlyRunner  *schedule.Runner
 	chatAutoRunner *schedule.Runner
 	chatAutoMu     sync.Mutex
@@ -129,6 +138,8 @@ type Settings struct {
 	CleanupLast    string   `json:"cleanup_last"`
 	// 关闭 WebView2 硬件加速：省显存与 GPU 进程内存，低配/远程桌面可选。
 	DisableGPU bool `json:"disable_gpu"`
+	// Hotkey 是手动截图的全局快捷键，保存后即时重注册。
+	Hotkey string `json:"hotkey"`
 	// 聊天日报：每天定时分析指定的微信/QQ 会话并推送汇报。
 	ChatAutoEnabled bool     `json:"chat_auto_enabled"`
 	ChatAutoTime    string   `json:"chat_auto_time"`
@@ -141,6 +152,7 @@ type Settings struct {
 func NewApp() *App {
 	return &App{
 		ctxReady:      make(chan struct{}),
+		connectDB:     store.Connect,
 		embedder:      embed.NewManager(),
 		captureStatus: CaptureStatus{Backend: "local"},
 		shutdown:      make(chan struct{}),
@@ -251,6 +263,14 @@ func (a *App) settingsPath() string {
 	return filepath.Join(config.RootDir(), "data", "settings.json")
 }
 
+func normalizeTime(value, fallback string) string {
+	hour, minute, ok := schedule.ParseTime(strings.TrimSpace(value))
+	if !ok {
+		return fallback
+	}
+	return fmt.Sprintf("%02d:%02d", hour, minute)
+}
+
 func (a *App) loadSettings() Settings {
 	s := Settings{NightlyEnabled: true, NightlyTime: "22:00", ReminderEnabled: true,
 		ReminderMorning: "09:00", ReminderEvening: "20:00",
@@ -258,7 +278,7 @@ func (a *App) loadSettings() Settings {
 		FeedEnabled: false, FeedBriefTime: "08:30", FeedDailyPush: true, FeedUseInterest: true,
 		HotEnabled: true, HotIntervalHours: 2,
 		ChatAutoEnabled: false, ChatAutoTime: "09:00", ChatAutoUseAI: true,
-		CleanupPolicy: "off", CleanupTargets: []string{"logs", "backups"}}
+		CleanupPolicy: "off", CleanupTargets: []string{"logs", "backups"}, Hotkey: "Ctrl+Alt+E"}
 	if data, err := os.ReadFile(a.settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
 	}
@@ -267,15 +287,16 @@ func (a *App) loadSettings() Settings {
 	default:
 		s.Theme = "system"
 	}
-	if s.NightlyTime == "" {
-		s.NightlyTime = "22:00"
+	s.NightlyTime = normalizeTime(s.NightlyTime, "22:00")
+	s.ReminderMorning = normalizeTime(s.ReminderMorning, "09:00")
+	s.ReminderEvening = normalizeTime(s.ReminderEvening, "20:00")
+	s.FeedBriefTime = normalizeTime(s.FeedBriefTime, "08:30")
+	s.ChatAutoTime = normalizeTime(s.ChatAutoTime, "09:00")
+	_, _, hotkeyName, err := hotkey.Parse(s.Hotkey)
+	if err != nil {
+		hotkeyName = "Ctrl+Alt+E"
 	}
-	if s.ReminderMorning == "" {
-		s.ReminderMorning = "09:00"
-	}
-	if s.ReminderEvening == "" {
-		s.ReminderEvening = "20:00"
-	}
+	s.Hotkey = hotkeyName
 	return s
 }
 
@@ -286,21 +307,19 @@ func (a *App) GetSettings() Settings { return a.loadSettings() }
 func (a *App) SaveSettings(s Settings) (Settings, error) {
 	a.settingsMu.Lock()
 	defer a.settingsMu.Unlock()
-	if s.NightlyTime == "" {
-		s.NightlyTime = "22:00"
+	s.NightlyTime = normalizeTime(s.NightlyTime, "22:00")
+	s.ReminderMorning = normalizeTime(s.ReminderMorning, "09:00")
+	s.ReminderEvening = normalizeTime(s.ReminderEvening, "20:00")
+	s.FeedBriefTime = normalizeTime(s.FeedBriefTime, "08:30")
+	s.ChatAutoTime = normalizeTime(s.ChatAutoTime, "09:00")
+	if strings.TrimSpace(s.Hotkey) == "" {
+		s.Hotkey = "Ctrl+Alt+E"
 	}
-	if s.ReminderMorning == "" {
-		s.ReminderMorning = "09:00"
+	_, _, hotkeyName, err := hotkey.Parse(s.Hotkey)
+	if err != nil {
+		return s, fmt.Errorf("热键格式无效：%w", err)
 	}
-	if s.ReminderEvening == "" {
-		s.ReminderEvening = "20:00"
-	}
-	if s.FeedBriefTime == "" {
-		s.FeedBriefTime = "08:30"
-	}
-	if s.ChatAutoTime == "" {
-		s.ChatAutoTime = "09:00"
-	}
+	s.Hotkey = hotkeyName
 	if s.HotIntervalHours <= 0 {
 		s.HotIntervalHours = 2
 	}
@@ -321,6 +340,9 @@ func (a *App) SaveSettings(s Settings) (Settings, error) {
 		a.chatAutoRunner.Update(chatHour, chatMinute, s.ChatAutoEnabled)
 	}
 	a.updateFeedRunner(s)
+	if a.ctx != nil {
+		a.applyHotkey(s.Hotkey)
+	}
 	return a.loadSettings(), nil
 }
 
@@ -517,7 +539,44 @@ func (a *App) toggleAudioCapture() {
 }
 
 func (a *App) registerHotkey() {
-	modifiers, vk := hotkey.CtrlAltE()
+	a.applyHotkey(a.loadSettings().Hotkey)
+}
+
+func (a *App) applyHotkey(value string) {
+	modifiers, vk, normalized, parseErr := hotkey.Parse(value)
+	a.hotkeyOpMu.Lock()
+	defer a.hotkeyOpMu.Unlock()
+	if a.shutdown != nil {
+		select {
+		case <-a.shutdown:
+			return
+		default:
+		}
+	}
+
+	a.mu.Lock()
+	if parseErr == nil && a.hotkey != nil && a.hotkeyKey == normalized {
+		a.captureStatus.Hotkey = normalized
+		a.captureStatus.HotkeyError = ""
+		a.mu.Unlock()
+		return
+	}
+	old := a.hotkey
+	a.hotkey = nil
+	a.hotkeyKey = normalized
+	a.captureStatus.Hotkey = normalized
+	a.captureStatus.HotkeyError = ""
+	a.mu.Unlock()
+	if old != nil {
+		old.Stop()
+	}
+	if parseErr != nil {
+		a.mu.Lock()
+		a.captureStatus.HotkeyError = "热键格式无效：" + parseErr.Error()
+		a.mu.Unlock()
+		return
+	}
+
 	h, err := hotkey.Start(1, modifiers, vk, func() {
 		if _, err := a.ManualScreenshot(); err != nil {
 			a.mu.Lock()
@@ -525,22 +584,51 @@ func (a *App) registerHotkey() {
 			a.mu.Unlock()
 		}
 	})
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	if err != nil {
-		a.mu.Lock()
-		a.captureStatus.Error = err.Error()
-		a.mu.Unlock()
+		a.captureStatus.HotkeyError = err.Error()
+		logging.Warn("全局热键 %s 注册失败：%v", normalized, err)
 		return
 	}
 	a.hotkey = h
+	logging.Info("全局截图热键：%s", normalized)
+}
+
+func (a *App) stopHotkey() {
+	a.hotkeyOpMu.Lock()
+	defer a.hotkeyOpMu.Unlock()
+	a.mu.Lock()
+	h := a.hotkey
+	a.hotkey = nil
+	a.hotkeyKey = ""
+	a.mu.Unlock()
+	if h != nil {
+		h.Stop()
+	}
 }
 
 func (a *App) init() error {
+	a.dbInitMu.Lock()
+	defer a.dbInitMu.Unlock()
+	return a.initLocked()
+}
+
+// initLocked 的调用方必须持有 dbInitMu；连接与幂等迁移全程串行，避免并发首请求重复打开数据库。
+func (a *App) initLocked() error {
 	config.LoadEnvWithBackup(config.RootDir())
-	db, err := store.Connect(config.DBPath())
+	connect := a.connectDB
+	if connect == nil {
+		connect = store.Connect
+	}
+	db, err := connect(config.DBPath())
 	if err != nil {
 		return err
 	}
+	a.mu.Lock()
 	a.db = db
+	a.initErr = ""
+	a.mu.Unlock()
 	a.rebuildLLM()
 	return nil
 }
@@ -625,6 +713,8 @@ type CaptureStatus struct {
 	LastSegment  int64  `json:"last_segment"`
 	LastCaptured string `json:"last_captured"`
 	Error        string `json:"error"`
+	Hotkey       string `json:"hotkey"`
+	HotkeyError  string `json:"hotkey_error"`
 }
 
 // CaptureOptions 启动采集参数。
@@ -647,6 +737,9 @@ type AudioStatus struct {
 
 // StartAudio 启动麦克风录音与 Vosk 实时转写。
 func (a *App) StartAudio(modelPath, source string) (AudioStatus, error) {
+	// 串行化界面、托盘和退出流程的启停，避免并发启动泄漏一个录音会话。
+	a.audioOpMu.Lock()
+	defer a.audioOpMu.Unlock()
 	if err := a.ensureDB(); err != nil {
 		return a.audioStatus, err
 	}
@@ -692,6 +785,8 @@ func (a *App) StartAudio(modelPath, source string) (AudioStatus, error) {
 
 // StopAudio 停止录音。
 func (a *App) StopAudio() AudioStatus {
+	a.audioOpMu.Lock()
+	defer a.audioOpMu.Unlock()
 	a.mu.Lock()
 	rec := a.recorder
 	a.recorder = nil
@@ -733,10 +828,22 @@ type SaveKeyRequest struct {
 }
 
 func (a *App) ensureDB() error {
-	if a.db != nil {
+	a.mu.Lock()
+	db := a.db
+	a.mu.Unlock()
+	if db != nil {
 		return nil
 	}
-	return a.init()
+	a.dbInitMu.Lock()
+	defer a.dbInitMu.Unlock()
+	// 等待另一个首次请求完成迁移后再次检查，不能重复覆盖并泄漏旧连接。
+	a.mu.Lock()
+	db = a.db
+	a.mu.Unlock()
+	if db != nil {
+		return nil
+	}
+	return a.initLocked()
 }
 
 func today() time.Time {
@@ -1321,41 +1428,59 @@ func newScreenEngine(engineName, dir string, noMkldnn bool) (interface {
 // StartCapture 启动屏幕采集。
 func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
 	if err := a.ensureDB(); err != nil {
-		return a.captureStatus, err
+		return a.CaptureState(), err
 	}
+	// 引擎启动可能耗时数秒，用独立操作锁防止重复启动，状态锁只保护短时读写。
+	a.captureOpMu.Lock()
+	defer a.captureOpMu.Unlock()
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	if a.captureCancel != nil {
-		return a.captureStatus, nil
+		status := a.captureStatus
+		a.mu.Unlock()
+		return status, nil
 	}
+	a.mu.Unlock()
+
 	engineName, dir, err := resolveScreenEngine(opt.Engine)
 	if err != nil {
-		return a.captureStatus, err
+		return a.CaptureState(), err
 	}
 	engine, localEngine, err := newScreenEngine(engineName, dir, opt.NoMkldnn)
 	if err != nil {
-		return a.captureStatus, err
+		return a.CaptureState(), err
 	}
 	interval := opt.Interval
 	if interval <= 0 {
 		interval = 2
 	}
+	a.mu.Lock()
+	db := a.db
+	a.mu.Unlock()
 	reader := &capture.Reader{
-		DB: a.db, OCREngine: engine,
+		DB: db, OCREngine: engine,
 		Exclusions: capture.LoadExclusions("", nil, nil),
 		DryRun:     opt.DryRun, Interval: time.Duration(interval) * time.Second,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	a.mu.Lock()
+	a.captureSeq++
+	seq := a.captureSeq
 	a.captureCancel = cancel
 	a.ocrEngine = localEngine
 	a.captureStatus = CaptureStatus{
 		Running: true, Backend: engineName, Engine: engineName, Interval: interval,
 	}
-	tray.SetTooltip("AI 记忆增强伙伴 · 正在采集（" + a.captureStatus.Backend + "）")
+	status := a.captureStatus
+	a.mu.Unlock()
+	tray.SetTooltip("AI 记忆增强伙伴 · 正在采集（" + status.Backend + "）")
 	go a.refreshTray()
 	go func() {
 		_ = reader.Run(ctx, func(status string, result *capture.IngestResult) {
 			a.mu.Lock()
+			defer a.mu.Unlock()
+			if seq != a.captureSeq {
+				return
+			}
 			a.captureStatus.LastStatus = status
 			a.captureStatus.LastCaptured = time.Now().Format("15:04:05")
 			if result != nil {
@@ -1367,31 +1492,44 @@ func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
 					a.captureStatus.Error = ""
 				}
 			}
-			a.mu.Unlock()
 		})
-		a.mu.Lock()
-		a.captureStatus.Running = false
-		a.mu.Unlock()
+		a.finishCapture(seq)
 	}()
-	return a.captureStatus, nil
+	return status, nil
+}
+
+func (a *App) finishCapture(seq uint64) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if seq == a.captureSeq {
+		a.captureStatus.Running = false
+	}
 }
 
 // StopCapture 停止屏幕采集。
 func (a *App) StopCapture() CaptureStatus {
+	a.captureOpMu.Lock()
+	defer a.captureOpMu.Unlock()
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.captureCancel != nil {
-		a.captureCancel()
-		a.captureCancel = nil
-	}
-	if a.ocrEngine != nil {
-		a.ocrEngine.Close()
-		a.ocrEngine = nil
-	}
+	a.captureSeq++ // 使旧采集循环的迟到回调失效，不能覆盖下一次启动的状态
+	cancel := a.captureCancel
+	engine := a.ocrEngine
+	a.captureCancel = nil
+	a.ocrEngine = nil
 	a.captureStatus.Running = false
+	status := a.captureStatus
+	a.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if engine != nil {
+		// Close 可能等待正在执行的 OCR；不能同时卡住所有状态查询。
+		engine.Close()
+	}
 	tray.SetTooltip("AI 记忆增强伙伴 · 采集已暂停")
 	go a.refreshTray()
-	return a.captureStatus
+	return status
 }
 
 // CaptureState 返回采集状态。
@@ -1409,6 +1547,8 @@ func (a *App) ManualScreenshot() (capture.IngestResult, error) {
 	if err := a.ensureDB(); err != nil {
 		return capture.IngestResult{}, err
 	}
+	a.captureOpMu.Lock()
+	defer a.captureOpMu.Unlock()
 	a.mu.Lock()
 	running := a.ocrEngine
 	a.mu.Unlock()
@@ -1864,11 +2004,9 @@ func (a *App) Quit() {
 		// 直连读取的解密副本必须随进程退出删除，不能只依赖用户点「断开」。
 		a.QQClose()
 		a.WeChatClose()
+		a.CancelChatScan()
 		a.StopCapture()
-		if a.hotkey != nil {
-			a.hotkey.Stop()
-			a.hotkey = nil
-		}
+		a.stopHotkey()
 		if a.nightlyRunner != nil {
 			a.nightlyRunner.Stop()
 		}
@@ -1880,10 +2018,7 @@ func (a *App) Quit() {
 			a.feedRunner.Stop()
 		}
 		a.feedMu.Unlock()
-		if a.recorder != nil {
-			a.recorder.Stop()
-			a.recorder = nil
-		}
+		a.StopAudio()
 		if a.embedder != nil {
 			a.embedder.Stop()
 		}
@@ -2670,6 +2805,14 @@ func (a *App) restoreFromBackup(path, passphrase string) (RestoreResult, error) 
 	if a.embedder != nil {
 		a.embedder.Stop()
 	}
+
+	// 关闭、替换、重开必须是一个初始化临界区；否则其他请求可能在替换途中重开旧库。
+	a.dbInitMu.Lock()
+	defer a.dbInitMu.Unlock()
+	a.mu.Lock()
+	db = a.db
+	a.db = nil
+	a.mu.Unlock()
 	if db != nil {
 		_ = db.Close()
 	}
@@ -2677,15 +2820,14 @@ func (a *App) restoreFromBackup(path, passphrase string) (RestoreResult, error) 
 	_ = os.Remove(dbPath + "-wal")
 	_ = os.Remove(dbPath + "-shm")
 	if err := os.Rename(tmp, dbPath); err != nil {
-		if initErr := a.init(); initErr != nil {
+		if initErr := a.initLocked(); initErr != nil {
 			logging.Error("恢复失败且重新打开原库失败：%v", initErr)
 		}
 		return RestoreResult{}, fmt.Errorf("替换数据库失败: %w", err)
 	}
-	if err := a.init(); err != nil {
+	if err := a.initLocked(); err != nil {
 		return RestoreResult{}, fmt.Errorf("恢复后打开数据库失败: %w", err)
 	}
-	a.rebuildLLM()
 	a.invalidateVectorCache()
 	memory.InvalidateSearchCache()
 	var nodes int

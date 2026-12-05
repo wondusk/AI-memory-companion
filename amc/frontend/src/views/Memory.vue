@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onMounted, reactive, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { api, formatError } from '../api'
 import { localDate } from '../date'
 import AppIcon from '../components/AppIcon.vue'
@@ -20,6 +20,7 @@ const pendingSegments = ref(0)
 const aiInstruction = ref('')
 const form = reactive({ title: '', content: '', summary: '', type: 'fact', importance: 0.5, status: 'active', due_at: '' })
 let selectSeq = 0
+let listSeq = 0
 
 const typeLabel = { fact: '事实', event: '事件', person: '人物', concept: '概念', todo: '待办', day: '日程' }
 const typeFilters = [
@@ -56,34 +57,44 @@ const visible = computed(() => ordered.value.slice(0, pageSize.value))
 function showMore() { pageSize.value += 300 }
 
 async function load() {
+  const seq = ++listSeq
   loading.value = true
   try {
-    nodes.value = ((await api.listNodes()) || []).filter(n => n.type !== 'day')
+    const list = ((await api.listNodes()) || []).filter(n => n.type !== 'day')
+    if (seq !== listSeq) return
+    nodes.value = list
     searched.value = false
     pageSize.value = 300
-    if (!selected.value && nodes.value.length) select(nodes.value[0])
-    api.stats().then((s) => { pendingSegments.value = s?.pending_segments || 0 }).catch(() => {})
+    if (!selected.value && list.length) select(list[0])
+    api.stats().then((s) => {
+      if (seq === listSeq) pendingSegments.value = s?.pending_segments || 0
+    }).catch(() => {})
   } catch (err) {
-    notify(formatError(err), 'error')
+    if (seq === listSeq) notify(formatError(err), 'error')
   } finally {
-    loading.value = false
+    if (seq === listSeq) loading.value = false
   }
 }
 
 async function deepSearch(e) {
   if (e?.isComposing || e?.keyCode === 229) return
-  if (!query.value.trim()) { await load(); return }
+  const text = query.value.trim()
+  if (!text) { await load(); return }
+  const seq = ++listSeq
   loading.value = true
   try {
-    nodes.value = ((await api.searchNodes(query.value.trim(), 200)) || []).filter(n => n.type !== 'day')
+    const list = ((await api.searchNodes(text, 200)) || []).filter(n => n.type !== 'day')
+    if (seq !== listSeq) return
+    nodes.value = list
     searched.value = true
     pageSize.value = 300
     selected.value = null
     detail.value = null
+    selectSeq += 1
   } catch (err) {
-    notify(formatError(err), 'error')
+    if (seq === listSeq) notify(formatError(err), 'error')
   } finally {
-    loading.value = false
+    if (seq === listSeq) loading.value = false
   }
 }
 
@@ -239,6 +250,10 @@ onMounted(async () => {
 })
 
 watch(focusNode, consumeFocus)
+onBeforeUnmount(() => {
+  listSeq += 1
+  selectSeq += 1
+})
 </script>
 
 <template>

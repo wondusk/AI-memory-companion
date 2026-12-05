@@ -1,6 +1,7 @@
 <script setup>
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, formatError } from '../api'
+import { getStored, setStored } from '../storage'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
@@ -13,6 +14,7 @@ const refreshing = ref(false)
 const picks = ref([])
 const showPicks = ref(false)
 const multiOnly = ref(false)
+let itemsSeq = 0
 
 const enabled = computed(() => platforms.value.filter((p) => p.enabled))
 const current = computed(() => platforms.value.find((p) => p.key === active.value) || null)
@@ -22,7 +24,7 @@ async function loadPlatforms() {
   try {
     platforms.value = (await api.hotPlatforms()) || []
     if (!active.value && platforms.value.length) {
-      const saved = localStorage.getItem(HOT_PLATFORM_KEY)
+      const saved = getStored(HOT_PLATFORM_KEY)
       const hit = saved ? platforms.value.find((p) => p.key === saved) : null
       const first = platforms.value.find((p) => p.enabled) || platforms.value[0]
       active.value = hit ? hit.key : first.key
@@ -33,21 +35,27 @@ async function loadPlatforms() {
 }
 
 async function loadItems() {
-  if (!active.value) return
+  const platform = active.value
+  if (!platform) return
+  const seq = ++itemsSeq
   loading.value = true
   try {
-    items.value = (await api.hotItems(active.value)) || []
+    const result = (await api.hotItems(platform)) || []
+    // 慢请求可能在新平台之后返回，旧结果不能覆盖当前列表或加载状态。
+    if (seq !== itemsSeq || platform !== active.value) return
+    items.value = result
   } catch (err) {
+    if (seq !== itemsSeq) return
     notify(formatError(err), 'error')
     items.value = []
   } finally {
-    loading.value = false
+    if (seq === itemsSeq) loading.value = false
   }
 }
 
 async function selectPlatform(key) {
   active.value = key
-  try { localStorage.setItem(HOT_PLATFORM_KEY, key) } catch (_) {}
+  setStored(HOT_PLATFORM_KEY, key)
   await loadItems()
 }
 
@@ -135,8 +143,12 @@ function statusPill(p) {
 }
 
 function heatText(h) {
-  const n = Number(h)
-  if (!h || Number.isNaN(n)) return ''
+  if (h === null || h === undefined) return ''
+  const raw = String(h).trim()
+  if (!raw) return ''
+  const n = Number(raw)
+  // 各平台既可能返回数值，也可能直接返回“120万”“热度飙升”等文本。
+  if (Number.isNaN(n)) return raw
   if (n >= 100000000) return (n / 100000000).toFixed(1) + ' 亿'
   if (n >= 10000) return (n / 10000).toFixed(1) + ' 万'
   return String(n)
@@ -146,6 +158,7 @@ onMounted(async () => {
   await loadPlatforms()
   await loadItems()
 })
+onBeforeUnmount(() => { itemsSeq += 1 })
 </script>
 
 <template>

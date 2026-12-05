@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -68,6 +70,18 @@ func (a *App) chatEngine() (interface {
 	return created, closer, nil
 }
 
+// CancelChatScan 取消当前滚动读取；没有正在运行的扫描时返回 false。
+func (a *App) CancelChatScan() bool {
+	a.mu.Lock()
+	cancel := a.chatScanCancel
+	a.mu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
+}
+
 // ChatScanPreview 对当前前台聊天窗口做滚动 OCR，返回按重要度筛选后的候选消息（不写库）。
 //
 // 调用前请先把微信/QQ 会话窗口切到前台；本方法自身不切窗口。
@@ -75,6 +89,22 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 	if err := a.ensureDB(); err != nil {
 		return ChatScanResult{}, err
 	}
+	if !a.chatScanOpMu.TryLock() {
+		return ChatScanResult{}, fmt.Errorf("已有聊天读取正在进行，请先取消或等待完成")
+	}
+	defer a.chatScanOpMu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	a.mu.Lock()
+	a.chatScanPage = 0
+	a.chatScanCancel = cancel
+	a.mu.Unlock()
+	defer func() {
+		cancel()
+		a.mu.Lock()
+		a.chatScanCancel = nil
+		a.mu.Unlock()
+	}()
+
 	if maxPages <= 0 {
 		maxPages = 30
 	}
@@ -86,6 +116,9 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 		return ChatScanResult{}, err
 	}
 	defer closeEngine()
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return ChatScanResult{}, fmt.Errorf("聊天读取已取消")
+	}
 
 	info, err := capture.ForegroundWindowInfo()
 	if err != nil {
@@ -98,16 +131,16 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 		return ChatScanResult{}, fmt.Errorf("当前前台是本应用；请切到微信/QQ 的聊天窗口后再试")
 	}
 
-	scan := &capture.ScrollScan{OCREngine: engine, MinChars: 6}
+	scan := &capture.ScrollScan{Ctx: ctx, OCREngine: engine, MinChars: 6}
 	scan.Callback = func(page int, _ string, _ bool) {
 		a.mu.Lock()
 		a.chatScanPage = page
 		a.mu.Unlock()
 	}
-	a.mu.Lock()
-	a.chatScanPage = 0
-	a.mu.Unlock()
 	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: maxPages, DryRun: true, RestoreBottom: true, ContentLeftRatio: 0.3, LastFrames: 2})
+	if errors.Is(err, context.Canceled) {
+		return ChatScanResult{}, fmt.Errorf("聊天读取已取消")
+	}
 	if err != nil {
 		return ChatScanResult{}, err
 	}

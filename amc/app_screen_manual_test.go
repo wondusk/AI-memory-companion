@@ -18,6 +18,20 @@ func TestStatusResultStripsDetail(t *testing.T) {
 	}
 }
 
+func TestFinishCaptureIgnoresStaleLoop(t *testing.T) {
+	a := NewApp()
+	a.captureSeq = 2
+	a.captureStatus.Running = true
+	a.finishCapture(1)
+	if !a.captureStatus.Running {
+		t.Fatal("旧采集循环不能把新一轮采集标记为停止")
+	}
+	a.finishCapture(2)
+	if a.captureStatus.Running {
+		t.Fatal("当前采集循环结束后应更新为停止")
+	}
+}
+
 // 便携版不捆绑 Rapid/Paddle：手动截图（界面按钮、Ctrl+Alt+E、托盘）必须回退系统 OCR，
 // 而不是直接报“没有可用的本地 OCR 引擎”。
 func TestManualScreenshotPortableFallback(t *testing.T) {

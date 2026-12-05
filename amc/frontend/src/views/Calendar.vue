@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, formatError } from '../api'
 import { localDate } from '../date'
 import AppIcon from '../components/AppIcon.vue'
@@ -16,6 +16,8 @@ const selected = ref(localDate(today))
 const dayNodes = ref([])
 const loading = ref(true)
 const nodeLoading = ref(false)
+let monthSeq = 0
+let daySeq = 0
 
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 
@@ -58,30 +60,38 @@ function level(n) {
 }
 
 async function loadMonth() {
+  const seq = ++monthSeq
+  const month = monthKey.value
   loading.value = true
   try {
-    const list = (await api.calendarMonths(monthKey.value)) || []
+    const list = (await api.calendarMonths(month)) || []
+    if (seq !== monthSeq) return
     const map = {}
     for (const d of list) map[d.date] = d
     days.value = map
   } catch (err) {
+    if (seq !== monthSeq) return
     notify(formatError(err), 'error')
     days.value = {}
   } finally {
-    loading.value = false
+    if (seq === monthSeq) loading.value = false
   }
 }
 
 async function loadDay(iso) {
+  const seq = ++daySeq
   selected.value = iso
   nodeLoading.value = true
   try {
-    dayNodes.value = (await api.calendarDayNodes(iso)) || []
+    const list = (await api.calendarDayNodes(iso)) || []
+    if (seq !== daySeq) return
+    dayNodes.value = list
   } catch (err) {
+    if (seq !== daySeq) return
     notify(formatError(err), 'error')
     dayNodes.value = []
   } finally {
-    nodeLoading.value = false
+    if (seq === daySeq) nodeLoading.value = false
   }
 }
 
@@ -113,6 +123,10 @@ const typeLabel = { fact: '事实', event: '事件', person: '人物', concept: 
 onMounted(() => {
   loadMonth()
   loadDay(selected.value)
+})
+onBeforeUnmount(() => {
+  monthSeq += 1
+  daySeq += 1
 })
 </script>
 

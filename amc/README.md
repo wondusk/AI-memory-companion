@@ -68,6 +68,13 @@ powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1
 
 # 测试
 go test ./...
+go vet ./...
+
+# 前端构建与浏览器回归（首次先安装 Chromium：npm run e2e:install）
+cd frontend
+npm ci
+npm run build
+npm run e2e
 ```
 
 依赖：Go 1.26+、Node 20.19+、Wails CLI v2；cgo 构建额外需要 Zig（`winget install -e --id zig.zig`）与 `third_party/vosk/` 下的运行时 DLL（`libvosk.lib` 已不再链接）。
@@ -252,8 +259,10 @@ amc handwriting notes.md --out note.html [--paper lined|grid|plain] [--title 标
 
 - 检索：BM25 预分词倒排索引 + 30 秒缓存（节点写入主动失效）。实测 5,000 节点搜索约 1.6ms，20,000 节点约 6.8ms（首次构建索引约 215ms）。
 - 图谱：只加载当前展示节点的向量、只查询节点之间的边，不再随库大小解码全部 embedding。
-- 数据库：WAL + 4 个连接（`foreign_keys` / `busy_timeout` 通过 DSN 对每个连接生效），夜间整合时界面查询不再长时间排队。
+- 数据库：WAL + 4 个连接（`foreign_keys` / `busy_timeout` 通过 DSN 对每个连接生效），夜间整合时界面查询不再长时间排队；并发首次请求只初始化一次，定时任务防重入且停止后不再启动。
 - 常驻资源：llama-server 空闲 15 分钟自动停止（`AMC_EMBED_IDLE_MIN` 可调）；向量回填只取有限正文、托盘状态不变时不刷新；索引构建复用词频表，分配减半。
+- 截图：PNG 全程使用二进制缓冲，RGBA 哈希直接读取像素，避免字符串转换与逐像素接口开销。
+- 前端：页面与 Markdown/公式引擎按需加载，公式样式不再进入首屏全局 CSS；状态轮询串行执行并在页面卸载后停止。
 
 ## 架构
 

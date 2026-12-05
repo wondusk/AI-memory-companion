@@ -1,6 +1,7 @@
 <script setup>
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
 import { api, formatError } from './api'
+import { getStored, setStored } from './storage'
 import AppIcon from './components/AppIcon.vue'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import Dashboard from './views/Dashboard.vue'
@@ -40,35 +41,33 @@ const THEME_KEYS = THEMES.map((t) => t.key)
 const MODE_KEYS = ['light', 'dark', 'system']
 
 // 一次性迁移：旧版 night 主题 → sage + 深色；旧主题偏好 → 模式；默认玻璃开、圆角 18。
-try {
-  if (localStorage.getItem('amc-theme') === 'night') {
-    localStorage.setItem('amc-theme', 'sage')
-    localStorage.setItem('amc-mode', 'dark')
-  }
-  if (!localStorage.getItem('amc-mode')) {
-    const legacy = localStorage.getItem('amc-theme-pref')
-    if (MODE_KEYS.includes(legacy)) localStorage.setItem('amc-mode', legacy)
-  }
-  if (localStorage.getItem('amc-ui-v') !== '2') {
-    localStorage.setItem('amc-glass', '1')
-    localStorage.setItem('amc-radius', '18')
-    localStorage.setItem('amc-ui-v', '2')
-  }
-} catch (_) {}
+if (getStored('amc-theme') === 'night') {
+  setStored('amc-theme', 'sage')
+  setStored('amc-mode', 'dark')
+}
+if (!getStored('amc-mode')) {
+  const legacy = getStored('amc-theme-pref')
+  if (MODE_KEYS.includes(legacy)) setStored('amc-mode', legacy)
+}
+if (getStored('amc-ui-v') !== '2') {
+  setStored('amc-glass', '1')
+  setStored('amc-radius', '18')
+  setStored('amc-ui-v', '2')
+}
 
 const mode = ref('center')
 
 const themeId = ref((() => {
-  const saved = localStorage.getItem('amc-theme')
+  const saved = getStored('amc-theme')
   return THEME_KEYS.includes(saved) ? saved : 'sage'
 })())
 const colorMode = ref((() => {
-  const saved = localStorage.getItem('amc-mode')
+  const saved = getStored('amc-mode')
   return MODE_KEYS.includes(saved) ? saved : 'system'
 })())
-const glass = ref(localStorage.getItem('amc-glass') !== '0')
+const glass = ref(getStored('amc-glass') !== '0')
 const radius = ref((() => {
-  const n = Number(localStorage.getItem('amc-radius'))
+  const n = Number(getStored('amc-radius', '18'))
   return Number.isFinite(n) ? Math.max(0, Math.min(28, Math.round(n))) : 18
 })())
 
@@ -87,10 +86,10 @@ function applyAppearance() {
   el.style.colorScheme = resolvedDark.value ? 'dark' : 'light'
 }
 watch([themeId, colorMode, systemDark, glass, radius], () => {
-  localStorage.setItem('amc-theme', themeId.value)
-  localStorage.setItem('amc-mode', colorMode.value)
-  localStorage.setItem('amc-glass', glass.value ? '1' : '0')
-  localStorage.setItem('amc-radius', String(radius.value))
+  setStored('amc-theme', themeId.value)
+  setStored('amc-mode', colorMode.value)
+  setStored('amc-glass', glass.value ? '1' : '0')
+  setStored('amc-radius', String(radius.value))
   applyAppearance()
 }, { immediate: true })
 
@@ -234,6 +233,8 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   if (unreadTimer) clearInterval(unreadTimer)
+  if (toastTimer) clearTimeout(toastTimer)
+  if (confirmResolve) confirmResolve(false)
   document.removeEventListener('visibilitychange', onUnreadVisibility)
   window.removeEventListener('keydown', onGlobalKey)
   window.removeEventListener('error', onWindowError)

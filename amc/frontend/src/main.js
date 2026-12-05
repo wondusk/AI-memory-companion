@@ -2,11 +2,19 @@ import {createApp} from 'vue'
 import App from './App.vue'
 import './style.css'
 import './lumen.css'
-import 'katex/dist/katex.min.css'
 import { installMock } from './mock'
 
-if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('mock')) {
-  installMock()
+if (typeof window !== 'undefined') {
+  const params = new URLSearchParams(window.location.search)
+  if (params.has('mock')) {
+    // mockDelay 仅用于验证桌面后端较晚注入时的启动等待逻辑。
+    const delay = Number(params.get('mockDelay') || 0)
+    if (Number.isFinite(delay) && delay > 0) {
+      setTimeout(installMock, Math.min(delay, 5000))
+    } else {
+      installMock()
+    }
+  }
 }
 
 const app = createApp(App)

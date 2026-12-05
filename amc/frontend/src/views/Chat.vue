@@ -1,6 +1,7 @@
 <script setup>
 import { inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, formatError } from '../api'
+import { getStored, setStored } from '../storage'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
@@ -16,7 +17,7 @@ function openCitation(id) {
 const CHAT_KEY = 'amc-chat-messages'
 function loadMessages() {
   try {
-    const v = JSON.parse(sessionStorage.getItem(CHAT_KEY) || '[]')
+    const v = JSON.parse(getStored(CHAT_KEY, '[]', 'sessionStorage'))
     return Array.isArray(v) ? v : []
   } catch (_) {
     return []
@@ -26,7 +27,7 @@ function loadMessages() {
 const messages = ref(loadMessages())
 let saveTimer = null
 function persistMessages() {
-  try { sessionStorage.setItem(CHAT_KEY, JSON.stringify(messages.value)) } catch (_) {}
+  setStored(CHAT_KEY, JSON.stringify(messages.value), 'sessionStorage')
 }
 watch(messages, () => {
   if (saveTimer) clearTimeout(saveTimer)

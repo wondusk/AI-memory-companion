@@ -1,9 +1,11 @@
 package capture
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/bits"
 	"strings"
 	"time"
 	"unsafe"
@@ -76,6 +78,8 @@ type ScrollOptions struct {
 // ScrollScan 对指定窗口做「滚动 + OCR」的历史抓取。
 // 只作用于前台可见的会话窗口；窗口必须保持可见且非最小化。
 type ScrollScan struct {
+	// Ctx 可选；取消后不再滚动或启动下一次 OCR，当前系统调用完成后退出。
+	Ctx       context.Context
 	DB        *sql.DB
 	OCREngine interface {
 		RecognizePNG([]byte) (string, error)
@@ -150,6 +154,18 @@ func sendWheel(x, y int32, delta int) error {
 	return nil
 }
 
+// sleepContext 等待指定时间，取消时立即返回并停止计时器。
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
 // ScrollForWindow 对指定窗口执行滚动 OCR 抓取，直到到达会话开头或超过页数上限。
 func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*ScrollResult, error) {
 	if info.Minimized {
@@ -157,6 +173,13 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 	}
 	if info.Width <= 0 || info.Height <= 0 {
 		return nil, errors.New("窗口尺寸无效")
+	}
+	ctx := s.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	// 准备参数
 	maxPages := opt.MaxPages
@@ -202,8 +225,12 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 	prevSig := uint64(0)
 	noChange := 0
 	seen := map[string]bool{}
+	var combined strings.Builder
 
 	for page := 1; page <= maxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		// 1) 截图（只截内容区，排除左栏会话列表噪声）
 		png, err := CaptureRect(shotX, shotY, shotW, shotH)
 		if err != nil {
@@ -239,10 +266,10 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 				newLineCount++
 				result.Captures = append(result.Captures, ln)
 				result.Chars += len([]rune(ln))
-				if result.Combined != "" {
-					result.Combined += "\n"
+				if combined.Len() > 0 {
+					combined.WriteByte('\n')
 				}
-				result.Combined += ln
+				combined.WriteString(ln)
 			}
 		}
 		if s.Callback != nil {
@@ -272,12 +299,17 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 		if err := sendWheel(int32(cx), int32(cy), -step); err != nil {
 			break
 		}
-		time.Sleep(stepDelay)
+		if err := sleepContext(ctx, stepDelay); err != nil {
+			return result, err
+		}
 		result.Pages = page
 		if page%20 == 0 {
-			time.Sleep(200 * time.Millisecond)
+			if err := sleepContext(ctx, 200*time.Millisecond); err != nil {
+				return result, err
+			}
 		}
 	}
+	result.Combined = combined.String()
 	if result.Pages == 0 {
 		result.Pages = 1
 	}
@@ -285,10 +317,15 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 	// 读完后把视图滚回底部，避免用户回到会话时停在最早的消息处。
 	if opt.RestoreBottom {
 		for i := 0; i < result.Pages+2; i++ {
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
 			if err := sendWheel(int32(cx), int32(cy), step); err != nil {
 				break
 			}
-			time.Sleep(80 * time.Millisecond)
+			if err := sleepContext(ctx, 80*time.Millisecond); err != nil {
+				return result, err
+			}
 		}
 	}
 
@@ -308,10 +345,5 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 
 // popcount64 统计 64 位整数置位个数（海明距离计算）。
 func popcount64(x uint64) int {
-	c := 0
-	for x != 0 {
-		x &= x - 1
-		c++
-	}
-	return c
+	return bits.OnesCount64(x)
 }

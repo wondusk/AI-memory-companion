@@ -2,6 +2,7 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, formatError } from '../api'
 import { localDate } from '../date'
+import { getStored, setStored } from '../storage'
 import AppIcon from '../components/AppIcon.vue'
 
 const notify = inject('notify')
@@ -20,7 +21,7 @@ const busy = ref('')
 const text = ref('')
 const date = ref(localDate())
 const names = ref('')
-const setupDismissed = ref(localStorage.getItem('amc.setup.dismissed') === '1')
+const setupDismissed = ref(getStored('amc.setup.dismissed') === '1')
 
 const now = ref(new Date())
 let clockTimer = null
@@ -108,7 +109,7 @@ function openNode(id) {
 
 function dismissSetup() {
   setupDismissed.value = true
-  localStorage.setItem('amc.setup.dismissed', '1')
+  setStored('amc.setup.dismissed', '1')
 }
 
 onMounted(() => {

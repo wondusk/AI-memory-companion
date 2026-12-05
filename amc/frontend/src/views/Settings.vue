@@ -39,6 +39,7 @@ const models = ref([])
 const modelsLoading = ref(false)
 const modelBusy = ref('')
 let modelTimer = null
+let viewActive = true
 const embedStatus = ref(null)
 const deploy = reactive({ busy: false, engine: '', stage: '', percent: 0 })
 
@@ -52,7 +53,7 @@ const settings = reactive({
   hot_enabled: true, hot_interval_hours: 2,
   chat_auto_enabled: false, chat_auto_time: '09:00', chat_auto_targets: [], chat_auto_use_ai: true, chat_auto_write: false,
   cleanup_policy: 'off', cleanup_targets: ['logs', 'backups'],
-  disable_gpu: false,
+  disable_gpu: false, hotkey: 'Ctrl+Alt+E',
 })
 const keyForm = reactive({ key: '', model: '', base_url: '' })
 const keyTouched = reactive({ model: false, base_url: false })
@@ -122,22 +123,25 @@ function fmtBytes(n) {
 }
 
 async function refreshModels() {
+  if (!viewActive) return
   const wasExtracting = models.value.some(m => m.state === 'extracting')
   modelsLoading.value = true
   try {
-    models.value = (await api.modelCenter()) || []
+    const next = (await api.modelCenter()) || []
+    if (!viewActive) return
+    models.value = next
     if (modelTimer) { clearTimeout(modelTimer); modelTimer = null }
-    const extracting = models.value.some(m => m.state === 'extracting')
+    const extracting = next.some(m => m.state === 'extracting')
     if (extracting) {
       modelTimer = setTimeout(refreshModels, 2500)
-    } else if (wasExtracting) {
+    } else if (wasExtracting && viewActive) {
       // 解压期间不反复扫盘，只在完成时统计一次。
       await loadStorage()
     }
   } catch (err) {
-    notify(formatError(err), 'error')
+    if (viewActive) notify(formatError(err), 'error')
   } finally {
-    modelsLoading.value = false
+    if (viewActive) modelsLoading.value = false
   }
 }
 
@@ -345,7 +349,8 @@ async function downloadSpeech() {
 
 async function savePrefs(extra = {}) {
   try {
-    await api.saveSettings({ ...settings, ...extra })
+    const saved = await api.saveSettings({ ...settings, ...extra })
+    if (saved) Object.assign(settings, saved)
     notify('设置已保存', 'ok')
   } catch (err) {
     notify(formatError(err), 'error')
@@ -1012,6 +1017,7 @@ async function quitApp() {
 }
 
 onMounted(() => {
+  viewActive = true
   refreshAll()
   loadFeeds()
   loadMuted()
@@ -1019,6 +1025,7 @@ onMounted(() => {
   if (window.runtime?.EventsOn) window.runtime.EventsOn('ocr-progress', onOCRProgress)
 })
 onBeforeUnmount(() => {
+  viewActive = false
   if (window.runtime?.EventsOff) window.runtime.EventsOff('ocr-progress')
   if (modelTimer) clearTimeout(modelTimer)
 })
@@ -1308,6 +1315,17 @@ onBeforeUnmount(() => {
             <label class="row small" style="gap:6px"><input v-model="settings.nightly_enabled" type="checkbox" /> 每天自动运行</label>
             <input v-model="settings.nightly_time" type="time" style="width:130px" />
             <button class="btn sm" @click="saveSchedule">保存</button>
+          </div>
+          <div class="divider"></div>
+          <div class="row between wrap">
+            <div>
+              <div class="small" style="font-weight:700">全局截图热键</div>
+              <div class="small muted">默认 Ctrl+Alt+E；支持 Ctrl / Alt / Shift 与字母、数字、F1–F24。保存后立即生效。</div>
+            </div>
+            <div class="row" style="gap:8px">
+              <input v-model="settings.hotkey" style="width:170px" aria-label="全局截图热键" placeholder="Ctrl+Alt+E" @keyup.enter="savePrefs()" />
+              <button class="btn sm" @click="savePrefs()">保存</button>
+            </div>
           </div>
           <div class="divider"></div>
           <div class="row between wrap">

@@ -4,16 +4,18 @@ package hotkey
 import (
 	"fmt"
 	"runtime"
+	"strconv"
+	"strings"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
 
 var (
-	user32               = windows.NewLazySystemDLL("user32.dll")
-	procRegisterHotKey   = user32.NewProc("RegisterHotKey")
-	procUnregisterHotKey = user32.NewProc("UnregisterHotKey")
-	procGetMessage       = user32.NewProc("GetMessageW")
+	user32                = windows.NewLazySystemDLL("user32.dll")
+	procRegisterHotKey    = user32.NewProc("RegisterHotKey")
+	procUnregisterHotKey  = user32.NewProc("UnregisterHotKey")
+	procGetMessage        = user32.NewProc("GetMessageW")
 	procPostThreadMessage = user32.NewProc("PostThreadMessageW")
 )
 
@@ -86,4 +88,77 @@ func (h *Hotkey) Stop() {
 // CtrlAltE 返回 Ctrl+Alt+E 的修饰符与虚拟键码。
 func CtrlAltE() (uint32, uint32) {
 	return ModControl | ModAlt, 0x45
+}
+
+// Parse 解析并规范化全局热键，例如 ctrl+alt+e → Ctrl+Alt+E。
+// 为避免误触，至少要求一个 Ctrl/Alt/Shift 修饰键和一个普通按键。
+func Parse(value string) (modifiers, vk uint32, normalized string, err error) {
+	keyName := ""
+	for _, part := range strings.Split(value, "+") {
+		token := strings.ToLower(strings.TrimSpace(part))
+		switch token {
+		case "ctrl", "control":
+			modifiers |= ModControl
+		case "alt":
+			modifiers |= ModAlt
+		case "shift":
+			modifiers |= ModShift
+		case "":
+			return 0, 0, "", fmt.Errorf("热键中存在空白按键")
+		default:
+			if keyName != "" {
+				return 0, 0, "", fmt.Errorf("热键只能包含一个普通按键")
+			}
+			keyName = token
+			vk, err = virtualKey(token)
+			if err != nil {
+				return 0, 0, "", err
+			}
+		}
+	}
+	if modifiers == 0 || keyName == "" {
+		return 0, 0, "", fmt.Errorf("热键需同时包含修饰键（Ctrl/Alt/Shift）和普通按键")
+	}
+	names := make([]string, 0, 4)
+	if modifiers&ModControl != 0 {
+		names = append(names, "Ctrl")
+	}
+	if modifiers&ModAlt != 0 {
+		names = append(names, "Alt")
+	}
+	if modifiers&ModShift != 0 {
+		names = append(names, "Shift")
+	}
+	names = append(names, displayKey(keyName))
+	return modifiers, vk, strings.Join(names, "+"), nil
+}
+
+func virtualKey(key string) (uint32, error) {
+	if len(key) == 1 && ((key[0] >= 'a' && key[0] <= 'z') || (key[0] >= '0' && key[0] <= '9')) {
+		return uint32(strings.ToUpper(key)[0]), nil
+	}
+	if strings.HasPrefix(key, "f") {
+		n, err := strconv.Atoi(strings.TrimPrefix(key, "f"))
+		if err == nil && n >= 1 && n <= 24 {
+			return uint32(0x70 + n - 1), nil
+		}
+	}
+	keys := map[string]uint32{
+		"space": 0x20, "home": 0x24, "end": 0x23,
+		"insert": 0x2d, "delete": 0x2e, "printscreen": 0x2c,
+	}
+	if vk, ok := keys[key]; ok {
+		return vk, nil
+	}
+	return 0, fmt.Errorf("不支持的热键按键：%s", key)
+}
+
+func displayKey(key string) string {
+	if len(key) == 1 {
+		return strings.ToUpper(key)
+	}
+	if strings.HasPrefix(key, "f") {
+		return strings.ToUpper(key)
+	}
+	return strings.ToUpper(key[:1]) + key[1:]
 }

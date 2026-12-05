@@ -17,6 +17,8 @@ type Runner struct {
 	stop     chan struct{}
 	stopOnce sync.Once
 	started  bool
+	running  bool
+	stopped  bool
 }
 
 // New 创建定时器。
@@ -42,6 +44,29 @@ func (r *Runner) Start(fn func()) {
 	go r.loop()
 }
 
+// tryStart 启动一次任务；同一 Runner 的任务不重叠，停止后也不再启动新任务。
+func (r *Runner) tryStart(fn func()) bool {
+	if fn == nil {
+		return false
+	}
+	r.mu.Lock()
+	if r.running || r.stopped {
+		r.mu.Unlock()
+		return false
+	}
+	r.running = true
+	r.mu.Unlock()
+	go func() {
+		defer func() {
+			r.mu.Lock()
+			r.running = false
+			r.mu.Unlock()
+		}()
+		fn()
+	}()
+	return true
+}
+
 func (r *Runner) loop() {
 	for {
 		r.mu.Lock()
@@ -63,9 +88,7 @@ func (r *Runner) loop() {
 		timer := time.NewTimer(delay)
 		select {
 		case <-timer.C:
-			if fn != nil {
-				go fn()
-			}
+			r.tryStart(fn)
 		case <-r.wake:
 			timer.Stop()
 			continue
@@ -103,7 +126,12 @@ func (r *Runner) Update(hour, minute int, enabled bool) {
 
 // Stop 停止循环；可重复调用。
 func (r *Runner) Stop() {
-	r.stopOnce.Do(func() { close(r.stop) })
+	r.stopOnce.Do(func() {
+		r.mu.Lock()
+		r.stopped = true
+		r.mu.Unlock()
+		close(r.stop)
+	})
 }
 
 // ParseTime 解析 "22:00"。
@@ -114,5 +142,3 @@ func ParseTime(value string) (int, int, bool) {
 	}
 	return t.Hour(), t.Minute(), true
 }
-
-

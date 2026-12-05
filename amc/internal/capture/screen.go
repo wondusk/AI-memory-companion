@@ -3,12 +3,12 @@ package capture
 
 import (
 	"amc/internal/config"
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"image"
-	"image/color"
 	"image/png"
 	"math/bits"
 	"os"
@@ -19,7 +19,6 @@ import (
 
 	"golang.org/x/sys/windows"
 
-	"amc/internal/graph"
 	"amc/internal/privacy"
 )
 
@@ -255,18 +254,37 @@ func CaptureRect(x, y, width, height int) ([]byte, error) {
 		img.Pix[i*4+2] = b
 		img.Pix[i*4+3] = 255
 	}
-	var out strings.Builder
-	writer := &stringWriter{&out}
-	if err := png.Encode(writer, img); err != nil {
+	var out bytes.Buffer
+	// PNG 是二进制数据，直接写入 bytes.Buffer，避免 string 与 []byte 之间的两次全量复制。
+	if err := png.Encode(&out, img); err != nil {
 		return nil, err
 	}
-	return []byte(out.String()), nil
+	return out.Bytes(), nil
 }
 
-type stringWriter struct{ b *strings.Builder }
-
-func (w *stringWriter) Write(p []byte) (int, error) {
-	return w.b.Write(p)
+// tileGraySum 与原 RGBA 加权公式保持一致；截图主路径是 *image.RGBA，
+// 直接读取 Pix 可避免每个像素都经过接口转换，降低大截图哈希的 CPU 开销。
+func tileGraySum(img image.Image, x0, y0, x1, y1 int) int {
+	if rgba, ok := img.(*image.RGBA); ok {
+		sum := 0
+		for y := y0; y < y1; y++ {
+			offset := rgba.PixOffset(x0, y)
+			for x := x0; x < x1; x++ {
+				r, g, b := int(rgba.Pix[offset]), int(rgba.Pix[offset+1]), int(rgba.Pix[offset+2])
+				sum += (299*r + 587*g + 114*b) / 1000
+				offset += 4
+			}
+		}
+		return sum
+	}
+	sum := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			r, g, b, _ := img.At(x, y).RGBA()
+			sum += int((299*int(r>>8) + 587*int(g>>8) + 114*int(b>>8)) / 1000)
+		}
+	}
+	return sum
 }
 
 // AHash 计算 16x16 灰度 aHash。
@@ -286,16 +304,9 @@ func AHash(img image.Image) uint64 {
 			if y1 <= y0 {
 				y1 = y0 + 1
 			}
-			sum, count := 0, 0
-			for yy := y0; yy < y1; yy++ {
-				for xx := x0; xx < x1; xx++ {
-					r, g, bl, _ := img.At(xx, yy).RGBA()
-					sum += int((299*int(r>>8) + 587*int(g>>8) + 114*int(bl>>8)) / 1000)
-					count++
-				}
-			}
+			count := (x1 - x0) * (y1 - y0)
 			if count > 0 {
-				gray[ty*n+tx] = sum / count
+				gray[ty*n+tx] = tileGraySum(img, x0, y0, x1, y1) / count
 			}
 		}
 	}
@@ -315,7 +326,7 @@ func AHash(img image.Image) uint64 {
 
 // Signature 从 PNG 计算 aHash。
 func Signature(pngBytes []byte) (uint64, error) {
-	img, _, err := image.Decode(strings.NewReader(string(pngBytes)))
+	img, _, err := image.Decode(bytes.NewReader(pngBytes))
 	if err != nil {
 		return 0, err
 	}
@@ -646,6 +657,3 @@ func (r *Reader) Run(ctx context.Context, onResult func(status string, result *I
 		}
 	}
 }
-
-var _ = color.RGBA{}
-var _ = graph.ReviewMinImportance

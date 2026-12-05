@@ -1,6 +1,26 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
+
+func TestCancelChatScanCancelsContext(t *testing.T) {
+	a := NewApp()
+	if a.CancelChatScan() {
+		t.Fatal("没有扫描时不应返回 true")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.chatScanCancel = cancel
+	if !a.CancelChatScan() {
+		t.Fatal("运行中的扫描应接受取消")
+	}
+	select {
+	case <-ctx.Done():
+	default:
+		t.Fatal("取消绑定没有关闭扫描 Context")
+	}
+}
 
 // TestChatWritePersistentDedup 验证：同批重复与跨次重复都只入库一次（持久去重基于 segment.chat_meta 指纹）。
 func TestChatWritePersistentDedup(t *testing.T) {

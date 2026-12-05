@@ -48,6 +48,8 @@ const chatSelected = ref([])
 const chatWriteInfo = ref('')
 const chatScanPage = ref(0)
 let chatProgressTimer = null
+let chatProgressSeq = 0
+let chatPreviewSeq = 0
 
 let timer = null
 let polling = false
@@ -228,42 +230,68 @@ function chatSelectNone() {
 }
 
 function stopChatProgress() {
+  chatProgressSeq += 1
   if (chatProgressTimer) {
-    clearInterval(chatProgressTimer)
+    clearTimeout(chatProgressTimer)
     chatProgressTimer = null
   }
 }
 
 function startChatProgress() {
   stopChatProgress()
+  const seq = chatProgressSeq
   chatScanPage.value = 0
-  chatProgressTimer = setInterval(async () => {
+  const poll = async () => {
+    if (seq !== chatProgressSeq) return
     try {
-      chatScanPage.value = await api.chatScanState()
+      const page = await api.chatScanState()
+      if (seq === chatProgressSeq) chatScanPage.value = page
     } catch {
-      /* 忽略轮询错误 */
+      /* 单次轮询失败不打断扫描 */
+    } finally {
+      // 等上次请求结束再计时；序号同时阻止已重启或卸载的旧请求续跑。
+      if (seq === chatProgressSeq) chatProgressTimer = setTimeout(poll, 900)
     }
-  }, 900)
+  }
+  chatProgressTimer = setTimeout(poll, 900)
 }
 
 async function previewChat() {
+  const seq = ++chatPreviewSeq
   busy.value = 'chat'
   chatResult.value = null
   chatWriteInfo.value = ''
   try {
     notify('3 秒后开始滚动读取，请切到微信/QQ 的聊天窗口并保持可见、不要最小化', 'ok')
     await new Promise((resolve) => setTimeout(resolve, 3000))
+    if (seq !== chatPreviewSeq) return
     startChatProgress()
     const res = await api.chatScanPreview(chatPages.value, chatMin.value)
+    if (seq !== chatPreviewSeq) return
     chatResult.value = res
     chatSelected.value = (res.candidates || []).map((c) => c.fingerprint)
     const n = (res.candidates || []).length
     notify(n ? `已识别 ${res.pages} 页，筛出 ${n} 条候选，请勾选后写入` : '没有达到阈值的高价值消息', n ? 'ok' : 'error')
   } catch (err) {
-    notify(formatError(err), 'error')
+    if (seq === chatPreviewSeq) notify(formatError(err), 'error')
   } finally {
-    stopChatProgress()
-    busy.value = ''
+    if (seq === chatPreviewSeq) {
+      stopChatProgress()
+      busy.value = ''
+    }
+  }
+}
+
+async function cancelChatPreview() {
+  if (busy.value !== 'chat') return
+  chatPreviewSeq += 1
+  stopChatProgress()
+  busy.value = ''
+  try {
+    await api.cancelChatScan()
+    notify('已取消聊天读取', 'ok')
+  } catch (err) {
+    notify(formatError(err), 'error')
   }
 }
 
@@ -435,6 +463,10 @@ onMounted(() => {
   document.addEventListener('visibilitychange', onVisibility)
 })
 onBeforeUnmount(() => {
+  if (busy.value === 'chat') {
+    chatPreviewSeq += 1
+    api.cancelChatScan().catch(() => {})
+  }
   stopPolling()
   stopChatProgress()
   document.removeEventListener('visibilitychange', onVisibility)
@@ -478,6 +510,7 @@ onBeforeUnmount(() => {
           <div class="status-line">
             <span v-if="status?.engine" class="pill">{{ status.engine }}</span>
             <span v-if="status?.last_captured" class="pill">最近 {{ status.last_captured }}</span>
+            <span v-if="status?.hotkey" class="pill">热键 {{ status.hotkey }}</span>
             <span class="pill">OCR：{{ ocrLabel }}</span>
           </div>
           <div class="row" style="align-items:flex-end">
@@ -504,6 +537,10 @@ onBeforeUnmount(() => {
             <button class="btn" :disabled="!!busy || !status?.running" @click="stop">停止</button>
             <button class="btn" :disabled="!!busy" @click="shot">手动截图</button>
             <button class="btn ghost" :disabled="!!busy" @click="checkOCR">检查 OCR</button>
+          </div>
+          <div v-if="status?.hotkey_error" class="notice danger">
+            <span class="grow">{{ status.hotkey_error }}。可保留手动截图，或更换全局热键。</span>
+            <button class="btn sm" @click="gotoSettings('automation')">修改热键</button>
           </div>
           <div v-if="!config?.ocr_ready" class="notice warn">
             <AppIcon name="spark" :size="14" />
@@ -549,6 +586,7 @@ onBeforeUnmount(() => {
               <AppIcon v-else name="scan" :size="14" />
               {{ busy === 'chat' ? `读取中… 第 ${chatScanPage} 页` : '预览当前聊天' }}
             </button>
+            <button v-if="busy === 'chat'" class="btn danger" @click="cancelChatPreview">取消</button>
             <button class="btn" :disabled="!!busy || !chatResult || !(chatResult.candidates || []).length" @click="writeChat">
               写入已选（{{ chatSelected.length }}）
             </button>

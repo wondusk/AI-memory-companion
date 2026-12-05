@@ -31,6 +31,7 @@ const settings = {
   hot_enabled: true, hot_interval_hours: 2,
   chat_auto_enabled: false, chat_auto_time: '09:00', chat_auto_targets: [], chat_auto_use_ai: true, chat_auto_write: false,
   cleanup_policy: 'off', cleanup_targets: ['logs', 'backups'],
+  hotkey: 'Ctrl+Alt+E',
 }
 
 const models = [
@@ -129,7 +130,10 @@ const fixtures = {
   FeedFilters: () => [],
   FeedCatalogInfo: () => ({ presets: [], routes: [] }),
   MutedList: () => [],
-  HotPlatforms: () => [{ key: 'weibo', name: '微博', enabled: true, last_run: new Date().toISOString(), error: '' }],
+  HotPlatforms: () => [
+    { key: 'weibo', name: '微博', enabled: true, last_run: new Date().toISOString(), error: '' },
+    { key: 'zhihu', name: '知乎', enabled: true, last_run: '', error: '' },
+  ],
   HotItems: () => [{ platform: 'weibo', name: '微博', rank: 1, external_id: '1', title: '示例热榜条目', url: 'https://example.com/hot', summary: '', heat: '120万', fetched_at: iso(0), score: 0.7, reason: '' }],
   HotAll: () => [],
   TodayIntegrated: () => [],

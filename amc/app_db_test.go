@@ -1,9 +1,13 @@
 package main
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"amc/internal/backup"
 	"amc/internal/config"
@@ -24,6 +28,48 @@ func newTestApp(t *testing.T) *App {
 		}
 	})
 	return a
+}
+
+func TestEnsureDBConcurrentInitializesOnce(t *testing.T) {
+	t.Setenv("AMC_HOME", t.TempDir())
+	t.Setenv("AMC_NO_ENV_RESTORE", "1")
+	a := NewApp()
+	var calls atomic.Int32
+	connect := a.connectDB
+	a.connectDB = func(path string) (*sql.DB, error) {
+		calls.Add(1)
+		// 放大旧实现中“都看到 nil、都打开数据库”的竞态窗口。
+		time.Sleep(25 * time.Millisecond)
+		return connect(path)
+	}
+	t.Cleanup(func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if a.db != nil {
+			_ = a.db.Close()
+		}
+	})
+
+	const workers = 12
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer wg.Done()
+			if err := a.ensureDB(); err != nil {
+				errs <- err
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("ensureDB: %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("并发首次请求只应打开一次数据库，实际 %d 次", got)
+	}
 }
 
 func TestAutoBackupDailyCreatesOnePerDay(t *testing.T) {

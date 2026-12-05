@@ -3,6 +3,7 @@ import { computed } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import katex from 'katex'
+import 'katex/dist/katex.min.css'
 import { api } from '../api'
 
 const props = defineProps({
@@ -16,7 +17,8 @@ function renderMath(text) {
   const stash = []
   const keep = (html) => {
     stash.push(html)
-    return `AMCMATHSPANX${stash.length - 1}X`
+    // 使用私有 Unicode 边界，避免普通正文中的占位文本被误替换。
+    return `\uE000AMC-MATH-${stash.length - 1}\uE002`
   }
   let out = text.replace(/\$\$([\s\S]+?)\$\$/g, (_, expr) => {
     try {
@@ -48,8 +50,9 @@ const html = computed(() => {
   if (!src.trim()) return ''
   const { text, stash } = renderMath(src)
   const raw = marked.parse(text)
-  const clean = DOMPurify.sanitize(raw, { ADD_ATTR: ['target'] })
-  return clean.replace(/AMCMATHSPANX(\d+)X/g, (_, i) => stash[Number(i)] || '')
+  const restored = raw.replace(/\uE000AMC-MATH-(\d+)\uE002/g, (_, i) => stash[Number(i)] || '')
+  // 公式 HTML 也必须经过同一白名单，不能先清理 Markdown 再直接注入公式。
+  return DOMPurify.sanitize(restored, { ADD_ATTR: ['target'] })
 })
 </script>
 

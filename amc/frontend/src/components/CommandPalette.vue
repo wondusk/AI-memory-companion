@@ -9,6 +9,8 @@ const items = ref([])
 const active = ref(0)
 const loading = ref(false)
 const inputEl = ref(null)
+const listEl = ref(null)
+const prevFocus = document.activeElement
 let seq = 0
 let timer = null
 
@@ -41,6 +43,8 @@ async function run() {
 }
 
 watch(query, () => {
+  // 输入变化立即使旧请求失效，而不是等 140ms 防抖结束后才失效。
+  seq += 1
   if (timer) clearTimeout(timer)
   timer = setTimeout(run, 140)
 })
@@ -53,18 +57,26 @@ function choose(it) {
 
 function onKey(e) {
   if (e.key === 'Escape') {
+    e.preventDefault()
     emit('close')
     return
   }
+  if (e.key === 'Tab') {
+    // 搜索面板使用方向键选择结果，Tab 始终留在搜索框，避免焦点落到底层页面。
+    e.preventDefault()
+    inputEl.value?.focus()
+    return
+  }
+  if (!items.value.length) return
   if (e.key === 'ArrowDown') {
     e.preventDefault()
-    active.value = Math.min(active.value + 1, items.value.length - 1)
+    active.value = (active.value + 1) % items.value.length
     scrollActive()
     return
   }
   if (e.key === 'ArrowUp') {
     e.preventDefault()
-    active.value = Math.max(active.value - 1, 0)
+    active.value = (active.value - 1 + items.value.length) % items.value.length
     scrollActive()
     return
   }
@@ -76,7 +88,7 @@ function onKey(e) {
 
 function scrollActive() {
   nextTick(() => {
-    const el = document.querySelector('.palette-item.is-active')
+    const el = listEl.value?.querySelector('.palette-item.is-active')
     if (el && el.scrollIntoView) el.scrollIntoView({ block: 'nearest' })
   })
 }
@@ -88,7 +100,11 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  seq += 1
   if (timer) clearTimeout(timer)
+  if (prevFocus && typeof prevFocus.focus === 'function') {
+    prevFocus.focus({ preventScroll: true })
+  }
 })
 
 const hasQuery = computed(() => query.value.trim().length > 0)
@@ -96,7 +112,7 @@ const hasQuery = computed(() => query.value.trim().length > 0)
 
 <template>
   <div class="palette-mask" @click.self="emit('close')">
-    <div class="palette" role="dialog" aria-modal="true" aria-label="全局搜索">
+    <div class="palette" role="dialog" aria-modal="true" aria-label="全局搜索" @keydown="onKey">
       <div class="palette-input">
         <AppIcon name="search" :size="16" />
         <input
@@ -105,12 +121,11 @@ const hasQuery = computed(() => query.value.trim().length > 0)
           type="text"
           placeholder="搜索记忆、精选、热榜、聊天、文档，或跳转页面…"
           aria-label="全局搜索"
-          @keydown="onKey"
         />
         <kbd>Esc</kbd>
       </div>
 
-      <div class="palette-list">
+      <div ref="listEl" class="palette-list">
         <div v-if="loading && !items.length" class="palette-empty">搜索中…</div>
         <div v-else-if="!items.length" class="palette-empty">
           {{ hasQuery ? '没有匹配结果' : '输入关键词开始搜索' }}
@@ -182,7 +197,12 @@ const hasQuery = computed(() => query.value.trim().length > 0)
   font-size: 15px;
 }
 .palette-list {
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
   padding: 6px;
 }
 .palette-item {

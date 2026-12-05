@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -20,6 +20,7 @@ const day = ref(todayStr())
 const activeFeed = ref(0)
 const expanded = ref({})
 const busyItem = ref(0)
+let loadSeq = 0
 
 function todayStr() {
   const d = new Date()
@@ -44,35 +45,43 @@ const filtered = computed(() => {
 const hasUnhealthy = computed(() => status.value.some((s) => s.status === 'error' || s.stale))
 
 async function load() {
+  const seq = ++loadSeq
+  const requestDay = day.value
   loading.value = true
   try {
     const [list, feedList, health] = await Promise.all([
-      api.feedItems(day.value, 0, 0),
+      api.feedItems(requestDay, 0, 0),
       api.feeds(),
       api.feedStatus(),
     ])
+    if (seq !== loadSeq) return
     items.value = list || []
     feeds.value = feedList || []
     status.value = health || []
+    if (activeFeed.value && !feeds.value.some(f => f.id === activeFeed.value)) activeFeed.value = 0
   } catch (err) {
-    notify(formatError(err), 'error')
+    if (seq === loadSeq) notify(formatError(err), 'error')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 async function doSearch() {
-  if (!search.value.trim()) {
+  const text = search.value.trim()
+  if (!text) {
     await load()
     return
   }
+  const seq = ++loadSeq
   loading.value = true
   try {
-    items.value = (await api.searchFeedItems(search.value)) || []
+    const list = (await api.searchFeedItems(text)) || []
+    if (seq !== loadSeq) return
+    items.value = list
   } catch (err) {
-    notify(formatError(err), 'error')
+    if (seq === loadSeq) notify(formatError(err), 'error')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -173,6 +182,7 @@ function gotoAddFeed() {
 }
 
 onMounted(load)
+onBeforeUnmount(() => { loadSeq += 1 })
 </script>
 
 <template>

@@ -1,12 +1,25 @@
 // 通过 Wails 注入的 window.go 调用 Go 绑定。
 const bridge = () => (window.go && window.go.main && window.go.main.App) || null
 
-async function call(name, ...args) {
-  const target = bridge()
-  if (!target || typeof target[name] !== 'function') {
-    throw new Error('Wails 绑定尚未就绪，请通过桌面程序运行')
+const BRIDGE_WAIT_MS = 8000
+const BRIDGE_POLL_MS = 40
+
+async function waitForBridge(name) {
+  const deadline = Date.now() + BRIDGE_WAIT_MS
+  for (;;) {
+    const target = bridge()
+    // 返回绑定后的函数，避免异步 Promise 把 Proxy 桥接对象误当作 thenable。
+    if (target && typeof target[name] === 'function') return target[name].bind(target)
+    if (Date.now() >= deadline) {
+      throw new Error('桌面后端尚未就绪，请稍后重试；若持续失败请重启应用')
+    }
+    await new Promise((resolve) => setTimeout(resolve, BRIDGE_POLL_MS))
   }
-  return await target[name](...args)
+}
+
+async function call(name, ...args) {
+  const method = await waitForBridge(name)
+  return await method(...args)
 }
 
 export const api = {
@@ -86,6 +99,7 @@ export const api = {
   manualScreenshot: () => call('ManualScreenshot'),
   chatScanPreview: (maxPages, minScore) => call('ChatScanPreview', maxPages || 30, minScore || 0.3),
   chatScanState: () => call('ChatScanState'),
+  cancelChatScan: () => call('CancelChatScan'),
   chatWriteCandidates: (texts) => call('ChatWriteCandidates', texts),
   chatWriteItems: (items) => call('ChatWriteItems', items),
   chatAutoRun: () => call('RunChatAuto'),

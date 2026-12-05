@@ -1,5 +1,5 @@
 <script setup>
-import { computed, inject, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
@@ -12,6 +12,8 @@ const items = ref([])
 const loading = ref(true)
 const filter = ref('all')
 const busy = ref('')
+let loadSeq = 0
+const markingRead = new Set()
 
 const kindMeta = {
   review: { label: '复习', icon: 'cards' },
@@ -45,14 +47,18 @@ function fmtTime(iso) {
 }
 
 async function load() {
+  const seq = ++loadSeq
+  const unreadOnly = filter.value === 'unread'
   loading.value = true
   try {
-    items.value = (await api.listNotifications(filter.value === 'unread', 200)) || []
+    const list = (await api.listNotifications(unreadOnly, 200)) || []
+    if (seq !== loadSeq) return
+    items.value = list
     if (unreadBadge) unreadBadge.value = unreadCount.value
   } catch (err) {
-    notify(formatError(err), 'error')
+    if (seq === loadSeq) notify(formatError(err), 'error')
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -61,12 +67,16 @@ async function markOne(it) {
     open(it)
     return
   }
+  if (markingRead.has(it.id)) return
+  markingRead.add(it.id)
   try {
     await api.markNotificationsRead([it.id])
     it.read_at = new Date().toISOString()
     if (unreadBadge) unreadBadge.value = unreadCount.value
   } catch (err) {
     notify(formatError(err), 'error')
+  } finally {
+    markingRead.delete(it.id)
   }
   open(it)
 }
@@ -76,6 +86,7 @@ function open(it) {
 }
 
 async function markAll() {
+  if (busy.value) return
   busy.value = 'read'
   try {
     const n = await api.markNotificationsRead([])
@@ -89,6 +100,7 @@ async function markAll() {
 }
 
 async function clearAll() {
+  if (busy.value) return
   busy.value = 'clear'
   try {
     const n = await api.clearNotifications()
@@ -107,6 +119,7 @@ function switchFilter(f) {
 }
 
 onMounted(load)
+onBeforeUnmount(() => { loadSeq += 1 })
 defineExpose({ reload: load })
 </script>
 
