@@ -6,8 +6,10 @@ import (
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/sha512"
 	"database/sql"
+	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
@@ -113,6 +115,119 @@ func TestVerifyAndDecryptQQ(t *testing.T) {
 	if !bytes.HasPrefix(dec, []byte(sqliteHdr)) {
 		t.Fatalf("应还原 SQLite 头，得到 %q", dec[:16])
 	}
+}
+
+// 损坏页不应导致整库解密失败：坏页写零、其余页照常解出，并汇报坏页数。
+func TestDecryptSkipsCorruptedPages(t *testing.T) {
+	dir := t.TempDir()
+	key := bytes.Repeat([]byte{0x5A}, keySize)
+	salt := bytes.Repeat([]byte{0x11}, saltSize)
+
+	var buf bytes.Buffer
+	buf.Write(make([]byte, headerSz))
+	copy(buf.Bytes()[0:headerSz], []byte("QQ_NT DB header"))
+	for pgno := 1; pgno <= 3; pgno++ {
+		plain := make([]byte, pageSize)
+		if pgno == 1 {
+			copy(plain, []byte(sqliteHdr))
+			plain[16], plain[17] = 0x10, 0x00
+			plain[18], plain[19] = 0x01, 0x01
+		}
+		iv := bytes.Repeat([]byte{byte(0x20 + pgno)}, ivSize)
+		buf.Write(encryptQQPage(key, plain, pgno, salt, iv))
+	}
+	raw := buf.Bytes()
+	// 破坏第 2 页密文，使 HMAC 校验失败。
+	page2Off := headerSz + pageSize
+	for i := 0; i < 16; i++ {
+		raw[page2Off+100+i] ^= 0xFF
+	}
+	p := filepath.Join(dir, "nt_msg.db")
+	if err := os.WriteFile(p, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(dir, "out.db")
+	res, err := decryptDatabaseReport(p, out, hexEncode(key))
+	if err != nil {
+		t.Fatalf("坏页不应导致整体失败: %v", err)
+	}
+	if !res.OK || res.TotalPages != 3 || res.BadPages != 1 {
+		t.Fatalf("应统计 1 个坏页，实际 %+v", res)
+	}
+	dec, _ := os.ReadFile(out)
+	if len(dec) != 3*pageSize {
+		t.Fatalf("输出页数不对: %d", len(dec)/pageSize)
+	}
+	if !bytes.HasPrefix(dec, []byte(sqliteHdr)) {
+		t.Fatal("第 1 页应正常还原 SQLite 头")
+	}
+	for _, b := range dec[page2Off-headerSz : page2Off-headerSz+pageSize] {
+		if b != 0 {
+			t.Fatal("坏页应写零")
+		}
+	}
+}
+
+// 非默认页参数（HMAC-SHA256 / reserve 48）也应能识别并解密。
+func TestDecryptFindsAlternateParams(t *testing.T) {
+	dir := t.TempDir()
+	key := bytes.Repeat([]byte{0x33}, keySize)
+	salt := bytes.Repeat([]byte{0x44}, saltSize)
+	p := cipherParams{name: "HMAC-SHA256", macHash: sha512.New, hmac: sha256.New, hmacSz: 32, reserve: 48}
+
+	page := make([]byte, pageSize)
+	iv := bytes.Repeat([]byte{0x55}, ivSize)
+	enc := encryptPageWith(p, key, page, 1, salt, iv)
+	full := append(append([]byte{}, make([]byte, headerSz)...), enc...)
+	dbPath := filepath.Join(dir, "nt_msg.db")
+	if err := os.WriteFile(dbPath, full, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := decryptDatabaseReport(dbPath, filepath.Join(dir, "out.db"), hexEncode(key))
+	if err != nil || !res.OK {
+		t.Fatalf("应识别 SHA256 参数: %v", err)
+	}
+	if res.Params != p.name {
+		t.Fatalf("应命中 %s，实际 %s", p.name, res.Params)
+	}
+	if !verifyKey(key, enc) || quickCheck(key, enc) != quickCheck(key, enc) {
+		t.Fatal("非默认参数也应通过 verifyKey/quickCheck")
+	}
+}
+
+// encryptPageWith 按任意候选参数构造加密页（测试用，逆 decryptPageWith）。
+func encryptPageWith(p cipherParams, encKey, plain []byte, pgno int, salt, iv []byte) []byte {
+	out := make([]byte, pageSize)
+	block, _ := aes.NewCipher(encKey)
+	usable := pageSize - p.reserve
+	var mode cipher.BlockMode
+	if pgno == 1 {
+		copy(out[:saltSize], salt)
+		mode = cipher.NewCBCEncrypter(block, iv)
+		mode.CryptBlocks(out[saltSize:usable], plain[saltSize:usable])
+	} else {
+		mode = cipher.NewCBCEncrypter(block, iv)
+		mode.CryptBlocks(out[:usable], plain[:usable])
+	}
+	copy(out[usable:usable+ivSize], iv)
+	macSalt := make([]byte, len(salt))
+	for i, b := range salt {
+		macSalt[i] = b ^ 0x3a
+	}
+	macKey := pbkdf2.Key(encKey, macSalt, 2, keySize, p.macHash)
+	mac := hmac.New(p.hmac, macKey)
+	if pgno == 1 {
+		mac.Write(out[saltSize : usable+ivSize])
+	} else {
+		mac.Write(out[:usable+ivSize])
+	}
+	var pg [4]byte
+	binary.LittleEndian.PutUint32(pg[:], uint32(pgno))
+	mac.Write(pg[:])
+	copy(out[usable+ivSize:usable+ivSize+p.hmacSz], mac.Sum(nil)[:p.hmacSz])
+	return out
 }
 
 func TestProtoText(t *testing.T) {

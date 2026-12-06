@@ -68,15 +68,21 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 	r := &Reader{dir: tmp, info: details}
 
 	outPath := filepath.Join(tmp, "nt_msg.db")
-	ok, derr := decryptDatabase(msgDB, outPath, msgKey)
-	if derr == nil && ok {
+	res, derr := decryptDatabaseReport(msgDB, outPath, msgKey)
+	if derr == nil && res.OK {
 		// 各库用各自密钥解密；昵称读取失败不影响消息读取。
 		r.names = loadNameBook(target, keys, tmp)
+		if res.BadPages > 0 {
+			emit(fmt.Sprintf("注意：%d/%d 页校验失败已跳过（不影响其余数据）", res.BadPages, res.TotalPages))
+		}
+		if res.Params != "" && res.Params != candidateParams[0].name {
+			emit("已按 " + res.Params + " 参数解密（QQ 版本页参数与默认不同）")
+		}
 	}
 	// 解密后立即清空密钥引用。
 	keys = nil
 	msgKey = ""
-	if derr != nil || !ok {
+	if derr != nil || !res.OK {
 		r.Close()
 		if derr != nil {
 			return nil, derr

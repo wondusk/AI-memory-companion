@@ -12,10 +12,12 @@ import (
 	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha1"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"os"
 	"strings"
 
@@ -29,42 +31,85 @@ const (
 	keySize   = 32
 	saltSize  = 16
 	ivSize    = 16
-	hmacSz    = 20 // HMAC_SHA1 截断 20 字节
-	reserveSz = 48 // 每页末尾保留：16 IV + 20 HMAC + 12 padding
+	hmacSz    = 20 // 默认 HMAC_SHA1 截断 20 字节
+	reserveSz = 48 // 默认每页末尾保留：16 IV + 20 HMAC + 12 padding
 	kdfIter   = 4000
 	sqliteHdr = "SQLite format 3\x00"
 )
 
-// verifyKey 校验 32 字节 encKey 能否解开 page1（HMAC-SHA1）。
-// HMAC 覆盖「密文 + 本页 IV」+ 页号。QQ 的 reserve=48 里有 12 字节 padding，
-// HMAC 可能在页尾，也可能紧随 IV（页尾-padding 处），两种位置都试。
-func verifyKey(encKey, page1 []byte) bool {
-	if len(encKey) != keySize || len(page1) < pageSize {
-		return false
-	}
-	salt := page1[:saltSize]
-	macKey := deriveMACKey(encKey, salt)
-	hmacData := page1[saltSize : pageSize-reserveSz+ivSize]
-	mac := hmac.New(sha1.New, macKey)
-	mac.Write(hmacData)
-	var pgno [4]byte
-	binary.LittleEndian.PutUint32(pgno[:], 1)
-	mac.Write(pgno[:])
-	sum := mac.Sum(nil)[:hmacSz]
-	if hmac.Equal(sum, page1[pageSize-hmacSz:pageSize]) {
-		return true
-	}
-	// 紧随 IV 的位置：IV 之后紧接 HMAC（padding 在页尾）。
-	hmacStart := pageSize - reserveSz + ivSize
-	hmacEnd := hmacStart + hmacSz
-	if hmacEnd > pageSize {
-		return false
-	}
-	return hmac.Equal(sum, page1[hmacStart:hmacEnd])
+// cipherParams 描述一种 SQLCipher 页参数组合。QQNT 不同版本可能更换 HMAC 算法或
+// 每页保留长度（进而改变 IV 位置），硬编码一套会在升级后整库报“密钥不匹配”。
+type cipherParams struct {
+	name    string
+	macHash func() hash.Hash // 派生 MAC 密钥的 KDF 哈希（迭代 2 次）
+	hmac    func() hash.Hash // 页 HMAC 算法
+	hmacSz  int
+	reserve int
 }
 
-// decryptPage 解密单页（pgno==1 时写回 SQLite 头）。只返回前 pageSize-reserve 字节明文。
-func decryptPage(encKey, page []byte, pgno int) ([]byte, error) {
+// candidateParams 按命中概率排序；默认一组与历史 QQNT 一致。
+var candidateParams = []cipherParams{
+	{"SQLCipher3-HMAC-SHA1", sha512.New, sha1.New, 20, 48},
+	{"HMAC-SHA1/SHA1-KDF", sha1.New, sha1.New, 20, 48},
+	{"HMAC-SHA256", sha512.New, sha256.New, 32, 48},
+	{"HMAC-SHA512", sha512.New, sha512.New, 64, 80},
+}
+
+// candidateReserves 返回去重后的 reserve 长度，供扫描热路径的廉价预筛使用。
+func candidateReserves() []int {
+	seen := map[int]bool{}
+	out := make([]int, 0, len(candidateParams))
+	for _, p := range candidateParams {
+		if !seen[p.reserve] {
+			seen[p.reserve] = true
+			out = append(out, p.reserve)
+		}
+	}
+	return out
+}
+
+// matchParams 用 page1 的 HMAC 判定 encKey 属于哪套页参数。
+func matchParams(encKey, page1 []byte) (cipherParams, bool) {
+	if len(encKey) != keySize || len(page1) < pageSize {
+		return cipherParams{}, false
+	}
+	salt := page1[:saltSize]
+	var pgno [4]byte
+	binary.LittleEndian.PutUint32(pgno[:], 1)
+	for _, p := range candidateParams {
+		usable := pageSize - p.reserve
+		if usable-ivSize <= saltSize {
+			continue
+		}
+		macSalt := make([]byte, len(salt))
+		for i, b := range salt {
+			macSalt[i] = b ^ 0x3a
+		}
+		macKey := pbkdf2.Key(encKey, macSalt, 2, keySize, p.macHash)
+		mac := hmac.New(p.hmac, macKey)
+		mac.Write(page1[saltSize : usable+ivSize])
+		mac.Write(pgno[:])
+		sum := mac.Sum(nil)[:p.hmacSz]
+		// QQ 实际布局：IV 后紧随 HMAC，页尾余 padding；也兼容 HMAC 落在页尾的写法。
+		if hmac.Equal(sum, page1[usable+ivSize:usable+ivSize+p.hmacSz]) {
+			return p, true
+		}
+		if hmac.Equal(sum, page1[pageSize-p.hmacSz:pageSize]) {
+			return p, true
+		}
+	}
+	return cipherParams{}, false
+}
+
+// verifyKey 校验 32 字节 encKey 能否解开 page1（任一候选参数命中即可）。
+func verifyKey(encKey, page1 []byte) bool {
+	_, ok := matchParams(encKey, page1)
+	return ok
+}
+
+// decryptPageWith 按给定参数解密单页，只返回前 pageSize-reserve 字节明文。
+func decryptPageWith(p cipherParams, encKey, page []byte, pgno int) ([]byte, error) {
+	reserveSz := p.reserve
 	if len(page) < pageSize {
 		return nil, errors.New("页数据不足 4096 字节")
 	}
@@ -94,67 +139,117 @@ func decryptPage(encKey, page []byte, pgno int) ([]byte, error) {
 	return out, nil
 }
 
+// decryptResult 汇报一次解密的结果，便于调用方提示坏页与命中的参数组合。
+type decryptResult struct {
+	OK         bool
+	Params     string
+	TotalPages int
+	BadPages   int
+}
+
 // decryptDatabase 剥离 headerSz 头，逐页解密到 outPath，并在存在 -wal 时补写有效帧。
+// 任一页 HMAC 校验失败不会整体失败：该页写零并计入坏页，仍可读出其余数据。
 func decryptDatabase(dbPath, outPath string, encKeyHex string) (bool, error) {
+	res, err := decryptDatabaseReport(dbPath, outPath, encKeyHex)
+	return res.OK, err
+}
+
+// decryptDatabaseReport 与 decryptDatabase 相同，额外返回命中参数、总页数与坏页数。
+func decryptDatabaseReport(dbPath, outPath string, encKeyHex string) (decryptResult, error) {
+	var res decryptResult
 	encKey, err := hexDecode(encKeyHex)
 	if err != nil || len(encKey) != keySize {
-		return false, fmt.Errorf("密钥格式非法")
+		return res, fmt.Errorf("密钥格式非法")
 	}
 	info, err := os.Stat(dbPath)
 	if err != nil {
-		return false, err
+		return res, err
 	}
 	if info.Size() < headerSz+pageSize {
-		return false, errors.New("数据库文件过小")
+		return res, errors.New("数据库文件过小")
 	}
 	totalPages := int((info.Size() - headerSz) / pageSize)
+	res.TotalPages = totalPages
 
 	in, err := os.Open(dbPath)
 	if err != nil {
-		return false, err
+		return res, err
 	}
 	defer in.Close()
 
 	page1 := make([]byte, pageSize)
 	if _, err := in.ReadAt(page1, headerSz); err != nil {
-		return false, err
+		return res, err
 	}
-	if !verifyKey(encKey, page1) {
-		return false, fmt.Errorf("密钥不匹配：%s", baseName(dbPath))
+	params, ok := matchParams(encKey, page1)
+	if !ok {
+		return res, fmt.Errorf("密钥不匹配：%s（已尝试 %d 种 SQLCipher 参数；若 QQ 刚升级，可能是页参数变化）",
+			baseName(dbPath), len(candidateParams))
 	}
+	res.Params = params.name
 
 	if err := os.MkdirAll(dirOf(outPath), 0o700); err != nil {
-		return false, err
+		return res, err
 	}
 	out, err := os.OpenFile(outPath, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
 	if err != nil {
-		return false, err
+		return res, err
 	}
 	defer out.Close()
 
 	page := make([]byte, pageSize)
+	zero := make([]byte, pageSize)
 	for pgno := 1; pgno <= totalPages; pgno++ {
 		if _, err := in.ReadAt(page, int64(headerSz+(pgno-1)*pageSize)); err != nil {
-			return false, err
+			return res, err
 		}
-		dec, err := decryptPage(encKey, page, pgno)
+		if pgno > 1 && !pageMACValid(params, encKey, page1[:saltSize], page, pgno) {
+			res.BadPages++
+			if _, err := out.WriteAt(zero, int64(pgno-1)*pageSize); err != nil {
+				return res, err
+			}
+			continue
+		}
+		dec, err := decryptPageWith(params, encKey, page, pgno)
 		if err != nil {
-			return false, err
+			return res, err
 		}
 		if _, err := out.WriteAt(dec, int64(pgno-1)*pageSize); err != nil {
-			return false, err
+			return res, err
 		}
 	}
 
 	// WAL 帧结构与微信不同：头 32 字节、每帧 24 字节头 + 4096 页数据。
 	if _, statErr := os.Stat(dbPath + "-wal"); statErr == nil {
-		_ = decryptWAL(dbPath+"-wal", out, encKey)
+		_ = decryptWAL(dbPath+"-wal", out, encKey, params)
 	}
-	return true, nil
+	res.OK = true
+	return res, nil
+}
+
+// pageMACValid 校验第 pgno 页（pgno>1）的 HMAC。
+func pageMACValid(p cipherParams, encKey, salt, page []byte, pgno int) bool {
+	usable := pageSize - p.reserve
+	if usable <= 0 || len(page) < pageSize {
+		return false
+	}
+	macSalt := make([]byte, len(salt))
+	for i, b := range salt {
+		macSalt[i] = b ^ 0x3a
+	}
+	macKey := pbkdf2.Key(encKey, macSalt, 2, keySize, p.macHash)
+	mac := hmac.New(p.hmac, macKey)
+	mac.Write(page[:usable+ivSize])
+	var pg [4]byte
+	binary.LittleEndian.PutUint32(pg[:], uint32(pgno))
+	mac.Write(pg[:])
+	sum := mac.Sum(nil)[:p.hmacSz]
+	return hmac.Equal(sum, page[usable+ivSize:usable+ivSize+p.hmacSz]) ||
+		hmac.Equal(sum, page[pageSize-p.hmacSz:pageSize])
 }
 
 // decryptWAL 解密 WAL 帧并覆盖到解密后库的对应页。帧结构见 QQ NT。
-func decryptWAL(walPath string, out *os.File, encKey []byte) error {
+func decryptWAL(walPath string, out *os.File, encKey []byte, params cipherParams) error {
 	info, err := os.Stat(walPath)
 	if err != nil {
 		return err
@@ -194,7 +289,7 @@ func decryptWAL(walPath string, out *os.File, encKey []byte) error {
 		if binary.BigEndian.Uint32(fh[8:12]) != salt1 || binary.BigEndian.Uint32(fh[12:16]) != salt2 {
 			continue
 		}
-		dec, err := decryptPage(encKey, ep, int(pgno))
+		dec, err := decryptPageWith(params, encKey, ep, int(pgno))
 		if err != nil {
 			continue
 		}
@@ -204,14 +299,6 @@ func decryptWAL(walPath string, out *os.File, encKey []byte) error {
 }
 
 // ---- 小工具（避免与 wechatdb 重名）----
-
-func deriveMACKey(encKey, salt []byte) []byte {
-	macSalt := make([]byte, len(salt))
-	for i, b := range salt {
-		macSalt[i] = b ^ 0x3a
-	}
-	return pbkdf2.Key(encKey, macSalt, 2, keySize, sha512.New)
-}
 
 func hexDecode(s string) ([]byte, error) {
 	if len(s)%2 != 0 {

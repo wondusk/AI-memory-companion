@@ -246,21 +246,31 @@ func readPage1(dbPath string) ([]byte, error) {
 // quickCheck 用廉价 AES 单块解密 page1 的头部，判断候选密钥解出的明文是否
 // 以合法 SQLite 文件头特征开头（page size=4096 → 0x10 0x00，读写版本 1/1）。
 // 这一步不派生 MAC 密钥，命中率约 1/2^32，可把昂贵 HMAC 校验的调用量降到极低。
+// 各候选参数的 IV 位置不同，逐一尝试，避免只认默认 reserve=48 而漏掉新版本密钥。
 func quickCheck(encKey, page1 []byte) bool {
 	block, err := aes.NewCipher(encKey)
 	if err != nil {
 		return false
 	}
-	iv := page1[pageSize-reserveSz : pageSize-reserveSz+ivSize]
 	var ct, pt [16]byte
 	copy(ct[:], page1[saltSize:saltSize+16])
-	block.Decrypt(pt[:], ct[:])
-	for i := 0; i < 16; i++ {
-		pt[i] ^= iv[i]
+	for _, reserve := range candidateReserves() {
+		ivOff := pageSize - reserve
+		if ivOff < saltSize+16 || ivOff+ivSize > len(page1) {
+			continue
+		}
+		copy(pt[:], ct[:])
+		block.Decrypt(pt[:], pt[:])
+		for i := 0; i < 16; i++ {
+			pt[i] ^= page1[ivOff+i]
+		}
+		// 解出的正是明文页 offset 16 起的头：首字段是页大小 4096（大端 0x10 0x00）。
+		// 读写版本不固定为 1/1——WAL 模式下解密后是 2/2，只校验页大小即可。
+		if pt[0] == 0x10 && pt[1] == 0x00 {
+			return true
+		}
 	}
-	// 解出的正是明文页 offset 16 起的头：首字段是页大小 4096（大端 0x10 0x00）。
-	// 读写版本不固定为 1/1——WAL 模式下解密后是 2/2，只校验页大小即可。
-	return pt[0] == 0x10 && pt[1] == 0x00
+	return false
 }
 
 // scanRegions 分块并行扫描给内存区，为多个数据库分别匹配 32 字节密钥。
