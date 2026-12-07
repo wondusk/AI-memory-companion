@@ -39,6 +39,14 @@ powershell -ExecutionPolicy Bypass -File packaging/build-installer.ps1  # NSIS �
 
 - 产出：`amc/dist/AI-Memory-Companion-Setup-<version>.exe`、`amc/dist/AI-Memory-Companion-<version>-portable.zip`
 - 发版：打 tag `v<version>` → `gh release create`（描述可参考 `docs/RELEASE-*.md`），上传上面两个文件
+- **发布页无需再改**：`site/index.html` 由 `site/assets/site.js` 在页面加载时读取 GitHub Releases，自动更新版本号、
+  渠道（正式版 / 预发布）、两个包的体积与下载直链，并用 Release 正文重排「最近的变化」（只放行
+  标题 / 列表 / `行内代码` / **粗体** / [链接](地址)，正文先整体转义，防 XSS）。所以发版只改
+  `installer.nsi` 的版本号、打 tag、传产物三件事
+- 需要跟着产物命名一起改的地方：产物改名时同步 `site/assets/site.js` 的 `pickAsset()` 正则，
+  以及 `site/index.html` 里的兜底文案（接口限流 / 离线时页面就显示它，不能留旧版本号误导）
+- 发布页调试：`npx serve site` 后打开 `http://localhost:3000`；直接双击 `site/index.html`
+  （`file://`）不会打接口，只会显示兜底内容
 
 ## 约定
 

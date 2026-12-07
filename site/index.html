@@ -49,7 +49,8 @@
           </a>
           <a class="btn" href="https://github.com/wondusk/AI-memory-companion" target="_blank" rel="noreferrer">在 GitHub 查看</a>
         </div>
-        <p class="meta"><span class="dot"></span> v0.3.0 正式版 · Windows 10 / 11 · 安装包 57 MB · 便携版 64 MB</p>
+        <!-- 版本 / 体积由 assets/site.js 从 GitHub Releases 覆盖，这里的内容是接口不可用时的兜底 -->
+        <p class="meta"><span class="dot"></span> v<span data-release="version">0.3.0</span> <span data-release="channel">正式版</span> · Windows 10 / 11 · 安装包 <span data-release-size="setup">57 MB</span> · 便携版 <span data-release-size="portable">64 MB</span></p>
         <div class="tag-row" style="margin-top:22px">
           <span class="tag">Go + Wails</span>
           <span class="tag">Vue 3 · Lumen</span>
@@ -191,12 +192,12 @@
           </div>
           <dl class="facts">
             <div><dt>系统</dt><dd>Windows 10 / 11 · x64</dd></div>
-            <div><dt>大小</dt><dd>约 57 MB</dd></div>
+            <div><dt>大小</dt><dd data-download-size="setup">约 57 MB</dd></div>
             <div><dt>安装位置</dt><dd>%LOCALAPPDATA%</dd></div>
             <div><dt>卸载</dt><dd>应用和功能 / 自带卸载器</dd></div>
           </dl>
           <div class="platform-actions">
-            <a class="btn primary" href="https://github.com/wondusk/AI-memory-companion/releases/download/v0.3.0/AI-Memory-Companion-Setup-0.3.0.exe">下载安装包</a>
+            <a class="btn primary" data-download="setup" href="https://github.com/wondusk/AI-memory-companion/releases/download/v0.3.0/AI-Memory-Companion-Setup-0.3.0.exe">下载安装包</a>
             <a class="btn" href="#release">全部版本</a>
           </div>
         </article>
@@ -210,12 +211,12 @@
           </div>
           <dl class="facts">
             <div><dt>系统</dt><dd>Windows 10 / 11 · x64</dd></div>
-            <div><dt>大小</dt><dd>约 64 MB</dd></div>
+            <div><dt>大小</dt><dd data-download-size="portable">约 64 MB</dd></div>
             <div><dt>数据位置</dt><dd>解压目录内</dd></div>
             <div><dt>适合</dt><dd>U 盘 / 换机器 / 免安装</dd></div>
           </dl>
           <div class="platform-actions">
-            <a class="btn primary" href="https://github.com/wondusk/AI-memory-companion/releases/download/v0.3.0/AI-Memory-Companion-0.3.0-portable.zip">下载便携版</a>
+            <a class="btn primary" data-download="portable" href="https://github.com/wondusk/AI-memory-companion/releases/download/v0.3.0/AI-Memory-Companion-0.3.0-portable.zip">下载便携版</a>
             <a class="btn" href="https://github.com/wondusk/AI-memory-companion/releases" target="_blank" rel="noreferrer">在 GitHub Releases</a>
           </div>
         </article>
@@ -228,7 +229,8 @@
     <div class="wrap">
       <p class="eyebrow">Release notes</p>
       <h2 class="section-title">最近的变化</h2>
-      <div class="release-list">
+      <!-- 这段列表会被 site.js 用真实 Releases 重排；接口不可用时保留内置兜底 -->
+      <div class="release-list" id="release-list">
         <div class="release-item">
           <div class="release-version"><span>0.3.0</span><time>2026-12-06</time></div>
           <div class="release-body">
@@ -265,7 +267,10 @@
           </div>
         </div>
       </div>
-      <a class="text-link strong" href="https://github.com/wondusk/AI-memory-companion/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">查看完整 CHANGELOG →</a>
+      <div class="release-foot">
+        <a class="text-link strong" href="https://github.com/wondusk/AI-memory-companion/blob/main/CHANGELOG.md" target="_blank" rel="noreferrer">查看完整 CHANGELOG →</a>
+        <span class="site-status" id="release-status" data-state="idle" role="status" aria-live="polite">正在同步 GitHub Releases…</span>
+      </div>
     </div>
   </section>
 
@@ -354,5 +359,6 @@
   });
 })();
 </script>
+<script src="assets/site.js" defer></script>
 </body>
 </html>
