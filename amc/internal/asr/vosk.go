@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"amc/internal/vad"
 )
 
 const (
@@ -20,24 +21,90 @@ const (
 func Available() bool { return true }
 
 // TranscribeWAV 把 16 kHz 单声道 16-bit WAV 转成文本。
+// 先用 VAD 切出语音片段，静音段不送识别；片段过短或整段无语音时返回空串。
 func TranscribeWAV(path, modelPath string) (string, error) {
-	pcm, err := readWAV(path, sampleRate)
+	segs, err := TranscribeWAVSegments(path, modelPath, vadSegments)
 	if err != nil {
 		return "", err
+	}
+	texts := make([]string, 0, len(segs))
+	for _, s := range segs {
+		texts = append(texts, s.Text)
+	}
+	return joinText(texts), nil
+}
+
+// SegmentText 是一段语音的识别结果及其在音频中的时间范围。
+type SegmentText struct {
+	StartMs int
+	EndMs   int
+	Text    string
+}
+
+// segmenter 是切分函数，便于测试替换。
+type segmenter func(pcm []byte) [][]byte
+
+// vadSegments 是默认切分：用 vad.Split 的参数化默认配置。
+func vadSegments(pcm []byte) [][]byte {
+	segs := vad.Split(pcm, sampleRate, vad.DefaultConfig())
+	out := make([][]byte, 0, len(segs))
+	for _, s := range segs {
+		out = append(out, s.PCM)
+	}
+	return out
+}
+
+// TranscribeWAVSegments 一边切分一边识别，返回逐段文本（带时间范围）。
+// split 为 nil 时不做切分，整段识别。
+func TranscribeWAVSegments(path, modelPath string, split segmenter) ([]SegmentText, error) {
+	pcm, err := readWAV(path, sampleRate)
+	if err != nil {
+		return nil, err
 	}
 	SetLogLevel(-1)
 	model, err := NewModel(modelPath)
 	if err != nil {
-		return "", fmt.Errorf("加载 Vosk 模型失败：%w", err)
+		return nil, fmt.Errorf("加载 Vosk 模型失败：%w", err)
 	}
 	defer model.Free()
 
+	var chunks [][]byte
+	if split != nil {
+		chunks = split(pcm)
+		if len(chunks) == 0 {
+			return nil, nil
+		}
+	} else {
+		chunks = [][]byte{pcm}
+	}
+
+	var out []SegmentText
+	for _, chunk := range chunks {
+		text, err := transcribeChunk(model, chunk)
+		if err != nil {
+			return nil, err
+		}
+		if text != "" {
+			out = append(out, SegmentText{Text: text})
+		}
+	}
+	return out, nil
+}
+
+func transcribeChunk(model *VoskModel, pcm []byte) (string, error) {
 	rec, err := model.NewRecognizer(float32(sampleRate))
 	if err != nil {
 		return "", fmt.Errorf("创建识别器失败：%w", err)
 	}
 	defer rec.Free()
+	return transcribeChunkBytes(rec, pcm), nil
+}
 
+// transcribeChunkBytes 用已建好的识别器识别一段 PCM（供实时切片复用，避免重复建模型）。
+func transcribeChunkBytes(rec *VoskRecognizer, pcm []byte) string {
+	if rec == nil || len(pcm) == 0 {
+		return ""
+	}
 	var pieces []string
 	step := blockFrames * 2
 	for i := 0; i < len(pcm); i += step {
@@ -50,7 +117,7 @@ func TranscribeWAV(path, modelPath string) (string, error) {
 		}
 	}
 	pieces = append(pieces, resultText(rec.FinalResult()))
-	return joinText(pieces), nil
+	return joinText(pieces)
 }
 
 func resultText(raw string) string {

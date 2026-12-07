@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"amc/internal/agent"
+	"amc/internal/ctxwindow"
 	"amc/internal/llm"
 	"amc/internal/retrieval"
 	"amc/internal/textutil"
@@ -20,7 +21,6 @@ const (
 	chatFallbackMaxTokens = 32768
 	maxChatRounds         = 6
 	chatIndexLimit        = 160
-	maxHistoryMessages    = 10
 	maxCitations          = 12
 )
 
@@ -61,10 +61,28 @@ const chatSystem = `你叫 MemoryCopilot，是用户的长期记忆助手。你�
 - 保留 [人物1]、[手机1] 等脱敏占位符。
 `
 
-// Message 一轮对话。
+// Message 一轮对话。At 仅内部用于上下文窗口的时间过期判定。
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role    string    `json:"role"`
+	Content string    `json:"content"`
+	At      time.Time `json:"-"`
+}
+
+// toWindow / fromWindow 在 memory.Message 与通用窗口消息之间转换。
+func toWindow(msgs []Message) []ctxwindow.Message {
+	out := make([]ctxwindow.Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = ctxwindow.Message{Role: m.Role, Content: m.Content, At: m.At}
+	}
+	return out
+}
+
+func fromWindow(msgs []ctxwindow.Message) []Message {
+	out := make([]Message, len(msgs))
+	for i, m := range msgs {
+		out[i] = Message{Role: m.Role, Content: m.Content, At: m.At}
+	}
+	return out
 }
 
 // Citation 回答引用的节点。
@@ -105,13 +123,14 @@ type ChatAgent struct {
 
 	mu          sync.Mutex
 	history     []Message
+	window      ctxwindow.Window
 	queryVector func(string) []float32
 	vectors     func() map[int64][]float32
 }
 
 // NewChatAgent 创建助手。
 func NewChatAgent(db *sql.DB, client *llm.Client) *ChatAgent {
-	return &ChatAgent{DB: db, Client: client, history: []Message{}, Mode: "thinking"}
+	return &ChatAgent{DB: db, Client: client, history: []Message{}, window: ctxwindow.Default(), Mode: "thinking"}
 }
 
 // SetEmbeddings 注入语义向量回调；未设置时只用 BM25。
@@ -454,7 +473,7 @@ func (a *ChatAgent) ask(message string) (ChatResult, error) {
 	if message == "" {
 		return ChatResult{}, fmt.Errorf("问题不能为空")
 	}
-	a.history = append(a.history, Message{Role: "user", Content: message})
+	a.history = fromWindow(a.window.Append(toWindow(a.history), "user", message, time.Now()))
 
 	index, err := agent.BuildNodeIndex(a.DB, nil, chatIndexLimit, message)
 	if err != nil {
@@ -529,10 +548,7 @@ func (a *ChatAgent) ask(message string) (ChatResult, error) {
 	if err != nil {
 		return ChatResult{}, err
 	}
-	a.history = append(a.history, Message{Role: "assistant", Content: answer})
-	if len(a.history) > 20 {
-		a.history = a.history[len(a.history)-20:]
-	}
+	a.history = fromWindow(a.window.Append(toWindow(a.history), "assistant", answer, time.Now()))
 	return ChatResult{
 		Answer: answer, Citations: citations, Proposals: proposals, Rounds: rounds,
 		Mode: a.Mode, ToolCalls: toolCalls, History: append([]Message(nil), a.history...),
@@ -543,11 +559,9 @@ func (a *ChatAgent) ask(message string) (ChatResult, error) {
 func (a *ChatAgent) payload(message string, index []agent.NodeBrief, toolResults []map[string]any, round int, forceAnswer bool) map[string]any {
 	history := a.history
 	if len(history) > 0 {
-		history = history[:len(history)-1]
+		history = history[:len(history)-1] // 去掉刚追加的当前问题
 	}
-	if len(history) > maxHistoryMessages {
-		history = history[len(history)-maxHistoryMessages:]
-	}
+	history = fromWindow(a.window.Trim(toWindow(history), time.Now()))
 	if toolResults == nil {
 		toolResults = []map[string]any{}
 	}

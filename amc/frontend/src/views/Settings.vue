@@ -51,7 +51,7 @@ const settings = reactive({
   feed_enabled: false, feed_brief_time: '08:30', feed_daily_push: true, feed_use_interest: true,
   interest_topics: [], blocked_topics: [],
   hot_enabled: true, hot_interval_hours: 2,
-  chat_auto_enabled: false, chat_auto_time: '09:00', chat_auto_targets: [], chat_auto_use_ai: true, chat_auto_write: false,
+  chat_auto_enabled: false, chat_auto_time: '09:00', chat_auto_targets: [], chat_auto_use_ai: true, chat_auto_write: false, speech_correct: true,
   cleanup_policy: 'off', cleanup_targets: ['logs', 'backups'],
   disable_gpu: false, hotkey: 'Ctrl+Alt+E',
 })
@@ -1357,6 +1357,18 @@ onBeforeUnmount(() => {
           </div>
           <div class="small muted" style="margin-top:6px">
             注意：到点后会自动读取微信/QQ 本地库（与「微信直连 / QQ 直连」同一风险口径；读取不联网，AI 摘要会把所选文本发给模型服务商）。会话名以应用内会话列表显示名为准。
+          </div>
+          <div class="divider"></div>
+          <div class="row between wrap">
+            <div>
+              <div class="small" style="font-weight:700">语音转写纠错</div>
+              <div class="small muted">录音转写时携带最近几句上下文，修正同音字、专业术语与标点。只做保守修改：数字与英文术语必须保留，长度异常即放弃。需已配置云端模型，未配置时自动跳过。</div>
+            </div>
+            <span class="pill" :class="settings.speech_correct ? 'ok' : ''">{{ settings.speech_correct ? '已开启' : '已关闭' }}</span>
+          </div>
+          <div class="row wrap" style="margin-top:10px">
+            <label class="row small" style="gap:6px"><input v-model="settings.speech_correct" type="checkbox" :disabled="!config?.has_key" /> 转写后成句纠错</label>
+            <span v-if="!config?.has_key" class="small muted">未配置 API Key，纠错不可用</span>
           </div>
           <div class="divider"></div>
           <div class="row between wrap">

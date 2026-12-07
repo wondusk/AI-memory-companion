@@ -29,7 +29,7 @@ const settings = {
   feed_enabled: false, feed_brief_time: '08:30', feed_daily_push: true, feed_use_interest: true,
   interest_topics: ['RAG', '记忆'], blocked_topics: [],
   hot_enabled: true, hot_interval_hours: 2,
-  chat_auto_enabled: false, chat_auto_time: '09:00', chat_auto_targets: [], chat_auto_use_ai: true, chat_auto_write: false,
+  chat_auto_enabled: false, chat_auto_time: '09:00', chat_auto_targets: [], chat_auto_use_ai: true, chat_auto_write: false, speech_correct: true,
   cleanup_policy: 'off', cleanup_targets: ['logs', 'backups'],
   hotkey: 'Ctrl+Alt+E',
 }

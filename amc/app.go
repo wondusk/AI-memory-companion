@@ -43,6 +43,7 @@ import (
 	"amc/internal/privacy"
 	"amc/internal/reminder"
 	"amc/internal/schedule"
+	"amc/internal/transcript"
 	"amc/internal/scheduler"
 	"amc/internal/secret"
 	"amc/internal/store"
@@ -103,6 +104,9 @@ type App struct {
 	embedder       *embed.Manager
 	recorder       asr.Recording
 	audioStatus    AudioStatus
+	// recentSpeech 保存最近若干条语音转写，用于成句纠错时携带上下文。
+	recentSpeechMu sync.Mutex
+	recentSpeech   []string
 	initErr        string
 	modelState     string
 	modelErr       string
@@ -146,6 +150,8 @@ type Settings struct {
 	ChatAutoTargets []string `json:"chat_auto_targets"` // 每行一个：微信:名称 / QQ:名称 / 名称
 	ChatAutoUseAI   bool     `json:"chat_auto_use_ai"`
 	ChatAutoWrite   bool     `json:"chat_auto_write"`
+	// SpeechCorrect 用最近上下文对语音转写做保守纠错（需已配置云端模型）。
+	SpeechCorrect bool `json:"speech_correct"`
 }
 
 // NewApp 创建应用。
@@ -277,7 +283,7 @@ func (a *App) loadSettings() Settings {
 		TodoNotify: true, UpdateCheck: true, SemanticSearch: true, Theme: "system",
 		FeedEnabled: false, FeedBriefTime: "08:30", FeedDailyPush: true, FeedUseInterest: true,
 		HotEnabled: true, HotIntervalHours: 2,
-		ChatAutoEnabled: false, ChatAutoTime: "09:00", ChatAutoUseAI: true,
+		ChatAutoEnabled: false, ChatAutoTime: "09:00", ChatAutoUseAI: true, SpeechCorrect: true,
 		CleanupPolicy: "off", CleanupTargets: []string{"logs", "backups"}, Hotkey: "Ctrl+Alt+E"}
 	if data, err := os.ReadFile(a.settingsPath()); err == nil {
 		_ = json.Unmarshal(data, &s)
@@ -761,6 +767,8 @@ func (a *App) StartAudio(modelPath, source string) (AudioStatus, error) {
 		source = "microphone"
 	}
 	rec, err := asr.StartRecordingSource(source, modelPath, func(kind, text string) {
+		// 先用最近上下文做一次保守纠错（同音字/术语/标点），失败或不合理时保留原文。
+		text = a.correctSpeech(text)
 		result, err := capture.IngestCapturedText(a.db, text, kind,
 			capture.IngestOptions{Dedup: true})
 		a.mu.Lock()
@@ -781,6 +789,35 @@ func (a *App) StartAudio(modelPath, source string) (AudioStatus, error) {
 	a.mu.Unlock()
 	a.refreshTray()
 	return a.audioStatus, nil
+}
+
+// correctSpeech 用最近若干句做保守成句纠错；未配置模型时原样返回。
+// 同时把结果记入上下文窗口，供下一句纠错参考。
+func (a *App) correctSpeech(text string) string {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return text
+	}
+	a.recentSpeechMu.Lock()
+	history := append([]string(nil), a.recentSpeech...)
+	a.recentSpeechMu.Unlock()
+
+	out := text
+	if a.loadSettings().SpeechCorrect {
+		if client := a.llmClient(); client != nil && a.ctx != nil {
+			ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
+			out = transcript.Guard(ctx, client.WithTask("asr_correct"), history, text, transcript.Options{})
+			cancel()
+		}
+	}
+
+	a.recentSpeechMu.Lock()
+	a.recentSpeech = append(a.recentSpeech, out)
+	if len(a.recentSpeech) > 8 {
+		a.recentSpeech = a.recentSpeech[len(a.recentSpeech)-8:]
+	}
+	a.recentSpeechMu.Unlock()
+	return out
 }
 
 // StopAudio 停止录音。
