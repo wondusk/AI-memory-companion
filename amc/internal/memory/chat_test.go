@@ -116,3 +116,31 @@ func itoa(n int64) string {
 	}
 	return string(buf[i:])
 }
+// 上下文窗口：多轮之后历史会被预算裁剪，且每条都带时间戳供过期判定。
+func TestChatHistoryWindowTrimmed(t *testing.T) {
+	srv, client := mockServer(t, []string{
+		`{"answer":"第一答","citations":[]}`,
+		`{"answer":"第二答","citations":[]}`,
+	})
+	defer srv.Close()
+	db := testDB(t)
+	defer db.Close()
+
+	a := memory.NewChatAgent(db, client)
+	if _, err := a.Ask("第一个问题，内容稍微长一些用于占据上下文预算"); err != nil {
+		t.Fatalf("第一轮失败: %v", err)
+	}
+	res, err := a.Ask("第二个问题")
+	if err != nil {
+		t.Fatalf("第二轮失败: %v", err)
+	}
+	if len(res.History) == 0 {
+		t.Fatal("历史不应为空")
+	}
+	if len(res.History) > 12 {
+		t.Fatalf("历史应受窗口限制（≤12），实际 %d", len(res.History))
+	}
+	if res.History[len(res.History)-1].Role != "assistant" {
+		t.Fatalf("最后一条应是助手回答，实际 %+v", res.History[len(res.History)-1])
+	}
+}

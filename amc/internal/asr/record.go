@@ -17,6 +17,7 @@ type Recording interface {
 type sourceDevice struct {
 	device *malgo.Device
 	rec    *VoskRecognizer
+	slicer *streamSlicer
 	kind   string
 }
 
@@ -81,6 +82,13 @@ func StartRecordingSource(source, modelPath string, onText func(kind, text strin
 		cfg.SampleRate = sampleRate
 		cfg.Alsa.NoMMap = 1
 
+		slicer := newStreamSlicer(sampleRate)
+		var leftover []byte // 未凑满一帧的残留，跨回调保留
+		emit := func(pcm []byte) {
+			if text := transcribeChunkBytes(rec, pcm); text != "" && r.onText != nil {
+				go r.onText(kind, text)
+			}
+		}
 		callbacks := malgo.DeviceCallbacks{
 			Data: func(_, input []byte, _ uint32) {
 				if len(input) == 0 {
@@ -91,12 +99,19 @@ func StartRecordingSource(source, modelPath string, onText func(kind, text strin
 					r.mu.Unlock()
 					return
 				}
-				if rec.AcceptWaveform(input) == 1 {
-					text := resultText(rec.Result())
-					if text != "" && r.onText != nil {
-						go r.onText(kind, text)
+				// 按 20ms 帧对齐后再交给断句器，避免半帧被当成整帧。
+				buf := input
+				if len(leftover) > 0 {
+					buf = append(append([]byte{}, leftover...), input...)
+				}
+				frame := slicer.size()
+				usable := len(buf) / frame * frame
+				if usable > 0 {
+					for _, seg := range slicer.push(buf[:usable]) {
+						emit(seg)
 					}
 				}
+				leftover = append(leftover[:0], buf[usable:]...)
 				r.mu.Unlock()
 			},
 		}
@@ -119,7 +134,7 @@ func StartRecordingSource(source, modelPath string, onText func(kind, text strin
 			cleanup()
 			return nil, err
 		}
-		r.devices = append(r.devices, sourceDevice{device: device, rec: rec, kind: kind})
+		r.devices = append(r.devices, sourceDevice{device: device, rec: rec, slicer: slicer, kind: kind})
 	}
 	if len(r.devices) == 0 {
 		ctx.Uninit()
@@ -143,6 +158,13 @@ func (r *Recorder) Stop() {
 	type pending struct{ kind, text string }
 	var texts []pending
 	for _, d := range r.devices {
+		if d.slicer != nil {
+			if tail := d.slicer.flush(); len(tail) > 0 {
+				if text := transcribeChunkBytes(d.rec, tail); text != "" {
+					texts = append(texts, pending{kind: d.kind, text: text})
+				}
+			}
+		}
 		if text := resultText(d.rec.FinalResult()); text != "" {
 			texts = append(texts, pending{kind: d.kind, text: text})
 		}
