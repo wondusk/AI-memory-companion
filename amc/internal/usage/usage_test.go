@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"amc/internal/store"
 )
@@ -21,16 +22,17 @@ func testDB(t *testing.T) *sql.DB {
 
 func TestRecordAndDaily(t *testing.T) {
 	db := testDB(t)
+	day := time.Now().Format("2006-01-02")
 	for _, ev := range []Event{
-		{Date: "2026-12-01", Task: "chat", Model: "m", Input: 10, Output: 5, Calls: 1},
-		{Date: "2026-12-01", Task: "chat", Model: "m", Input: 20, Output: 5, Calls: 1},
-		{Date: "2026-12-01", Task: "nightly", Model: "m", Input: 30, Output: 10, Calls: 1},
+		{Date: day, Task: "chat", Model: "m", Input: 10, Output: 5, Calls: 1},
+		{Date: day, Task: "chat", Model: "m", Input: 20, Output: 5, Calls: 1},
+		{Date: day, Task: "nightly", Model: "m", Input: 30, Output: 10, Calls: 1},
 	} {
 		if err := Record(db, ev); err != nil {
 			t.Fatalf("Record: %v", err)
 		}
 	}
-	rows, err := Since(db, "2026-12-01")
+	rows, err := Since(db, day)
 	if err != nil {
 		t.Fatal(err)
 	}
