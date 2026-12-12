@@ -1,4 +1,4 @@
-// Package store 提供 SQLite 存储层：schema v10、连接与幂等迁移。
+// Package store 提供 SQLite 存储层：schema v11、连接与幂等迁移。
 package store
 
 import (
@@ -16,7 +16,7 @@ const SchemaVersion = 2
 
 // LatestSchemaVersion 是 Go 版迁移后的当前版本。InitDB 每次幂等 ensure 到该版本，
 // 不按 schema_meta.version 跳过，因此可安全打开任何来源（含被别的实现打过高版本号）的旧库。
-const LatestSchemaVersion = 10
+const LatestSchemaVersion = 11
 
 var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS segment (
@@ -168,7 +168,7 @@ func InitDB(db *sql.DB) error {
 	// 所有迁移都是幂等 DDL（CREATE ... IF NOT EXISTS / addColumnIfMissing）。
 	// 这里不再依据 schema_meta.version 跳过：库可能被其他实现（如 Python schema v3）
 	// 打过更高的版本号却缺少 Go 需要的列，按数字跳过会漏建（如 document.archived）。
-	// 每次启动都幂等 ensure 一遍，任何来源的旧库都能补齐到 v10。
+	// 每次启动都幂等 ensure 一遍，任何来源的旧库都能补齐到 v11。
 	steps := []func(*sql.DB) error{
 		migrateV1ToV2,
 		migrateV2ToV3,
@@ -213,6 +213,7 @@ func InitDB(db *sql.DB) error {
 			return addColumnIfMissing(d, "segment", "chat_origin", "TEXT NOT NULL DEFAULT ''")
 		},
 		migrateV9ToV10,
+		migrateV10ToV11,
 	}
 	for _, step := range steps {
 		if err := step(db); err != nil {
@@ -398,6 +399,26 @@ func migrateV9ToV10(db *sql.DB) error {
 	} {
 		if _, err := db.Exec(stmt); err != nil {
 			return fmt.Errorf("通知中心表迁移失败: %w", err)
+		}
+	}
+	return nil
+}
+
+// migrateV10ToV11 增加节点信号表：记录同一事实重复出现与用户反馈，供重要度重算使用。
+func migrateV10ToV11(db *sql.DB) error {
+	for _, stmt := range []string{
+		`CREATE TABLE IF NOT EXISTS node_signal (
+		    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+		    node_id    INTEGER NOT NULL REFERENCES node(id) ON DELETE CASCADE,
+		    kind       TEXT NOT NULL,
+		    delta      REAL NOT NULL DEFAULT 0,
+		    source     TEXT NOT NULL DEFAULT '',
+		    created_at TEXT NOT NULL
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_node_signal_node ON node_signal(node_id, kind)`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("节点信号表迁移失败: %w", err)
 		}
 	}
 	return nil

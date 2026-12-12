@@ -23,9 +23,13 @@ const managerToolsSystem = `你是记忆库管理 agent。输入包含 context�
 node_index。node_index 只有 id/type/title/summary/importance/updated_at，
 没有完整 content；不要假装看过完整内容。
 
+输入还包含 part_candidates：每个 part 按相关度召回的已有节点，带 content 摘录。
+判断 merge / supersede / link 时优先在 part_candidates 里找 target_node_id；
+它们的 node_id 同样可以用于 read_node_details。
+
 工作方式：使用工具，不要输出 JSON 文本。
 1. 需要具体条件、步骤、数字或确认是否同一件事时，调用 read_node_details 读取完整内容与边。
-   只有 node_index 或已读取过的节点 id 才能作为 target_node_id。
+   只有 node_index 或 part_candidates 里出现过的节点 id 才能作为 target_node_id。
 2. 所有 part 都决定后，调用 submit_decisions 一次性提交最终决策。decisions 必须覆盖每个 part_index。
 
 决策规则：
@@ -93,14 +97,22 @@ func planUpdatesWithTools(db *sql.DB, client *llm.Client, parts []graph.MemoryPa
 	if err != nil {
 		return ManagerResult{}, err
 	}
+	candidates, err := BuildPartCandidates(db, parts)
+	if err != nil {
+		return ManagerResult{}, err
+	}
 	allowed := make(map[int64]struct{}, len(index))
 	for _, b := range index {
 		allowed[b.ID] = struct{}{}
+	}
+	for _, c := range candidates {
+		allowed[c.NodeID] = struct{}{}
 	}
 	payload := map[string]any{
 		"context":           context,
 		"parts":             mapParts(parts),
 		"node_index":        index,
+		"part_candidates":   candidates,
 		"max_detail_rounds": maxDetailRounds,
 	}
 	body, _ := json.MarshalIndent(payload, "", "  ")

@@ -77,17 +77,23 @@ func testDB(t *testing.T) *sql.DB {
 func resetBriefCache() {
 	briefCache.mu.Lock()
 	briefCache.briefs = nil
+	briefCache.contents = nil
 	briefCache.at = time.Time{}
 	briefCache.mu.Unlock()
 }
 
 func insertNode(t *testing.T, db *sql.DB, summary, content string) int64 {
 	t.Helper()
+	return insertNodeWithTitle(t, db, "洛必达法则", summary, content)
+}
+
+func insertNodeWithTitle(t *testing.T, db *sql.DB, title, summary, content string) int64 {
+	t.Helper()
 	res, err := db.Exec(`
 		INSERT INTO node(type, title, content, summary, importance, status,
 			source_segment_ids, created_at, updated_at)
-		VALUES ('concept','洛必达法则',?,?,0.6,'active','[]',
-			'2026-11-01T00:00:00','2026-11-01T00:00:00')`, content, summary)
+		VALUES ('concept',?,?,?,0.6,'active','[]',
+			'2026-11-01T00:00:00','2026-11-01T00:00:00')`, title, content, summary)
 	if err != nil {
 		t.Fatalf("插入节点失败: %v", err)
 	}
@@ -235,6 +241,79 @@ func TestPlanUpdatesRequiresDecisions(t *testing.T) {
 	parts := []graph.MemoryPart{{Index: 0, Type: "fact", Title: "标题", Content: "内容"}}
 	if _, err := PlanUpdates(db, fake.client, parts, nil, 0); err == nil {
 		t.Fatal("没有 decisions 时应返回错误")
+	}
+}
+
+func TestBuildPartCandidatesRecallsByContent(t *testing.T) {
+	db := testDB(t)
+	resetBriefCache()
+	target := insertNodeWithTitle(t, db, "洛必达法则", "0/0 型极限可分别求导",
+		"当极限是 0/0 型时，可对分子分母分别求导；还需确认导数极限存在。")
+	insertNodeWithTitle(t, db, "番茄炒蛋", "家常菜做法", "鸡蛋打散，热锅下油，先炒蛋再下番茄。")
+
+	parts := []graph.MemoryPart{{
+		Index: 0, Type: "concept", Title: "洛必达法则", Summary: "导数极限存在",
+		Content: "补充条件", Importance: 0.7,
+	}}
+	candidates, err := BuildPartCandidates(db, parts)
+	if err != nil {
+		t.Fatalf("BuildPartCandidates 失败: %v", err)
+	}
+	if len(candidates) != 1 {
+		t.Fatalf("只应召回相关节点，实际 %d 个: %+v", len(candidates), candidates)
+	}
+	if candidates[0].NodeID != target || candidates[0].PartIndex != 0 {
+		t.Fatalf("候选节点或 part_index 错误: %+v", candidates[0])
+	}
+	if !strings.Contains(candidates[0].Content, "导数极限存在") {
+		t.Fatalf("候选应带正文摘录，实际 %q", candidates[0].Content)
+	}
+}
+
+func TestBuildPartCandidatesCapsAndTruncates(t *testing.T) {
+	db := testDB(t)
+	resetBriefCache()
+	for i := 0; i < MaxPartCandidates+3; i++ {
+		insertNodeWithTitle(t, db, "洛必达法则", "洛必达法则笔记", strings.Repeat("洛必达法则求导", 100))
+	}
+	parts := []graph.MemoryPart{{Index: 0, Type: "concept", Title: "洛必达法则", Summary: "求导"}}
+	candidates, err := BuildPartCandidates(db, parts)
+	if err != nil {
+		t.Fatalf("BuildPartCandidates 失败: %v", err)
+	}
+	if len(candidates) != MaxPartCandidates {
+		t.Fatalf("每个 part 最多 %d 个候选，实际 %d", MaxPartCandidates, len(candidates))
+	}
+	if !strings.HasSuffix(candidates[0].Content, "…") {
+		t.Fatalf("超长正文应被截断，实际 %q", candidates[0].Content)
+	}
+}
+
+func TestPlanUpdatesSendsPartCandidates(t *testing.T) {
+	db := testDB(t)
+	resetBriefCache()
+	nodeID := insertNodeWithTitle(t, db, "洛必达法则", "旧摘要", "旧内容：0/0 型可分别求导")
+	parts := []graph.MemoryPart{{
+		Index: 0, Type: "concept", Title: "洛必达法则", Summary: "新摘要", Content: "新内容",
+	}}
+	var seen string
+	fake := newFakeLLM(t, func(system, user string) string {
+		seen = user
+		return fmt.Sprintf(`{"decisions":[{"part_index":0,"action":"merge",
+			"target_node_id":%d,"content":"合并内容","summary":"合并摘要"}]}`, nodeID)
+	})
+	result, err := PlanUpdates(db, fake.client, parts, nil, 0)
+	if err != nil {
+		t.Fatalf("PlanUpdates 失败: %v", err)
+	}
+	if !strings.Contains(seen, "part_candidates") {
+		t.Fatal("管理 agent 的输入应包含 part_candidates")
+	}
+	if !strings.Contains(seen, "旧内容：0/0 型可分别求导") {
+		t.Fatal("part_candidates 应带已有节点正文摘录")
+	}
+	if result.Updates[0].TargetNodeID != nodeID {
+		t.Fatalf("候选节点应可作为 merge 目标，实际 %d", result.Updates[0].TargetNodeID)
 	}
 }
 

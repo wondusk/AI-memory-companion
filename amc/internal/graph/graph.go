@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"amc/internal/review"
+	"amc/internal/signal"
 	"amc/internal/textutil"
 )
 
@@ -402,6 +403,17 @@ func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 			if update.Importance != nil && *update.Importance > importance {
 				importance = *update.Importance
 			}
+			// 同一事实再次出现：只补「累计加成」的增量，否则基数已含历史加成，
+			// 重复加成会越叠越高、RepeatCap 形同虚设。
+			var repeatCount int
+			repeatCount, err2 = signal.Count(tx, target.ID, signal.KindRepeat)
+			if err2 != nil {
+				return report, err2
+			}
+			if err = signal.Record(tx, target.ID, signal.KindRepeat, signal.RepeatStep, opt.Mode); err != nil {
+				return report, err
+			}
+			importance += signal.RepeatBonus(repeatCount+1) - signal.RepeatBonus(repeatCount)
 			step, interval, dueAt := target.Step, target.IntervalDays, target.DueAt
 			reps, lapses := target.Reps, target.Lapses
 			if target.DueAt.Valid {

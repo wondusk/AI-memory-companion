@@ -2,11 +2,13 @@ package graph_test
 
 import (
 	"database/sql"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"amc/internal/graph"
+	"amc/internal/signal"
 	"amc/internal/store"
 )
 
@@ -102,6 +104,50 @@ func TestApplyUpdatesMerge(t *testing.T) {
 	}
 	if step != 1 {
 		t.Fatalf("合并应触发自然复习，step 期望 1，实际 %d", step)
+	}
+}
+
+func TestApplyUpdatesMergeRepeatBonusCapped(t *testing.T) {
+	db := testDB(t)
+	defer db.Close()
+	due := "2026-12-01"
+	id, err := graph.InsertNode(db, "concept", "洛必达法则", "原始内容", 0.5, nil, &due,
+		"2026-11-30T10:00:00", "原始摘要", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const merges = 5
+	for i := 0; i < merges; i++ {
+		segID := insertSegment(t, db, "补充：还要确认导数极限存在")
+		part := graph.MemoryPart{Index: 0, Type: "concept", Title: "洛必达法则",
+			Content: "补充条件：导数极限存在。", Importance: 0.4, SegmentIDs: []int64{segID}}
+		report, err := graph.ApplyUpdates(db, graph.ApplyOptions{
+			DateStr: "2026-11-30", Parts: []graph.MemoryPart{part},
+			Updates:       []graph.MemoryUpdate{{PartIndex: 0, Action: "merge", TargetNodeID: id}},
+			AllSegmentIDs: []int64{segID}, Today: time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC),
+		})
+		if err != nil {
+			t.Fatalf("第 %d 次合并失败: %v", i+1, err)
+		}
+		if report.Merged != 1 {
+			t.Fatalf("第 %d 次应合并 1 个节点，实际 %d", i+1, report.Merged)
+		}
+		var importance float64
+		if err := db.QueryRow("SELECT importance FROM node WHERE id=?", id).Scan(&importance); err != nil {
+			t.Fatal(err)
+		}
+		want := 0.5 + signal.RepeatBonus(i+1)
+		if math.Abs(importance-want) > 1e-9 {
+			t.Fatalf("第 %d 次合并后 importance 应为 %v，实际 %v", i+1, want, importance)
+		}
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM node_signal WHERE node_id=? AND kind=?",
+		id, signal.KindRepeat).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != merges {
+		t.Fatalf("每次合并应记录 1 条 repeat 信号，实际 %d", count)
 	}
 }
 

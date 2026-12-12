@@ -34,31 +34,46 @@
 | 复习反馈 | `scheduler.SubmitFeedback`（`amc/internal/scheduler/scheduler.go:440`）只改 step/interval/due/reps/lapses + 写 `review_log` | **从不触碰 importance**；`review_log` 从不被读取用于打分 |
 | 卡片标记 | `App.FlagCard`（`amc/app.go:2269`）删 `daily_card`、too_easy 时 step+1 | reason 只写日志（`app.go:2291`），不落库 |
 | 画像 | `feed.LoadInterest`（`score.go:48`）每次现算 | 无持久化、无衰减、无反馈校正 |
-| 迁移 | `LatestSchemaVersion = 10`（`store.go:19`），`steps` 切片 + `addColumnIfMissing`（`store.go:406`） | 新增表/列按同一模式追加即可 |
+| 迁移 | `LatestSchemaVersion = 11`（阶段一已升版），`steps` 切片 + `addColumnIfMissing` | 新增表/列按同一模式追加即可 |
 
 ## 3. 阶段一：记忆去重与合并（P0）
 
 ### 3.1 候选召回（本地，不调 LLM）
 
-- 新增 `memory.SimilarNodes(db, nodeID|text, k)`：复用 `retrieval.RankHybrid` + `embed.LoadVectorsFor`。
-- **必须容忍向量缺失**：`Settings.SemanticSearch` 关闭或未回填时退化为纯 BM25，不报错只降级。
-- `memory.SimilarEdges` 已有 cosine ≥ 0.62 的阈值经验值（`graphview.go:141`），可作为起点，但它基于 `[]GraphNode` 且不写库，需要薄封装。
+- 新增 `agent.BuildPartCandidates(db, parts)`（`amc/internal/agent/manager.go`）：对每个 part 用
+  `title + summary`（都为空时回退到 content）做查询，对全量活跃节点跑 `retrieval.Rank`（BM25 覆盖 title/summary/**content**），
+  每个 part 取 Top-K（`MaxPartCandidates = 5`），正文截断到 `MaxCandidateContent = 600` 字。
+- **不放在 `memory` 包**：`internal/memory/search_cache.go` 已经 import `internal/agent`，`agent` 反向 import `memory` 会成环。
+- **必须容忍向量缺失**：阶段一直接用含 content 的 BM25，不接语义向量；语义接线需要 app → nightly → pipeline → agent 的参数链，
+  留到后续（届时改用 `retrieval.RankHybrid` + `embed.LoadVectorsFor`，关闭 `SemanticSearch` 时自动退化为 BM25）。
+- `memory.SimilarEdges` 已有 cosine ≥ 0.62 的阈值经验值（`graphview.go:141`），可作为后续语义召回的起点。
 
 ### 3.2 合并决策（LLM，但只给候选）
 
-- 改 `BuildNodeIndex`：每个 part 额外附带 Top-K（K=5）相似候选的**详情**（含 content 摘要），全量简略索引保留作兜底。
+- `part_candidates` 作为新字段进入两条 manager 路径（JSON 两步路径 `PlanUpdates`、原生 tools 路径 `planUpdatesWithTools`），
+  候选 node id 同时进入允许的 `target_node_id` / `detail_requests` 集合；全量简略索引保留作兜底。
 - 保持现有动作语义与单事务写入边界不变（`graph.ApplyUpdates`），只提升候选质量，不改写入协议。
 
 ### 3.3 重复 → 重要度（本地规则）
 
-- 新增表 `node_signal(id, node_id, kind, delta, ts, source)`，kind 枚举见 §4。
-- merge 时（`graph.go:387`）写入 `kind=repeat`；importance 由「取 max」改为「max + 重复加成（带上限）」。
+- 新增表 `node_signal(id, node_id, kind, delta, source, created_at)` + `idx_node_signal_node(node_id, kind)`，kind 枚举见 §4。
+- 新增包 `internal/signal`：`Record` / `Count` / `RepeatBonus`；`RepeatStep = 0.05`、`RepeatCap = 0.15`。
+- merge 时（`graph.go` merge 分支）写入 `kind=repeat`；importance 由「取 max」改为「max + 重复加成」。
+  加成只补**累计差值** `RepeatBonus(n+1) - RepeatBonus(n)`：节点基数里已含历史加成，若每次直接加固定值，
+  `RepeatCap` 形同虚设。
 - 所有新写路径统一失效缓存：`memory.InvalidateSearchCache()`（`amc/internal/memory/search_cache.go:27`）+ `invalidateVectorCache()`（`amc/app.go:2352`）。
 
 ### 3.4 迁移
 
-- 新增 `migrateV10ToV11`（参照 `migrateV9ToV10`，`store.go:385`），追加到 `steps`，`LatestSchemaVersion` 10 → 11。
+- 新增 `migrateV10ToV11`（参照 `migrateV9ToV10`），追加到 `steps`，`LatestSchemaVersion` 10 → 11。
 - **只在 Go 侧演进**，Python 侧不写同一份 `memory.db`。
+
+### 3.5 阶段一实施记录（已完成）
+
+- schema v11 + `node_signal`；`internal/signal`；merge 重复加成（带上限）；per-part 候选召回接入两条 manager 路径。
+- 测试：`internal/signal`（记录/计数/上限）、`internal/graph`（5 次 merge 后加成封顶在 0.15）、
+  `internal/agent`（按正文召回、无关节点不召回、每 part 截断、payload 含 `part_candidates`）。
+- `go vet ./...` 与 `go test ./...` 全绿。
 
 ## 4. 阶段二：反馈信号回流（P0）
 
@@ -132,15 +147,12 @@ importance = clamp(base_llm + Σ(信号 × 时间衰减), 0, 1)
 
 阶段一 → 阶段二 → 阶段三，每阶段独立可发布；每阶段先补测试再改行为。
 
-## 9. 前置阻塞（当前 CI 红，需先清）
+## 9. 前置阻塞（已清理）
 
-1. **`amc/internal/usage` 测试是时间炸弹**：`TestRecordAndDaily`（`amc/internal/usage/usage_test.go:45`）写死 `2026-12-01`，
-   而 `Daily(db, 7)` 用 `time.Now()` 算窗口（`amc/internal/usage/usage.go:99`）。今天 12-11，窗口起点是 12-05，
-   12-01 的数据被排除 → `汇总错误: []` → `go test ./...` 失败。**与本次合并无关，main 上同样红。**
-   建议：测试改用相对日期，或给 `Daily` 注入 now。
-2. **Wails 绑定过期**：上游给 `Settings` 加了 `SpeechCorrect`（`amc/app.go:154`）但没有重新生成 `amc/frontend/wailsjs/go/models.ts`；
-   `.github/workflows/ci-wails.yml` 在 `wails build -s` 之后有 `git diff --exit-code -- frontend/wailsjs`，会失败。
-   建议：跑 `wails generate module` 并提交绑定。
+1. **`amc/internal/usage` 测试是时间炸弹**（已修复，提交 `b8c4d84`）：`TestRecordAndDaily` 写死 `2026-12-01`，
+   而 `Daily(db, 7)` 用 `time.Now()` 算窗口（`amc/internal/usage/usage.go:99`）。已改为用 `time.Now()` 当天。
+2. ~~**Wails 绑定过期**~~（误判，无需处理）：`amc/frontend/wailsjs/` 被 `.gitignore` 忽略、仓库里 0 个跟踪文件，
+   `ci-wails.yml` 的 `git diff --exit-code -- frontend/wailsjs` 永远为空；`wails generate module` 只更新本地忽略文件。
 
-本地已验证：`go vet ./...` 通过、`npm run build` 通过、版本号一致性检查通过（0.3.0）、`go test ./...` 仅 `internal/usage` 失败。
-未验证：Playwright E2E、Python pytest、`wails build` 与离线校验脚本。
+本地已验证：`go vet ./...`、`go test ./...`、`npm run build`、pytest（151）、Playwright（24）、版本号一致性（0.3.0）全部通过。
+未验证：`wails build` 与离线校验脚本。

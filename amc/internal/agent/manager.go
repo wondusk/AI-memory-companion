@@ -19,17 +19,23 @@ import (
 )
 
 const (
-	NodeIndexLimit    = 200
-	MaxDetailRequests = 8
-	MaxDetailContent  = 4000
-	MaxEdges          = 10
-	MaxDetailRounds   = 2
+	NodeIndexLimit      = 200
+	MaxDetailRequests   = 8
+	MaxDetailContent    = 4000
+	MaxEdges            = 10
+	MaxDetailRounds     = 2
+	MaxPartCandidates   = 5
+	MaxCandidateContent = 600
 )
 
 const managerFirstSystem = `你是记忆库管理 agent。你负责维护长期记忆图，不负责
 压缩原始文本。输入包含本次 digest 的 parts，以及已有记忆节点的简略索引
 node_index。node_index 只有 id/type/title/summary/importance/updated_at，
 没有完整 content；不要假装看过完整内容。
+
+输入还包含 part_candidates：每个 part 按相关度召回的已有节点，带 content 摘录。
+判断 merge / supersede / link 时优先在 part_candidates 里找 target_node_id；
+它们的 node_id 同样可以用于 detail_requests。
 
 请为每个 part 决定如何更新记忆图。只输出 JSON，不要解释或 Markdown。
 
@@ -62,14 +68,14 @@ JSON 格式：
 - ignore：闲聊、重复或无信息量。
 
 规则：
-- 只在简略信息不足时请求详情；最多 8 个，且 node_id 必须来自 node_index。
+- 只在简略信息不足时请求详情；最多 8 个，且 node_id 必须来自 node_index 或 part_candidates。
 - 有 detail_requests 的 part 可以先给临时 decision，最终轮会再确认。
 - 每个 part 最终都要有一条 decision；不要输出 day 摘要。
 - 保留 [人物1]、[手机1] 等脱敏占位符；不要编造节点里没有的事实。
 `
 
 const managerFinalSystem = `你是记忆库管理 agent 的最终决策轮。输入包含 parts、
-node_index、node_details（完整 content 和边）以及上一轮的临时 decisions。
+node_index、part_candidates、node_details（完整 content 和边）以及上一轮的临时 decisions。
 node_details 是权威信息。只输出 JSON decisions，不要再返回 detail_requests。
 
 JSON 格式与第一轮相同：{"decisions":[...]}。每个 part 必须有一条 decision。
@@ -101,6 +107,7 @@ type EdgeView struct {
 func InvalidateBriefCache() {
 	briefCache.mu.Lock()
 	briefCache.briefs = nil
+	briefCache.contents = nil
 	briefCache.at = time.Time{}
 	briefCache.mu.Unlock()
 }
@@ -127,31 +134,39 @@ type ManagerResult struct {
 
 // briefCache 缓存活跃节点简略索引，减少列表页与对话的重复全表扫描。
 var briefCache struct {
-	mu     sync.Mutex
-	at     time.Time
-	briefs []NodeBrief
+	mu       sync.Mutex
+	at       time.Time
+	briefs   []NodeBrief
+	contents map[int64]string
 }
 
 func loadActiveBriefs(db *sql.DB) ([]NodeBrief, error) {
+	briefs, _, err := loadActiveBriefsWithContent(db)
+	return briefs, err
+}
+
+// loadActiveBriefsWithContent 同时返回节点正文，供候选召回做含正文的排序与摘录。
+func loadActiveBriefsWithContent(db *sql.DB) ([]NodeBrief, map[int64]string, error) {
 	briefCache.mu.Lock()
 	defer briefCache.mu.Unlock()
 	if briefCache.briefs != nil && time.Since(briefCache.at) < 60*time.Second {
-		return append([]NodeBrief(nil), briefCache.briefs...), nil
+		return append([]NodeBrief(nil), briefCache.briefs...), copyContents(briefCache.contents), nil
 	}
 	rows, err := db.Query(
 		"SELECT id, type, title, summary, content, importance, updated_at " +
 			"FROM node WHERE status='active' AND type!='day'")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	briefs := make([]NodeBrief, 0)
+	contents := make(map[int64]string)
 	for rows.Next() {
 		var id int64
 		var nodeType, title, summary, content, updatedAt string
 		var importance float64
 		if err := rows.Scan(&id, &nodeType, &title, &summary, &content, &importance, &updatedAt); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if strings.TrimSpace(summary) == "" {
 			summary = textutil.SummarizeText(content, 160)
@@ -160,13 +175,87 @@ func loadActiveBriefs(db *sql.DB) ([]NodeBrief, error) {
 			ID: id, Type: nodeType, Title: title, Summary: summary,
 			Importance: importance, UpdatedAt: updatedAt,
 		})
+		contents[id] = content
 	}
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	briefCache.briefs = briefs
+	briefCache.contents = contents
 	briefCache.at = time.Now()
-	return append([]NodeBrief(nil), briefs...), nil
+	return append([]NodeBrief(nil), briefs...), copyContents(contents), nil
+}
+
+func copyContents(src map[int64]string) map[int64]string {
+	out := make(map[int64]string, len(src))
+	for id, content := range src {
+		out[id] = content
+	}
+	return out
+}
+
+// PartCandidate 是某个 part 按相关度召回的已有节点，带正文摘录。
+type PartCandidate struct {
+	PartIndex  int     `json:"part_index"`
+	NodeID     int64   `json:"node_id"`
+	Type       string  `json:"type"`
+	Title      string  `json:"title"`
+	Summary    string  `json:"summary"`
+	Content    string  `json:"content"`
+	Importance float64 `json:"importance"`
+	UpdatedAt  string  `json:"updated_at"`
+}
+
+// BuildPartCandidates 为每个 part 召回最相关的已有节点并附正文摘录，
+// 让管理 agent 判断 merge / supersede 时不必只凭标题猜。
+func BuildPartCandidates(db *sql.DB, parts []graph.MemoryPart) ([]PartCandidate, error) {
+	if len(parts) == 0 {
+		return nil, nil
+	}
+	briefs, contents, err := loadActiveBriefsWithContent(db)
+	if err != nil {
+		return nil, err
+	}
+	if len(briefs) == 0 {
+		return nil, nil
+	}
+	byID := make(map[int64]NodeBrief, len(briefs))
+	docs := make([]retrieval.Doc, 0, len(briefs))
+	for _, b := range briefs {
+		byID[b.ID] = b
+		docs = append(docs, retrieval.Doc{
+			ID:         b.ID,
+			Title:      b.Title,
+			Summary:    b.Summary,
+			Content:    contents[b.ID],
+			Importance: b.Importance,
+			UpdatedAt:  b.UpdatedAt,
+		})
+	}
+	out := make([]PartCandidate, 0, len(parts)*MaxPartCandidates)
+	for _, p := range parts {
+		query := strings.TrimSpace(p.Title + " " + p.Summary)
+		if query == "" {
+			query = strings.TrimSpace(p.Content)
+		}
+		if query == "" {
+			continue
+		}
+		for _, d := range retrieval.Rank(query, docs, MaxPartCandidates) {
+			b := byID[d.ID]
+			out = append(out, PartCandidate{
+				PartIndex:  p.Index,
+				NodeID:     d.ID,
+				Type:       b.Type,
+				Title:      b.Title,
+				Summary:    b.Summary,
+				Content:    textutil.Truncate(d.Content, MaxCandidateContent, "…"),
+				Importance: b.Importance,
+				UpdatedAt:  b.UpdatedAt,
+			})
+		}
+	}
+	return out, nil
 }
 
 // BuildNodeIndex 只返回 active、非 day 节点的简略信息。
@@ -454,15 +543,23 @@ func PlanUpdates(db *sql.DB, client *llm.Client, parts []graph.MemoryPart, conte
 	if err != nil {
 		return ManagerResult{}, err
 	}
+	candidates, err := BuildPartCandidates(db, parts)
+	if err != nil {
+		return ManagerResult{}, err
+	}
 	indexIDs := map[int64]struct{}{}
 	for _, b := range index {
 		indexIDs[b.ID] = struct{}{}
 	}
+	for _, c := range candidates {
+		indexIDs[c.NodeID] = struct{}{}
+	}
 	var warnings []string
 	basePayload := map[string]any{
-		"context":    context,
-		"parts":      mapParts(parts),
-		"node_index": index,
+		"context":         context,
+		"parts":           mapParts(parts),
+		"node_index":      index,
+		"part_candidates": candidates,
 	}
 
 	firstPayload := cloneMap(basePayload)
