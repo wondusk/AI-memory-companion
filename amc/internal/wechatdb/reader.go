@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"amc/internal/privacy"
 	"amc/internal/securefs"
 
 	_ "modernc.org/sqlite"
@@ -36,7 +37,7 @@ type Reader struct {
 // Open 用「用户已确认高风险」为前提，执行：探测目录→提取密钥→逐库解密到临时目录→打开。
 // dbDir 为 nil 时自动探测。progress 用于回显阶段（可空）。
 func Open(dbDir string, progress func(string)) (*Reader, error) {
-	cleanupStaleDumps()
+	privacy.CleanStaleDumps("amc-wxdump-")
 	emit := func(s string) {
 		if progress != nil {
 			progress(s)
@@ -91,25 +92,12 @@ func wipeKeyMap(m map[string]string) {
 	}
 }
 
-// cleanupStaleDumps 清理上次异常退出遗留的解密临时目录（明文微信库），
-// 只删除超过 1 小时的，避免误删正在使用的。
-func cleanupStaleDumps() {
-	entries, err := os.ReadDir(os.TempDir())
-	if err != nil {
-		return
-	}
-	cutoff := time.Now().Add(-time.Hour)
-	for _, e := range entries {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), "amc-wxdump-") {
-			continue
-		}
-		info, ierr := e.Info()
-		if ierr != nil || info.ModTime().After(cutoff) {
-			continue
-		}
-		_ = os.RemoveAll(filepath.Join(os.TempDir(), e.Name()))
-	}
-}
+// cleanupStaleDumps 已删除：这里原本是「删除所有超过 1 小时的 amc-wxdump-*」，
+// 比 privacy.CleanStaleDumpsIn 弱得多，而且会误删**仍在运行的进程**的转储目录——
+// 目录的 mtime 只在目录内增删文件时变化，一个打开超过 1 小时、期间没有再写新库的
+// 会话，会在下一次 Open 时被把明文库连目录一起删掉（Windows 上有打开句柄的文件删不掉，
+// 但句柄恰好全关的窗口就会中招）。现在统一走 privacy.CleanStaleDumps：按
+// 「PID 存活 + 进程创建时间不晚于目录时间」判定，PID 被复用也能识别。
 
 // decryptAll 解密 dbDir 下所有能匹配到密钥的库，返回成功数。
 func decryptAll(dbDir, outDir string, keyMap map[string]string, emit func(string)) (int, error) {

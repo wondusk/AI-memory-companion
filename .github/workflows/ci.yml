@@ -87,6 +87,12 @@ jobs:
           cache-dependency-path: amc/frontend/package-lock.json
       - name: npm ci
         run: npm ci
+      # 前端依赖此前没有任何漏洞门禁（Go 有 govulncheck、Python 有 pip-audit）。
+      # 注意必须指官方 registry：国内镜像（npmmirror）不实现 `/-/npm/v1/security/*`，
+      # 在它上面跑 npm audit 会直接报 `[NOT_IMPLEMENTED] ... audit endpoint returned
+      # an error`——看起来像「没有漏洞」，其实是门禁根本没执行。
+      - name: npm audit（前端依赖漏洞门禁）
+        run: npm audit --audit-level=high --registry=https://registry.npmjs.org/
       - name: npm run build
         run: npm run build
       - name: Verify frontend build output

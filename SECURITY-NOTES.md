@@ -167,14 +167,32 @@
   （FK 必须为 1、busy_timeout 必须 >0、文件头不得是 `SQLite format 3`、无密钥必须告警）。
   只编 `store` 包是为了不让 CGO 编译 sqlite3.c 拖慢整条 CI。
 
+## 第十二轮（前端依赖门禁 + 明文转储清理收口）
+
+- **`npm audit` 门禁**：`ci.yml` 的 frontend job 在 `npm ci` 之后加
+  `npm audit --audit-level=high --registry=https://registry.npmjs.org/`。
+  必须显式指官方 registry——国内镜像（npmmirror）不实现 `/-/npm/v1/security/*`，
+  在它上面跑会直接报 `[NOT_IMPLEMENTED] ... audit endpoint returned an error`，
+  **看起来像「没有漏洞」其实是门禁根本没执行**。本地实测当前 0 漏洞。
+- **明文转储清理统一**：`wechatdb` 里有第二份自己的 `cleanupStaleDumps`——删除所有
+  超过 1 小时的 `amc-wxdump-*`。它比 `privacy.CleanStaleDumpsIn` 弱得多：目录 mtime
+  只在目录内增删文件时变化，一个打开超过 1 小时、期间没再写新库的长会话会被它当成
+  「上次异常退出的残留」删掉；它也完全不看 PID，**另一个正在运行的实例**的转储目录
+  同样会被删。已删除，改调 `privacy.CleanStaleDumps("amc-wxdump-")`。
+  门禁：`internal/wechatdb/dumpclean_test.go` 断言本包只允许在 `Close` 里删 `r.dir`，
+  且必须调用 `privacy.CleanStaleDumps(`；`privacy` 侧把判定拆成纯函数
+  `stillOwnedByLiveProcess`（进程创建时间在测试里造不出来，只能喂时间戳），
+  覆盖「长会话保留 / PID 复用删除 / 进程已退出删除」三个分支。
+
 ## 依赖与工具链
 
 - Go 依赖：`github.com/andybalholm/brotli v1.2.7`、`github.com/klauspost/compress v1.20.2`（已避开 GO-2026-6888 / GO-2026-6865）。
 - 标准库：`govulncheck` 显示修复在 **go1.27.5**（1.27.0 有 14 项 net/http、crypto/tls、encoding/json 等 CVE），CI 与 release 均固定 `1.27.5`。
-- 门禁：`ci.yml`（push main / PR）跑 `pip-audit`、`pytest`、`go vet`、`go test`、`govulncheck`、
+- 门禁：`ci.yml`（push main / PR）跑 `pip-audit`、`pytest`、`go vet`、`go test`、
+  `go vet/test -tags sqlcipher ./internal/store/`、`govulncheck`、`npm audit --audit-level=high`、
   THIRD_PARTY_NOTICES 一致性检查、版本来源检查、前端构建与 Playwright e2e。
-  **没有 `npm audit`**（前端依赖漏洞无门禁），**也没有 `go test -race`**（项目依赖
-  `golang.org/x/sys/windows` 且无平台构建标签，ubuntu runner 编不过，见第七轮）。
+  **仍然没有 `go test -race`**（项目依赖 `golang.org/x/sys/windows` 且无平台构建标签，
+  ubuntu runner 编不过，见第七轮）。
   `release-build.yml`（`push: tags: v*` 与手动触发）**自带 `verify` job**：`pip-audit`、
   `pytest`、`go vet`、`go test`、`go test -race`（windows runner）、`govulncheck`，
   构建 job 必须 `needs: verify`——打 tag 不再绕过闸门。

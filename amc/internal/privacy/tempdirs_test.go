@@ -88,3 +88,33 @@ func TestCleanStaleDumpsKeepsOwnLiveDump(t *testing.T) {
 		t.Fatalf("%s 应保留: %v", live, err)
 	}
 }
+
+// TestStillOwnedByLiveProcess 覆盖判定的纯函数分支。
+//
+// 真实进程的创建时间在测试里造不出来，所以这里直接喂时间戳；重点是
+// 「长会话的旧目录必须保留」——wechatdb 曾有一份自己的「超过 1 小时就删」实现，
+// 会把开了很久、期间没再往目录里写文件的会话的明文库删掉。
+func TestStillOwnedByLiveProcess(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name     string
+		alive    bool
+		creation time.Time
+		dirMod   time.Time
+		want     bool
+	}{
+		{"进程已退出", false, now.Add(-2 * time.Hour), now.Add(-time.Hour), false},
+		{"长会话：进程创建早于目录（目录已存在 2 小时）", true, now.Add(-3 * time.Hour), now.Add(-2 * time.Hour), true},
+		{"PID 被复用：进程创建晚于目录", true, now.Add(-time.Minute), now.Add(-2 * time.Hour), false},
+		{"进程创建与目录同一时刻", true, now, now, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := stillOwnedByLiveProcess(c.alive, c.creation.UnixNano(), c.dirMod)
+			if got != c.want {
+				t.Fatalf("stillOwnedByLiveProcess(alive=%v, creation=%v, dirMod=%v) = %v, want %v",
+					c.alive, c.creation, c.dirMod, got, c.want)
+			}
+		})
+	}
+}

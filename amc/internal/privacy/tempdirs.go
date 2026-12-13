@@ -97,5 +97,17 @@ func processOwnsDump(pid uint32, dirMod time.Time) bool {
 	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil {
 		return true
 	}
-	return creation.Nanoseconds() <= dirMod.UnixNano()
+	return stillOwnedByLiveProcess(true, creation.Nanoseconds(), dirMod)
+}
+
+// stillOwnedByLiveProcess 是判定的纯函数部分：进程存活，且创建时间不晚于目录修改时间。
+//
+// 单独拆出来是因为**真实进程的创建时间在测试里无法构造**——想验证「一个开了 3 小时、
+// 目录 mtime 是 2 小时前的会话必须保留」这条分支，只能直接喂时间戳。
+// 这条分支正是 wechatdb 自己那份「超过 1 小时就删」实现会误删的场景。
+func stillOwnedByLiveProcess(alive bool, procCreation int64, dirMod time.Time) bool {
+	if !alive {
+		return false
+	}
+	return procCreation <= dirMod.UnixNano()
 }
