@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -34,6 +36,7 @@ type DeployOptions struct {
 	Engine   string // rapid / paddle
 	URL      string // 为空时用默认发行包地址；可填镜像
 	Dir      string // 非空时从本地目录复制（Umi-OCR 插件目录）
+	SHA256   string // 自定义 URL 时必须提供期望 SHA256（安全校验）
 	Progress func(stage string, done, total int64)
 }
 
@@ -105,6 +108,14 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 		} else {
 			source = PaddleOCRURL
 		}
+	} else {
+		// 安全：自定义下载地址必须 https + 公网 + 同时提供期望 SHA256，杜绝"下载即执行"与 SSRF。
+		if strings.TrimSpace(opt.SHA256) == "" {
+			return DeployReport{}, &Error{"自定义下载地址必须同时提供 SHA256 校验值，已拒绝"}
+		}
+		if err := validateHTTPSPublic(source); err != nil {
+			return DeployReport{}, err
+		}
 	}
 
 	tmpDir, err := os.MkdirTemp("", "amc-ocr-*")
@@ -123,6 +134,8 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 		} else {
 			wantSHA = PaddleOCRSHA256
 		}
+	} else {
+		wantSHA = strings.TrimSpace(opt.SHA256)
 	}
 	for _, candidate := range downloadCandidates(source, opt.URL == "") {
 		if err := download(candidate, archive, opt.Progress); err != nil {
@@ -198,6 +211,48 @@ func verifySHA256(path, want string) error {
 		return fmt.Errorf("SHA256 不匹配：得到 %s", got)
 	}
 	return nil
+}
+
+// validateHTTPSPublic 要求 URL 必须 https，且主机解析到的 IP 不是私网/回环/链路本地/云元数据。
+func validateHTTPSPublic(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return &Error{"下载地址无效：" + err.Error()}
+	}
+	if u.Scheme != "https" {
+		return &Error{"自定义下载地址必须是 https"}
+	}
+	host := u.Hostname()
+	if host == "" {
+		return &Error{"下载地址缺少主机名"}
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return &Error{"无法解析下载主机：" + host}
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return &Error{"拒绝访问私网/回环/链路本地/元数据地址：" + ip.String()}
+		}
+	}
+	return nil
+}
+
+// isBlockedIP 拦截回环、私网、链路本地、组播、CGNAT、特殊段地址。
+func isBlockedIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 { // 100.64/10 CGNAT
+			return true
+		}
+		if v4[0] == 192 && v4[1] == 0 && v4[2] == 0 { // 192.0.0.0/24
+			return true
+		}
+	}
+	return false
 }
 
 // downloadCandidates 返回候选地址：先试加速镜像，最后回落到原始地址。

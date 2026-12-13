@@ -19,7 +19,10 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import date as Date
 from pathlib import Path
-from xml.etree import ElementTree as ET
+try:  # 优先使用 defusedxml：禁用 DTD/实体扩展，防 XXE 与实体膨胀
+    from defusedxml import ElementTree as ET
+except ImportError:  # 未安装时回退（下面还会显式拒绝 DOCTYPE/ENTITY）
+    from xml.etree import ElementTree as ET
 
 from . import agentic_memory, document_store, scrub
 from .config import configure_stdio, get_db_path, get_llm_config
@@ -110,7 +113,12 @@ def _read_text_file(path: Path) -> str:
 
 def _extract_docx(path: Path) -> str:
     with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo("word/document.xml")
+        if info.file_size > 50 << 20:
+            raise ValueError("DOCX 文档过大，已拒绝（防解压炸弹/实体膨胀）")
         xml = archive.read("word/document.xml")
+    if b"<!DOCTYPE" in xml or b"<!ENTITY" in xml:
+        raise ValueError("DOCX 含 DTD/实体声明，已拒绝（防 XXE）")
     root = ET.fromstring(xml)
     namespace = {
         "w": "http://schemas.openxmlformats.org/"

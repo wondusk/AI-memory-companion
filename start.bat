@@ -104,7 +104,8 @@ goto menu
 set "NODE_ID="
 set /p NODE_ID=Node id to view (empty to skip):
 if not "%NODE_ID%"=="" (
-    "%PY%" -m backend.node_edit --id %NODE_ID% --show
+    echo %NODE_ID%| findstr /R "^[0-9][0-9]*$" >nul || (echo Invalid node id & goto memories)
+    "%PY%" -m backend.node_edit --id "%NODE_ID%" --show
 )
 pause
 goto menu

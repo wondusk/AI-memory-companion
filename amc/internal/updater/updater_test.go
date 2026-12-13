@@ -95,7 +95,8 @@ func TestDownloadWritesVerifiedFile(t *testing.T) {
 	}()
 
 	dir := t.TempDir()
-	path, err := Download(context.Background(), server.Client(), server.URL+"/asset.exe", "0.4.0", dir, "")
+	sum := sha256.Sum256(payload)
+	path, err := Download(context.Background(), server.Client(), server.URL+"/asset.exe", "0.4.0", dir, "sha256:"+hex.EncodeToString(sum[:]))
 	if err != nil {
 		t.Fatalf("Download: %v", err)
 	}

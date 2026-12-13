@@ -54,7 +54,8 @@ func FetcherFor(kind string) (Fetcher, bool) {
 // httpClient 只跟随有限次重定向，每次重定向都重新校验目标地址。
 func httpClient() *http.Client {
 	return &http.Client{
-		Timeout: fetchTimeout,
+		Timeout:   fetchTimeout,
+		Transport: &http.Transport{DialContext: safeDialContext},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedirects {
 				return fmt.Errorf("重定向超过 %d 次", maxRedirects)
@@ -62,6 +63,25 @@ func httpClient() *http.Client {
 			return validatePublicURL(req.URL)
 		},
 	}
+}
+
+// safeDialContext 在真正建连时再次解析并按已校验的 IP 拨号，闭合 DNS-rebinding TOCTOU。
+// 仍允许用户自建的回环/内网源，但拒绝链路本地/云元数据等受限地址。
+func safeDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, addr)
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return nil, fmt.Errorf("域名解析失败：%s", host)
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return nil, fmt.Errorf("拒绝访问受限地址：%s", ip)
+		}
+	}
+	return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
 }
 
 // validatePublicURL 拒绝把抓取请求打到云元数据或链路本地地址。

@@ -52,8 +52,8 @@ func (a *App) SaveWebDAV(url, username, password string) (WebDAVSettings, error)
 	url = strings.TrimSpace(url)
 	username = strings.TrimSpace(username)
 	if url != "" {
-		if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") {
-			return a.GetWebDAV(), fmt.Errorf("WebDAV 地址必须以 http:// 或 https:// 开头")
+		if !strings.HasPrefix(url, "https://") {
+			return a.GetWebDAV(), fmt.Errorf("WebDAV 地址必须使用 https://（已禁用明文 http，防止凭证明文传输）")
 		}
 	}
 	if err := os.MkdirAll(filepath.Dir(a.webdavConfigPath()), 0o755); err != nil {
@@ -176,6 +176,10 @@ func (a *App) RestoreFromWebDAV(fileURL, passphrase string) (RestoreResult, erro
 	}
 	if strings.TrimSpace(fileURL) == "" {
 		return RestoreResult{}, fmt.Errorf("未指定要恢复的备份文件")
+	}
+	// 安全：恢复下载地址必须位于已保存的 WebDAV 地址之下，防 SSRF 拉到任意主机。
+	if base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"); base != "" && !strings.HasPrefix(fileURL, base) {
+		return RestoreResult{}, fmt.Errorf("恢复地址必须位于已保存的 WebDAV 地址之下（防 SSRF）")
 	}
 	name := fileURL
 	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {

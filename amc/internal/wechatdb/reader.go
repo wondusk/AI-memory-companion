@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"amc/internal/securefs"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -34,6 +36,7 @@ type Reader struct {
 // Open 用「用户已确认高风险」为前提，执行：探测目录→提取密钥→逐库解密到临时目录→打开。
 // dbDir 为 nil 时自动探测。progress 用于回显阶段（可空）。
 func Open(dbDir string, progress func(string)) (*Reader, error) {
+	cleanupStaleDumps()
 	emit := func(s string) {
 		if progress != nil {
 			progress(s)
@@ -61,6 +64,7 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 	if err != nil {
 		return nil, err
 	}
+	securefs.LockDownDir(tmp)
 	r := &Reader{dir: tmp, info: details}
 
 	// 逐个库解密。失败的单库跳过，不阻断（不同 salt 个别缺密钥属正常）。
@@ -84,6 +88,26 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 func wipeKeyMap(m map[string]string) {
 	for k := range m {
 		delete(m, k)
+	}
+}
+
+// cleanupStaleDumps 清理上次异常退出遗留的解密临时目录（明文微信库），
+// 只删除超过 1 小时的，避免误删正在使用的。
+func cleanupStaleDumps() {
+	entries, err := os.ReadDir(os.TempDir())
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-time.Hour)
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "amc-wxdump-") {
+			continue
+		}
+		info, ierr := e.Info()
+		if ierr != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(os.TempDir(), e.Name()))
 	}
 }
 

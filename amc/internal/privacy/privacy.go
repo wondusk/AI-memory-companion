@@ -15,6 +15,9 @@ var (
 	phoneRe  = regexp.MustCompile(`1[3-9]\d{9}`)
 	emailRe  = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	bank19Re = regexp.MustCompile(`\d{19}`)
+	passportRe = regexp.MustCompile(`\b[EGD]\d{8}\b`)
+	ipv4Re     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	orgAddrRe  = regexp.MustCompile(`\p{Han}{2,}(?:省|市|区|县|镇|乡|路|街|号|大道|小区|公司|集团|大学|学院|医院|银行|酒店|大厦)`)
 
 	// 采集文本规整用的两条正则提到包级，避免每次 OCR 结果都重复编译。
 	collapseSpaceRe = regexp.MustCompile(`[ \t]+`)
@@ -79,6 +82,9 @@ func ScrubPII(text string) string {
 		return text
 	}
 	text = emailRe.ReplaceAllString(text, "[email]")
+	text = passportRe.ReplaceAllString(text, "[id]")
+	text = ipv4Re.ReplaceAllString(text, "[ip]")
+	text = orgAddrRe.ReplaceAllString(text, "[地点]")
 	text = bank19Re.ReplaceAllString(text, "[card]")
 	text = idCardRe.ReplaceAllString(text, "[id]")
 	text = bankRe.ReplaceAllString(text, "[card]")
@@ -140,6 +146,17 @@ func Mask(text string, knownNames []string, existing map[string]string) (string,
 	text = replaceWithBoundary(text, bankRe, func(string) string { return "" })
 	text = replaceWithBoundary(text, phoneRe, func(m string) string {
 		return placeholder("phone", m)
+	})
+	// 补充：护照号与 IPv4 也做占位符化（无中文 NER，姓名/地址仍需 knownNames 或后续模型）。
+	text = replaceWithBoundary(text, passportRe, func(m string) string {
+		return placeholder("id_card", m)
+	})
+	text = replaceWithBoundary(text, ipv4Re, func(m string) string {
+		return placeholder("phone", m)
+	})
+	// 机构/地址启发式脱敏（非 NER，仅前后缀规则，可能有误报/漏报）。
+	text = orgAddrRe.ReplaceAllStringFunc(text, func(m string) string {
+		return placeholder("unknown", m)
 	})
 	return text, found
 }

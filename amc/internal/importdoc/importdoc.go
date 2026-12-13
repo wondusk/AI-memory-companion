@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ledongthuc/pdf"
+	"github.com/jh125486/pdf"
 
 	"amc/internal/document"
 	"amc/internal/graph"
@@ -43,6 +43,9 @@ type Report struct {
 
 // ExtractSections 从文件提取文本段。
 func ExtractSections(path string) (string, []document.SectionInput, error) {
+	if info, e := os.Stat(path); e == nil && info.Size() > 64<<20 {
+		return "", nil, fmt.Errorf("文件超过 64MB，已拒绝解析（防解析器资源耗尽）")
+	}
 	ext := strings.ToLower(filepath.Ext(path))
 	title := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	if ext == ".pdf" {

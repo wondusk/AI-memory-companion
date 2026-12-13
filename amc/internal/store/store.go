@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	_ "modernc.org/sqlite"
+	"amc/internal/securefs"
 )
 
 // SchemaVersion 是历史基线（Python 早期版本曾用 v2）；现仅作兼容标记，迁移不再依赖它。
@@ -138,9 +138,10 @@ func Connect(path string) (*sql.DB, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
+	securefs.LockDownDir(filepath.Dir(path))
 	// busy_timeout / foreign_keys 必须对每个连接生效，写在 DSN 里。
 	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
-	db, err := sql.Open("sqlite", dsn)
+	db, err := sql.Open(sqlDriverName, sqlcipherDSN(path, dsn))
 	if err != nil {
 		return nil, err
 	}

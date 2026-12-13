@@ -226,7 +226,7 @@ func (a *App) QQAnalyze(talker string, limit int, minScore float64, useAI bool) 
 		res.Warning = "未配置 API key：已完成本地筛选；配置模型后可生成会话摘要"
 		return res, nil
 	}
-	transcript := buildQQTranscript(msgs, 6000)
+	transcript := a.redactForCloud(buildQQTranscript(msgs, 6000))
 	if transcript == "" {
 		res.Warning = "该会话没有可摘要的文本消息"
 		return res, nil

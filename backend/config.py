@@ -35,8 +35,44 @@ class LLMConfig:
     timeout: float = 30.0
 
 
+def _dpapi_unprotect(data: bytes) -> bytes:
+    """Windows DPAPI 解密（当前用户作用域）。"""
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD),
+                    ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    buf = ctypes.create_string_buffer(data, len(data))
+    bin_ = DATA_BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    bout = DATA_BLOB()
+    if not ctypes.windll.crypt32.CryptUnprotectData(
+            ctypes.byref(bin_), None, None, None, None, 0x1, ctypes.byref(bout)):
+        raise OSError("DPAPI 解密失败")
+    try:
+        return ctypes.string_at(bout.pbData, bout.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(bout.pbData)
+
+
+def _load_secret() -> str:
+    """从 data/secret.bin（DPAPI 加密）读取 API Key；失败返回空。"""
+    p = ROOT_DIR / "data" / "secret.bin"
+    if not p.exists():
+        return ""
+    try:
+        return _dpapi_unprotect(p.read_bytes()).decode("utf-8")
+    except Exception:
+        return ""
+
+
 def get_llm_config() -> LLMConfig:
-    api_key = os.getenv("ANTHROPIC_AUTH_TOKEN") or os.getenv("ANTHROPIC_API_KEY")
+    api_key = (
+        os.getenv("ANTHROPIC_AUTH_TOKEN")
+        or os.getenv("ANTHROPIC_API_KEY")
+        or _load_secret()
+    )
     if not api_key:
         raise RuntimeError(
             "未找到 API key。请在仓库根目录的 .env 中设置 "

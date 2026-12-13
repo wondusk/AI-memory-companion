@@ -193,12 +193,15 @@ func Download(ctx context.Context, client *http.Client, assetURL, version, destD
 		os.Remove(tmp)
 		return "", err
 	}
-	if want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(expectedDigest)), "sha256:"); want != "" {
-		got := hex.EncodeToString(hasher.Sum(nil))
-		if !strings.EqualFold(want, got) {
-			os.Remove(tmp)
-			return "", fmt.Errorf("安装包 sha256 不匹配：期望 %s，实际 %s", want, got)
-		}
+	want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(expectedDigest)), "sha256:")
+	if want == "" {
+		os.Remove(tmp)
+		return "", fmt.Errorf("该发布未提供 sha256 校验值，已拒绝自动更新（防供应链投毒）")
+	}
+	got := hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(want, got) {
+		os.Remove(tmp)
+		return "", fmt.Errorf("安装包 sha256 不匹配：期望 %s，实际 %s", want, got)
 	}
 	if err := os.Rename(tmp, target); err != nil {
 		os.Remove(tmp)

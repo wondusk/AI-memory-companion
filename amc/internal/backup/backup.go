@@ -225,6 +225,9 @@ func extractDatabaseFromZip(zipPath, dest string) error {
 	if entry == nil {
 		return fmt.Errorf("备份里没有 memory.db")
 	}
+	if entry.UncompressedSize64 > 512<<20 {
+		return fmt.Errorf("备份内 memory.db 解压后过大，已拒绝（防解压炸弹）")
+	}
 	rc, err := entry.Open()
 	if err != nil {
 		return err

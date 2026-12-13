@@ -29,6 +29,36 @@ DEFAULT_BASE_URL = "https://api.deepseek.com/anthropic"
 DEFAULT_MODEL = "deepseek-flash"
 
 
+# ---------------------------------------------------------------- DPAPI
+# 用 Windows DPAPI（当前用户作用域）加密 API Key，避免明文落在 .env。
+def _dpapi(data: bytes, protect: bool) -> bytes:
+    import ctypes
+    from ctypes import wintypes
+
+    class DATA_BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD),
+                    ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+    def _blob(b: bytes):
+        buf = ctypes.create_string_buffer(b, len(b))
+        return DATA_BLOB(len(b), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), buf
+
+    crypt32 = ctypes.windll.crypt32
+    fn = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    bin_, _keep = _blob(data)
+    bout = DATA_BLOB()
+    if not fn(ctypes.byref(bin_), None, None, None, None, 0x1, ctypes.byref(bout)):
+        raise OSError("DPAPI 调用失败")
+    try:
+        return ctypes.string_at(bout.pbData, bout.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(bout.pbData)
+
+
+def secret_path() -> Path:
+    return app_root() / "data" / "secret.bin"
+
+
 # ---------------------------------------------------------------- 基础路径
 
 def app_root() -> Path:
@@ -78,20 +108,28 @@ def read_env() -> dict[str, str]:
 
 
 def write_api_key(key: str) -> Path:
+    token = key.strip()
+    # 1) DPAPI 加密写入 data/secret.bin（密文仅本机当前用户可解）
+    sp = secret_path()
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_bytes(_dpapi(token.encode("utf-8"), protect=True))
+    # 2) .env 不再存明文令牌，仅保留非敏感配置
     values = read_env()
-    values["ANTHROPIC_AUTH_TOKEN"] = key.strip()
+    values.pop("ANTHROPIC_AUTH_TOKEN", None)
     values["ANTHROPIC_BASE_URL"] = values.get("ANTHROPIC_BASE_URL") or DEFAULT_BASE_URL
     values["DEEPSEEK_MODEL"] = values.get("DEEPSEEK_MODEL") or DEFAULT_MODEL
     path = env_path()
-    lines = ["# 由启动器生成，可手工编辑", *(f"{k}={v}" for k, v in values.items()), ""]
+    lines = ["# 由启动器生成，可手工编辑（API Key 已用 DPAPI 加密存于 data/secret.bin）",
+             *(f"{k}={v}" for k, v in values.items()), ""]
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
 
 
 def has_api_key() -> bool:
-    return bool(read_env().get("ANTHROPIC_AUTH_TOKEN")) or bool(
-        os.environ.get("ANTHROPIC_AUTH_TOKEN")
-    )
+    if os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_API_KEY"):
+        return True
+    sp = secret_path()
+    return sp.exists() and sp.stat().st_size > 0
 
 
 # ---------------------------------------------------------------- 快捷方式

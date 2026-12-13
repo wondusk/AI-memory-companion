@@ -805,8 +805,13 @@ func (a *App) correctSpeech(text string) string {
 	out := text
 	if a.loadSettings().SpeechCorrect {
 		if client := a.llmClient(); client != nil && a.ctx != nil {
+			safeHist := make([]string, len(history))
+			for i, h := range history {
+				safeHist[i] = a.redactForCloud(h)
+			}
+			safeText := a.redactForCloud(text)
 			ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
-			out = transcript.Guard(ctx, client.WithTask("asr_correct"), history, text, transcript.Options{})
+			out = transcript.Guard(ctx, client.WithTask("asr_correct"), safeHist, safeText, transcript.Options{})
 			cancel()
 		}
 	}
@@ -1865,6 +1870,11 @@ func (a *App) DownloadAndInstallUpdate() (string, error) {
 // 固定 sleep 在慢机器上会让安装器撞上仍在运行的 exe；这里轮询 PID 直到退出。
 func launchInstallerAndRestart(installer, exe string) error {
 	pid := os.Getpid()
+	for _, p := range []string{installer, exe} {
+		if strings.ContainsAny(p, "\"&|<>^%\r\n") {
+			return fmt.Errorf("安装路径包含非法字符，已拒绝（防命令注入）：%s", p)
+		}
+	}
 	scriptPath := filepath.Join(os.TempDir(), fmt.Sprintf("amc-update-%d.cmd", time.Now().UnixNano()))
 	// 最多等 120 秒；超时后仍尝试安装（安装器会提示占用）。
 	script := fmt.Sprintf(`@echo off
@@ -2186,6 +2196,36 @@ func (a *App) TodoReminders() ([]memory.NodeView, error) {
 
 func maskText(text string, known []string, existing map[string]string) (string, map[string]string) {
 	return privacy.Mask(text, known, existing)
+}
+
+// knownPersons 读取占位符表中已登记的人物真名，供云端脱敏复用。
+func (a *App) knownPersons() []string {
+	if a.db == nil {
+		return nil
+	}
+	rows, err := a.db.Query("SELECT real_value FROM placeholder_map WHERE kind='person'")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if rows.Scan(&v) == nil && v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// redactForCloud 在把文本发往云端 LLM 前统一做本地脱敏（证件/手机/卡/邮箱/姓名等）。
+// 与 IngestCapturedText 的入库脱敏口径一致：原始值绝不离开本机。
+func (a *App) redactForCloud(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	masked, _ := privacy.Mask(text, a.knownPersons(), nil)
+	return masked
 }
 
 func kindOf(placeholder string) string { return privacy.KindOf(placeholder) }
