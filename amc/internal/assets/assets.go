@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"amc/internal/config"
+	"amc/internal/netguard"
 )
 
 // VoskModelName 是默认中文小模型目录名。
@@ -115,7 +116,10 @@ func EnsureVoskModel() error {
 // 下载后先解压到 `models/.downloading`，校验出 `vosk-model-small-cn-0.22` 目录后
 // 再原子替换正式目录，避免"下载中断/压缩包不对"把已有模型弄坏。
 func DownloadVoskModel(progress func(downloaded, total int64)) error {
-	client := &http.Client{Timeout: 30 * time.Minute}
+	// 不给 CheckRedirect 就等于默认跟随最多 10 跳：中间人只要回一个 302
+	// 就能把 200MB 的下载引到自己的服务器（最后有 SHA256 兜底，但下载过程
+	// 本身已经成了攻击面）。
+	client := &http.Client{Timeout: 30 * time.Minute, CheckRedirect: netguard.NoSchemeDowngrade(5)}
 	resp, err := client.Get(VoskDownloadURL)
 	if err != nil {
 		return fmt.Errorf("下载模型失败：%w", err)

@@ -13,6 +13,9 @@ package auditproof_test
 // 而不是放宽这个门禁。
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,15 +25,38 @@ import (
 	"amc/internal/privacy"
 )
 
+// stringLiterals 返回文件里所有字符串字面量拼成的文本；解析失败返回 false。
+func stringLiterals(path string) (string, bool) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, path, nil, 0)
+	if err != nil {
+		return "", false
+	}
+	var b strings.Builder
+	ast.Inspect(f, func(n ast.Node) bool {
+		if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+			b.WriteString(lit.Value)
+			b.WriteString("\n")
+		}
+		return true
+	})
+	return b.String(), true
+}
+
 var placeholderTriggers = []*regexp.Regexp{
 	regexp.MustCompile(`脱敏占位符|保留占位符|占位符原样`),
 	regexp.MustCompile(`\[(人物|手机|邮箱|身份证|未知)\d+\]`),
 }
 
 func TestCloudPromptsCarryPlaceholderRule(t *testing.T) {
-	root := ".." // internal/
+	// 覆盖整个模块（internal/ 与 package main 的 app_*.go 都有 prompt）。
+	// 用绝对路径：filepath.Walk 对根目录返回的 Name() 是「..」。
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var offenders []string
-	err := filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+	err = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
@@ -49,9 +75,16 @@ func TestCloudPromptsCarryPlaceholderRule(t *testing.T) {
 			return err
 		}
 		text := string(src)
+		// 只看字符串字面量：注释里解释占位符机制（app.go 里就有好几处）不是 prompt，
+		// 按原文匹配会把它们误报成「漏拼规则」。解析失败时退回原文匹配——
+		// 宁可误报，也不能因为解析不了就静默放行。
+		probe, ok := stringLiterals(p)
+		if !ok {
+			probe = text
+		}
 		matched := false
 		for _, re := range placeholderTriggers {
-			if re.MatchString(text) {
+			if re.MatchString(probe) {
 				matched = true
 				break
 			}
@@ -65,7 +98,7 @@ func TestCloudPromptsCarryPlaceholderRule(t *testing.T) {
 		return nil
 	})
 	if err != nil {
-		t.Fatalf("遍历 internal/ 失败: %v", err)
+		t.Fatalf("遍历模块失败: %v", err)
 	}
 	for _, p := range offenders {
 		t.Errorf("%s 提到占位符却没拼 privacy.PlaceholderRule："+

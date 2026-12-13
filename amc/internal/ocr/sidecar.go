@@ -16,11 +16,13 @@ import (
 	"runtime"
 	"strings"
 
-	"amc/internal/config"
-	"amc/internal/procenv"
 	"sync"
 	"syscall"
 	"time"
+
+	"amc/internal/config"
+	"amc/internal/procenv"
+	"amc/internal/safego"
 )
 
 // Error OCR 调用错误。
@@ -264,7 +266,7 @@ func (e *Engine) Start() error {
 	e.cmd, e.stdin, e.stdout = cmd, stdin, bufio.NewReader(stdout)
 
 	ready := make(chan error, 1)
-	go func() {
+	safego.Go("ocr-sidecar-ready", func() {
 		for {
 			line, err := e.stdout.ReadBytes('\n')
 			if err != nil {
@@ -276,7 +278,7 @@ func (e *Engine) Start() error {
 				return
 			}
 		}
-	}()
+	})
 	select {
 	case err := <-ready:
 		if err != nil {
@@ -324,10 +326,10 @@ func (e *Engine) readLineLocked() ([]byte, error) {
 		err  error
 	}
 	ch := make(chan result, 1)
-	go func() {
+	safego.Go("ocr-sidecar-read", func() {
 		line, err := e.stdout.ReadBytes('\n')
 		ch <- result{line, err}
-	}()
+	})
 	timeout := e.Timeout
 	if timeout <= 0 {
 		timeout = 30 * time.Second

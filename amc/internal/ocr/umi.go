@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"amc/internal/netguard"
 )
 
 // readLimited 读取最多 limit 字节，超出时报错而不是静默截断。
@@ -42,7 +44,8 @@ func NewUmi(url string) *UmiEngine {
 	url = strings.TrimRight(url, "/")
 	return &UmiEngine{
 		URL: url, Timeout: 30 * time.Second,
-		HTTP: &http.Client{Timeout: 30 * time.Second},
+		// 请求体是屏幕截图的 base64：本服务不该重定向，一旦跳转就是外泄。
+		HTTP: &http.Client{Timeout: 30 * time.Second, CheckRedirect: netguard.NoRedirect()},
 	}
 }
 

@@ -20,7 +20,9 @@ import (
 
 	"amc/internal/config"
 	"amc/internal/logging"
+	"amc/internal/netguard"
 	"amc/internal/procenv"
+	"amc/internal/safego"
 )
 
 // ErrNotReady 表示运行时或模型尚未安装。
@@ -70,9 +72,14 @@ func NewManager() *Manager {
 			}
 		}
 	}
-	m := &Manager{http: &http.Client{Timeout: 90 * time.Second}, idle: idle, idleEvery: time.Minute}
+	// 请求体是记忆正文；本地 llama-server 不会重定向，跳转一律当异常处理。
+	m := &Manager{
+		http:      &http.Client{Timeout: 90 * time.Second, CheckRedirect: netguard.NoRedirect()},
+		idle:      idle,
+		idleEvery: time.Minute,
+	}
 	if idle > 0 {
-		go m.idleWatcher()
+		safego.Go("embed-idle", m.idleWatcher)
 	}
 	return m
 }
@@ -256,16 +263,16 @@ func (m *Manager) ensureServer(ctx context.Context) (string, error) {
 	}
 
 	done := make(chan struct{})
-	go func(c *exec.Cmd) {
-		_ = c.Wait()
+	safego.Go("embed-wait", func() {
+		_ = cmd.Wait()
 		close(done)
 		m.mu.Lock()
-		if m.cmd == c {
+		if m.cmd == cmd {
 			m.cmd = nil
 			m.baseURL = ""
 		}
 		m.mu.Unlock()
-	}(cmd)
+	})
 
 	m.mu.Lock()
 	m.cmd = cmd

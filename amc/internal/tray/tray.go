@@ -5,6 +5,8 @@ import (
 	"sync"
 
 	"fyne.io/systray"
+
+	"amc/internal/safego"
 )
 
 // Handlers 托盘菜单回调。
@@ -36,7 +38,7 @@ var (
 
 // Start 启动托盘（在独立 goroutine 中运行消息循环）。
 func Start(icon []byte, h Handlers) {
-	go systray.Run(func() {
+	safego.Go("tray", func() { systray.Run(func() {
 		if len(icon) > 0 {
 			systray.SetIcon(icon)
 		}
@@ -62,46 +64,37 @@ func Start(icon []byte, h Handlers) {
 		applyLocked(state)
 		mu.Unlock()
 
-		go func() {
+		// 菜单回调都是「用户点了就执行一次」的动作，统一带 panic 兜底：
+		// 其中任何一个崩掉都不该带走整个托盘（托盘没了用户就没法退出应用）。
+		fire := func(name string, fn func()) {
+			if fn != nil {
+				safego.Go(name, fn)
+			}
+		}
+		safego.Go("tray-clicks", func() {
 			for {
 				select {
 				case <-mShow.ClickedCh:
-					if h.Show != nil {
-						go h.Show()
-					}
+					fire("tray-show", h.Show)
 				case <-mPet.ClickedCh:
-					if h.Pet != nil {
-						go h.Pet()
-					}
+					fire("tray-pet", h.Pet)
 				case <-mScreen.ClickedCh:
-					if h.ToggleCapture != nil {
-						go h.ToggleCapture()
-					}
+					fire("tray-capture", h.ToggleCapture)
 				case <-mAudio.ClickedCh:
-					if h.ToggleAudio != nil {
-						go h.ToggleAudio()
-					}
+					fire("tray-audio", h.ToggleAudio)
 				case <-mShot.ClickedCh:
-					if h.Screenshot != nil {
-						go h.Screenshot()
-					}
+					fire("tray-screenshot", h.Screenshot)
 				case <-mNightly.ClickedCh:
-					if h.Nightly != nil {
-						go h.Nightly()
-					}
+					fire("tray-nightly", h.Nightly)
 				case <-mLog.ClickedCh:
-					if h.OpenLog != nil {
-						go h.OpenLog()
-					}
+					fire("tray-log", h.OpenLog)
 				case <-mQuit.ClickedCh:
-					if h.Quit != nil {
-						go h.Quit()
-					}
+					fire("tray-quit", h.Quit)
 					return
 				}
 			}
-		}()
-	}, func() {})
+		})
+	}, func() {}) })
 }
 
 // Update 刷新托盘菜单里的运行状态；状态未变化时跳过。

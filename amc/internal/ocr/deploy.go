@@ -19,6 +19,9 @@ import (
 	"time"
 
 	"github.com/bodgit/sevenzip"
+
+	"amc/internal/netguard"
+	"amc/internal/safego"
 )
 
 // 官方发行包地址（GitHub Releases）。
@@ -367,12 +370,12 @@ func download(url, target string, progress func(stage string, done, total int64)
 		part := fmt.Sprintf("%s.part%d", target, i)
 		partFiles = append(partFiles, part)
 		wg.Add(1)
-		go func(part string, from, to int64) {
+		safego.Go("ocr-download", func() {
 			defer wg.Done()
 			if err := downloadRange(url, part, from, to, &downloaded, total, progress); err != nil {
 				errCh <- err
 			}
-		}(part, from, to)
+		})
 	}
 	wg.Wait()
 	close(errCh)
@@ -422,7 +425,7 @@ func probeRange(url string) (int64, bool) {
 	}
 	req.Header.Set("User-Agent", "amc-engine-deploy/1.0")
 	req.Header.Set("Range", "bytes=0-0")
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 30 * time.Second, CheckRedirect: netguard.NoSchemeDowngrade(5)}).Do(req)
 	if err != nil {
 		return 0, false
 	}
@@ -452,7 +455,7 @@ func downloadRange(url, target string, from, to int64, downloaded *atomic.Int64,
 	} else if from > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", from))
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Minute}).Do(req)
+	resp, err := (&http.Client{Timeout: 10 * time.Minute, CheckRedirect: netguard.NoSchemeDowngrade(5)}).Do(req)
 	if err != nil {
 		return fmt.Errorf("下载失败：%w", err)
 	}

@@ -6,9 +6,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"amc/internal/safego"
 )
 
 var (
@@ -48,7 +51,7 @@ type Hotkey struct {
 func Start(id int32, modifiers, vk uint32, callback func()) (*Hotkey, error) {
 	ready := make(chan error, 1)
 	h := &Hotkey{id: id, stop: make(chan struct{})}
-	go func() {
+	safego.Go("hotkey-loop", func() {
 		runtime.LockOSThread()
 		defer runtime.UnlockOSThread()
 		h.threadID = windows.GetCurrentThreadId()
@@ -65,13 +68,21 @@ func Start(id int32, modifiers, vk uint32, callback func()) (*Hotkey, error) {
 				break
 			}
 			if m.Message == wmHotkey && int32(m.WParam) == id {
-				go callback()
+				safego.Go("hotkey-callback", callback)
 			}
 		}
 		procUnregisterHotKey.Call(0, uintptr(id))
-	}()
-	if err := <-ready; err != nil {
-		return nil, err
+	})
+	// 监听 goroutine 现在带 panic 兜底（safego）：万一它在发 ready 之前就崩了，
+	// 进程不会死，但这里会永远卡在 <-ready。用超时把「崩溃」和「注册失败」
+	// 一起转成可返回的错误。
+	select {
+	case err := <-ready:
+		if err != nil {
+			return nil, err
+		}
+	case <-time.After(5 * time.Second):
+		return nil, fmt.Errorf("注册热键超时：监听线程没有回应")
 	}
 	return h, nil
 }

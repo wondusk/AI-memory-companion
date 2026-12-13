@@ -4,6 +4,8 @@ package schedule
 import (
 	"sync"
 	"time"
+
+	"amc/internal/safego"
 )
 
 // Runner 是一个可动态调整的每日定时器。
@@ -41,7 +43,7 @@ func (r *Runner) Start(fn func()) {
 	r.fn = fn
 	r.started = true
 	r.mu.Unlock()
-	go r.loop()
+	safego.Go("schedule-loop", r.loop)
 }
 
 // tryStart 启动一次任务；同一 Runner 的任务不重叠，停止后也不再启动新任务。
@@ -56,14 +58,14 @@ func (r *Runner) tryStart(fn func()) bool {
 	}
 	r.running = true
 	r.mu.Unlock()
-	go func() {
+	safego.Go("schedule-job", func() {
 		defer func() {
 			r.mu.Lock()
 			r.running = false
 			r.mu.Unlock()
 		}()
 		fn()
-	}()
+	})
 	return true
 }
 

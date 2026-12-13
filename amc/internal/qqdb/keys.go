@@ -15,6 +15,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"amc/internal/safego"
 )
 
 const (
@@ -312,7 +314,7 @@ func scanRegions(h windows.Handle, regions []memRegion, step int, targets []*key
 
 	wg.Add(workers)
 	for w := 0; w < workers; w++ {
-		go func() {
+		safego.Go("qqdb-keyscan", func() {
 			defer wg.Done()
 			for r := range jobs {
 				if stop.Load() || allTargetsFound(targets) {
@@ -344,7 +346,7 @@ func scanRegions(h windows.Handle, regions []memRegion, step int, targets []*key
 					}
 				}
 			}
-		}()
+		})
 	}
 	for _, r := range regions {
 		if stop.Load() {

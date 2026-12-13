@@ -9,6 +9,7 @@ import (
 	"amc/internal/feed"
 	"amc/internal/llm"
 	"amc/internal/logging"
+	"amc/internal/safego"
 )
 
 // hotStore 返回热榜存储。
@@ -110,15 +111,17 @@ func (a *App) hotRefreshJob() {
 
 // startHotRunner 启动热榜的独立定时刷新。
 func (a *App) startHotRunner() {
-	go func() {
+	safego.Go("hot-runner", func() {
 		// 启动后稍等，避免和模型解压、数据库自检抢资源。
 		if a.sleepOrStop(2 * time.Minute) {
 			return
 		}
 		for {
-			if a.loadSettings().HotEnabled {
-				a.hotRefreshJob()
-			}
+			safego.Run("hot-refresh-tick", func() {
+				if a.loadSettings().HotEnabled {
+					a.hotRefreshJob()
+				}
+			})
 			hours := a.loadSettings().HotIntervalHours
 			if hours <= 0 {
 				hours = 2
@@ -127,7 +130,7 @@ func (a *App) startHotRunner() {
 				return
 			}
 		}
-	}()
+	})
 }
 
 // ScoreHotNow 给当前热榜条目打分；返回写入条数。

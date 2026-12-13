@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"github.com/gen2brain/malgo"
+
+	"amc/internal/safego"
 )
 
 // Recording 是一个正在运行的录音会话。
@@ -86,7 +88,7 @@ func StartRecordingSource(source, modelPath string, onText func(kind, text strin
 		var leftover []byte // 未凑满一帧的残留，跨回调保留
 		emit := func(pcm []byte) {
 			if text := transcribeChunkBytes(rec, pcm); text != "" && r.onText != nil {
-				go r.onText(kind, text)
+				safego.Go("asr-text", func() { r.onText(kind, text) })
 			}
 		}
 		callbacks := malgo.DeviceCallbacks{

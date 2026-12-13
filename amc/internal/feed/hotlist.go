@@ -16,6 +16,7 @@ import (
 	"amc/internal/config"
 	"amc/internal/llm"
 	"amc/internal/privacy"
+	"amc/internal/safego"
 	"amc/internal/textutil"
 )
 
@@ -290,11 +291,11 @@ func (r *HotRunner) Run(ctx context.Context, keys []string) (HotReport, error) {
 	var wg sync.WaitGroup
 	for _, src := range targets {
 		wg.Add(1)
-		go func(s hotSource) {
+		safego.Go("hot-fetch", func() {
 			defer wg.Done()
-			items, err := fetchHot(ctx, s)
-			ch <- result{key: s.Key, name: s.Name, items: items, err: err}
-		}(src)
+			items, err := fetchHot(ctx, src)
+			ch <- result{key: src.Key, name: src.Name, items: items, err: err}
+		})
 	}
 	wg.Wait()
 	close(ch)

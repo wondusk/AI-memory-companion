@@ -46,6 +46,7 @@ import (
 	"amc/internal/privacy"
 	"amc/internal/procenv"
 	"amc/internal/reminder"
+	"amc/internal/safego"
 	"amc/internal/schedule"
 	"amc/internal/scheduler"
 	"amc/internal/secret"
@@ -195,21 +196,21 @@ func (a *App) startup(ctx context.Context) {
 	} else {
 		logging.Info("应用启动，数据库 %s", config.DBPath())
 		if !a.consumeCleanMarker() {
-			go a.checkDatabaseHealth()
+			safego.Go("db-health", a.checkDatabaseHealth)
 		}
 		a.startAutoBackup()
-		go a.applyCleanupPolicy("startup")
+		safego.Go("cleanup-startup", func() { a.applyCleanupPolicy("startup") })
 	}
 	a.registerHotkey()
 	a.startTray()
-	go a.reminderLoop()
+	safego.Go("reminders", a.reminderLoop)
 	a.startScheduler()
 	a.startFeedRunner()
 	a.startHotRunner()
 	a.startTodoReminderLoop()
 	a.startUpdateCheck()
 	a.startEmbedBackfill()
-	go a.ensureModels()
+	safego.Go("models", a.ensureModels)
 }
 
 func (a *App) ensureModels() {
@@ -395,12 +396,16 @@ func (a *App) reminderLoop() {
 		case <-a.shutdown:
 			return
 		case now := <-ticker.C:
-			s := a.loadSettings()
-			if !s.ReminderEnabled {
-				continue
-			}
-			fire("morning", s.ReminderMorning, now)
-			fire("evening", s.ReminderEvening, now)
+			// 单轮 panic 不能让整个提醒循环停摆——停摆之后用户再也等不到
+			// 下一次提醒，而且界面上没有任何迹象。
+			safego.Run("reminder-tick", func() {
+				s := a.loadSettings()
+				if !s.ReminderEnabled {
+					return
+				}
+				fire("morning", s.ReminderMorning, now)
+				fire("evening", s.ReminderEvening, now)
+			})
 		}
 	}
 }
@@ -490,7 +495,7 @@ func (a *App) startTray() {
 			a.Quit()
 		},
 	})
-	go func() {
+	safego.Go("tray-ticker", func() {
 		// 采集/录音切换时会主动刷新；这里只做兜底，10 秒足够更新最近采集时间。
 		ticker := time.NewTicker(10 * time.Second)
 		defer ticker.Stop()
@@ -499,10 +504,10 @@ func (a *App) startTray() {
 			case <-a.shutdown:
 				return
 			case <-ticker.C:
-				a.refreshTray()
+				safego.Run("tray-tick", a.refreshTray)
 			}
 		}
-	}()
+	})
 }
 
 func (a *App) trayState() tray.State {
@@ -1622,8 +1627,8 @@ func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
 	status := a.captureStatus
 	a.mu.Unlock()
 	tray.SetTooltip("AI 记忆增强伙伴 · 正在采集（" + status.Backend + "）")
-	go a.refreshTray()
-	go func() {
+	safego.Go("tray", a.refreshTray)
+	safego.Go("capture", func() {
 		_ = reader.Run(ctx, func(status string, result *capture.IngestResult) {
 			a.mu.Lock()
 			defer a.mu.Unlock()
@@ -1643,7 +1648,7 @@ func (a *App) StartCapture(opt CaptureOptions) (CaptureStatus, error) {
 			}
 		})
 		a.finishCapture(seq)
-	}()
+	})
 	return status, nil
 }
 
@@ -1677,7 +1682,7 @@ func (a *App) StopCapture() CaptureStatus {
 		engine.Close()
 	}
 	tray.SetTooltip("AI 记忆增强伙伴 · 采集已暂停")
-	go a.refreshTray()
+	safego.Go("tray", a.refreshTray)
 	return status
 }
 
@@ -1875,17 +1880,17 @@ func (a *App) startTodoReminderLoop() {
 	a.reminderMu.Lock()
 	a.reminderSeen = reminder.LoadState(a.reminderStatePath())
 	a.reminderMu.Unlock()
-	go func() {
+	safego.Go("todo-reminders", func() {
 		if a.sleepOrStop(20 * time.Second) {
 			return
 		}
 		for {
-			a.checkTodoReminders()
+			safego.Run("todo-reminder-tick", a.checkTodoReminders)
 			if a.sleepOrStop(10 * time.Minute) {
 				return
 			}
 		}
-	}()
+	})
 }
 
 func (a *App) reminderStatePath() string {
@@ -2044,7 +2049,7 @@ func (a *App) startUpdateCheck() {
 	if s.LastUpdateCheck == today {
 		return
 	}
-	go func() {
+	safego.Go("update-check", func() {
 		if a.sleepOrStop(45 * time.Second) {
 			return
 		}
@@ -2063,7 +2068,7 @@ func (a *App) startUpdateCheck() {
 			body = "便携版请到 Releases 下载新版本。"
 		}
 		a.notifyWith("update", "发现新版本 "+release.Version, body, "settings")
-	}()
+	})
 }
 
 func (a *App) markUpdateChecked(day string) {
@@ -2085,7 +2090,7 @@ func (a *App) HideWindow() {
 
 // ShowFromSecondInstance 单实例模式下，重复启动时唤起已运行窗口。
 func (a *App) ShowFromSecondInstance() {
-	go func() {
+	safego.Go("show-window", func() {
 		select {
 		case <-a.ctxReady:
 		case <-time.After(5 * time.Second):
@@ -2093,7 +2098,7 @@ func (a *App) ShowFromSecondInstance() {
 		}
 		runtime.WindowShow(a.ctx)
 		runtime.WindowUnminimise(a.ctx)
-	}()
+	})
 }
 
 // ===== 窗口与文档 =====
@@ -2646,19 +2651,21 @@ func (a *App) invalidateVectorCache() {
 }
 
 func (a *App) startEmbedBackfill() {
-	go func() {
+	safego.Go("embed-backfill", func() {
 		if a.sleepOrStop(90 * time.Second) {
 			return
 		}
 		for {
-			if n := a.BackfillEmbeddings(32); n > 0 {
-				logging.Info("语义向量回填：%d 条", n)
-			}
+			safego.Run("embed-backfill-tick", func() {
+				if n := a.BackfillEmbeddings(32); n > 0 {
+					logging.Info("语义向量回填：%d 条", n)
+				}
+			})
 			if a.sleepOrStop(5 * time.Minute) {
 				return
 			}
 		}
-	}()
+	})
 }
 
 // BackfillEmbeddings 为待处理节点生成向量，返回本次处理数量。
@@ -3005,11 +3012,11 @@ func (a *App) DbHealth() map[string]any {
 }
 
 func (a *App) startAutoBackup() {
-	go func() {
+	safego.Go("auto-backup", func() {
 		if a.sleepOrStop(25 * time.Second) {
 			return
 		}
-		a.autoBackupDaily()
+		safego.Run("auto-backup-first", a.autoBackupDaily)
 		ticker := time.NewTicker(6 * time.Hour)
 		defer ticker.Stop()
 		for {
@@ -3017,11 +3024,12 @@ func (a *App) startAutoBackup() {
 			case <-a.shutdown:
 				return
 			case <-ticker.C:
-				a.autoBackupDaily()
-				a.applyCleanupPolicy("tick")
+				// 备份与清理分开兜底：清理 panic 不该让备份也停摆。
+				safego.Run("auto-backup-tick", a.autoBackupDaily)
+				safego.Run("cleanup-tick", func() { a.applyCleanupPolicy("tick") })
 			}
 		}
-	}()
+	})
 }
 
 // autoBackupDaily 每天最多生成一份自动备份，并只保留最近 7 份。
