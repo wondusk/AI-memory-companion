@@ -51,8 +51,22 @@
 - **N-32**：热榜抓取加 `validatePublicURL` + 重定向校验（与 feed 一致）。
 - **N-34**：手写导出字体名白名单清洗，防 `</style>`/CSS 注入。
 
-### 仍待（需 schema/产品决策，未擅自改）
-N-14 恢复流程锁探测、N-16 LLM 每日费用硬上限（需产品定阈值）、N-17 `GetTodayQueue` 卡片落库、N-19 merge/supersede before 快照与撤销面板（需 `node_history` 迁移）、N-33 绑定面路径白名单（与“任意位置导入”UX 冲突）。
+### 仍待（按用户要求暂缓）
+- **N-16 LLM 每日费用硬上限**：需产品定义阈值（建议 `AMC_DAILY_TOKEN_LIMIT`），本轮按指示暂缓。
+
+## 第五轮（P1 收尾：N-14/17/19/33）
+- **N-14 恢复锁探测**：替换库前 `PRAGMA wal_checkpoint(TRUNCATE)` 检查 `busy`，占用则中止，避免丢弃其它进程未落盘事务。
+- **N-17 卡片落库**：`GetTodayQueue` 新生成卡片写回 `daily_card`，避免重复出题/烧钱。
+- **N-19 提示注入快照**：新增 `node_history` 表；merge/supersede 前写入变更前 JSON，支持撤销/审计（撤销 UI 待后续）。
+- **N-33 导入路径防护**：`ImportDocument` 拒绝导入 `.env / secret.bin / id_rsa / .ssh / AppData / Windows` 等敏感路径。
+
+## 第六轮（补齐“只修一半”的项）
+
+- **N-24（补全）**：`app.go` 的 notepad / explorer / 更新 `.cmd` 等全部 `exec.Command` 也设 `cmd.Env = procenv.From(os.Environ())`（此前仅 OCR/llama/PowerShell）；API Key 仍 `os.Setenv` 于进程内，但**不再继承给任何子进程**。
+- **N-26（补全）**：`updater` 与 `webdav` 的全部 HTTP client 增加 `CheckRedirect`（跨主机拒绝 + 重定向上限）；updater 调用改传 `nil` 以启用受控默认 client（此前传入的裸 client 会绕过校验）。
+- **N-15（跨进程）**：新增 `app_lock` 表，`nightly.Run` 用数据库行做互斥，覆盖 GUI/托盘/CLI 多进程；锁带 30 分钟 TTL 回收陈旧锁。
+- **N-33（补全）**：`StartAudio` / `CheckOCR` / `ImportChatFile` 也加敏感路径拦截（窄名单：`.ssh/.aws/.gnupg/.git` 与 `.env/secret.bin/id_rsa` 等）。
+- 仍待：**N-16 费用上限**（按用户要求暂缓）。
 
 ## 第三轮（本轮补修）
 

@@ -312,6 +312,20 @@ type ApplyOptions struct {
 }
 
 // ApplyUpdates 在一个事务里写 node/edge/daily_summary 并标记片段。
+// nodeHistorySnapshotTx 在覆盖/作废节点前记录快照，供撤销与提示注入审计（N-19）。
+func nodeHistorySnapshotTx(tx *sql.Tx, nodeID int64, action, at string) {
+	var title, content, summary, status string
+	var importance float64
+	if err := tx.QueryRow(`SELECT title,content,summary,importance,status FROM node WHERE id=?`, nodeID).
+		Scan(&title, &content, &summary, &importance, &status); err != nil {
+		return
+	}
+	payload := fmt.Sprintf(`{"title":%q,"content":%q,"summary":%q,"importance":%v,"status":%q}`,
+		title, content, summary, importance, status)
+	_, _ = tx.Exec(`INSERT INTO node_history(node_id,action,before_json,created_at) VALUES (?,?,?,?)`,
+		nodeID, action, payload, at)
+}
+
 func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 	if opt.Mode == "" {
 		opt.Mode = "legacy"
@@ -422,6 +436,7 @@ func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 				dueAt = sql.NullString{String: ru.DueAt, Valid: true}
 				reps, lapses = ru.Reps, ru.Lapses
 			}
+			nodeHistorySnapshotTx(tx, target.ID, "merge", opt.Now)
 			_, err = tx.Exec(`
 				UPDATE node SET content = ?, summary = ?, importance = ?,
 					source_segment_ids = ?, updated_at = ?, step = ?,
@@ -476,6 +491,7 @@ func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 			if old == nil || old.Type == "day" {
 				action = "create"
 			} else {
+				nodeHistorySnapshotTx(tx, old.ID, "supersede", opt.Now)
 				_, err = tx.Exec(
 					"UPDATE node SET status = 'superseded', updated_at = ?, due_at = NULL WHERE id = ?",
 					opt.Now, old.ID)

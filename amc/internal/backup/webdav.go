@@ -122,7 +122,10 @@ func UploadWebDAV(ctx context.Context, cfg WebDAVConfig, localPath string) (WebD
 		return WebDAVResult{}, err
 	}
 
-	cli := &http.Client{Timeout: 60 * time.Second}
+	cli := &http.Client{
+		Timeout:       60 * time.Second,
+		CheckRedirect: noCrossHostRedirect,
+	}
 
 	// 逐级创建 BaseURL 对应的目录（从 host 之后的所有路径段）。
 	if err := ensureCollections(ctx, cli, u, cfg); err != nil {
@@ -159,6 +162,16 @@ func UploadWebDAV(ctx context.Context, cfg WebDAVConfig, localPath string) (WebD
 }
 
 // ensureCollections 从根到目标目录逐级 MKCOL（已存在返回 405 视为成功）。
+func noCrossHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("重定向过多")
+	}
+	if len(via) > 0 && req.URL.Hostname() != via[0].URL.Hostname() {
+		return fmt.Errorf("拒绝跨主机重定向（防 Basic 凭据外泄）")
+	}
+	return nil
+}
+
 func ensureCollections(ctx context.Context, cli *http.Client, fileURL *url.URL, cfg WebDAVConfig) error {
 	segments := splitPath(fileURL.Path)
 	if len(segments) <= 1 {
@@ -229,7 +242,10 @@ func ListWebDAV(ctx context.Context, cfg WebDAVConfig) ([]RemoteFile, error) {
 	if err := requireHTTPS(u); err != nil {
 		return nil, err
 	}
-	cli := &http.Client{Timeout: 60 * time.Second}
+	cli := &http.Client{
+		Timeout:       60 * time.Second,
+		CheckRedirect: noCrossHostRedirect,
+	}
 	body := `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>`
 	req, err := http.NewRequestWithContext(ctx, "PROPFIND", u.String(), strings.NewReader(body))
@@ -312,7 +328,10 @@ func DownloadWebDAV(ctx context.Context, cfg WebDAVConfig, fileURL, dest string)
 	if err := ValidateFileURL(cfg.BaseURL, fileURL); err != nil {
 		return 0, err
 	}
-	cli := &http.Client{Timeout: 5 * time.Minute}
+	cli := &http.Client{
+		Timeout:       5 * time.Minute,
+		CheckRedirect: noCrossHostRedirect,
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
 	if err != nil {
 		return 0, err

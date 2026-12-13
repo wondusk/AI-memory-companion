@@ -15,6 +15,27 @@
 - **微信解密临时目录**：启动清理陈旧副本 + `icacls` 收紧；数据库目录同样 `icacls` 收紧（D-1/W-1）
 - **语音模型**：下载校验官方 SHA256；脱敏正则增补护照号 / IPv4 / 机构地址（L-2/M-4）
 - **数据库加密**：`internal/store` 拆分为默认（modernc）与 `sqlcipher` 构建标签（整库加密驱动，需 CGO）
+- **子进程环境净化**：OCR 引擎 / llama-server / PowerShell 子进程剔除 `ANTHROPIC_AUTH_TOKEN` 等敏感环境变量，防第三方进程读 key（N-24）
+- **LLM 重定向**：拒绝跨主机重定向，防 `x-api-key` 被 302 转发（N-26）
+- **Webview CSP**：`frontend/index.html` 增加 `Content-Security-Policy`（`img-src 'self' data:`），阻止远程图片外连（N-27）
+- **微信消息 zstd**：解码限制内存/窗口并检查 nil，防压缩炸弹与 nil panic（N-28）
+- **文档解析兜底**：`importdoc` 增加 `recover`，防第三方 PDF 解析 panic 崩进程（N-29）
+- **兴趣画像隐私**：打分不再上云记忆标题/摘要，仅用主题词（N-3）
+- **备份一致性**：改用 `VACUUM INTO` 单事务快照，避免备份少最新事务/撕裂（N-13）
+- **夜间互斥**：夜间整合加全局锁，防多入口并发重复节点/重复烧钱（N-15）
+- **备份判定**：`newestBackup` 同时识别 `.zip` 与 `.amcbackup`（N-21）
+- **CI 竞态门禁**：新增 `go test -race ./...`（N-22）
+- **语音模型下载**：加 200MB 上限（N-30）
+- **热榜抓取**：加 SSRF 与重定向守卫（N-32）
+- **手写导出**：字体名白名单清洗，防 `</style>`/CSS 注入（N-34）
+- **数据库恢复**：替换前检查 `wal_checkpoint` busy，占用则中止，避免丢弃其它进程未落盘事务（N-14）
+- **复习卡片落库**：`GetTodayQueue` 新生成卡片写回 `daily_card`，避免重复出题/烧钱（N-17）
+- **节点变更快照**：新增 `node_history` 表，merge/supersede 前写入变更前快照（N-19）
+- **导入路径防护**：`ImportDocument` 拒绝导入 `.env`/`secret.bin`/`.ssh`/`AppData`/`Windows` 等敏感路径（N-33）
+- **子进程环境（补全）**：记事本 / 资源管理器 / 更新脚本等全部子进程也设净化环境，key 不再继承给任何外部进程（N-24）
+- **HTTP 重定向（补全）**：updater、webdav 客户端补跨主机重定向拒绝；更新调用改走受控默认 client（N-26）
+- **夜间互斥（跨进程）**：新增 `app_lock` 表，`nightly.Run` 数据库级互斥覆盖 GUI/CLI 多进程（N-15）
+- **导入路径（补全）**：`StartAudio`/`CheckOCR`/`ImportChatFile` 增加敏感路径拦截（N-33）
 
 ### 修复
 

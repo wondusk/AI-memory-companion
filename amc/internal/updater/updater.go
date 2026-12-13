@@ -63,7 +63,15 @@ func Repo() string {
 // Check 查询最新 Release；没有更新时返回 nil, nil。
 func Check(ctx context.Context, client *http.Client, repo, current string) (*Release, error) {
 	if client == nil {
-		client = &http.Client{Timeout: 15 * time.Second}
+		client = &http.Client{
+			Timeout: 15 * time.Second,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 3 {
+					return fmt.Errorf("重定向过多")
+				}
+				return validateAssetURL(req.URL.String())
+			},
+		}
 	}
 	endpoint := strings.TrimRight(apiBase, "/") + "/repos/" + repo + "/releases/latest"
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
@@ -157,7 +165,15 @@ func Download(ctx context.Context, client *http.Client, assetURL, version, destD
 		return "", err
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Minute}
+		client = &http.Client{
+			Timeout: 10 * time.Minute,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 3 {
+					return fmt.Errorf("重定向过多")
+				}
+				return validateAssetURL(req.URL.String())
+			},
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, "GET", assetURL, nil)
 	if err != nil {

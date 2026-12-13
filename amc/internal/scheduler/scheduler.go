@@ -411,6 +411,23 @@ func GetTodayQueue(db *sql.DB, client *llm.Client, today time.Time, limit int, u
 	generated := map[int64]generatedCard{}
 	if client != nil && len(missing) > 0 {
 		generated, _ = generateWithLLM(client, missing)
+		// N-17：把本次新生成的卡片写回 daily_card，避免每次进桌宠都重跑一轮出题。
+		dateStr := today.Format("2006-01-02")
+		nowStr := time.Now().Format(time.RFC3339)
+		for _, node := range missing {
+			gen, ok := generated[node.NodeID]
+			var cardType, question, answer, source string
+			if ok {
+				cardType, question, answer, source = gen.cardType, gen.question, gen.answer, "llm"
+			} else {
+				cardType, question, answer = fallbackCard(node)
+				source = "local"
+			}
+			_, _ = db.Exec("DELETE FROM daily_card WHERE review_date=? AND node_id=?", dateStr, node.NodeID)
+			_, _ = db.Exec(`INSERT INTO daily_card(review_date, node_id, card_type, question, answer, step, content_hash, source, created_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				dateStr, node.NodeID, cardType, question, answer, node.Step, contentHash(node), source, nowStr)
+		}
 	}
 	cards := make([]Card, 0, len(due))
 	for _, node := range due {
