@@ -1,5 +1,15 @@
 # 安全说明与残留风险（Security Notes）
 
+## 第九轮：上游整合（当前状态）
+
+- 已快进上游 21 个提交，关键整合：
+  - **N-16 每日费用上限**：上游 `internal/usage/budget.go`（`AMC_DAILY_TOKEN_LIMIT`，默认 200 万），`app.go` 对 LLM 客户端挂 `SetBudget` —— **N-16 已落地，无需本地再实现**。
+  - `placeholder_map.real_value` 改 DPAPI 密文（`internal/phmap`），全仓仅 phmap 读写。
+  - 自动备份加密统一入口 `backup.AutoBackup`（口令经 DPAPI），`newestBackup` 已识别 `.amcbackup`。
+  - 路径守卫统一到 `internal/pathguard`；更新签名防降级/pinning；抓屏遮挡修复等。
+- **本次优化整合**：新增 `store.PruneEphemeral`，在 `Connect` 幂等清理 `node_history`（保留 30 天）与 `app_lock`（保留 1 天），防止本会话新增表无限增长。
+- 验证：`go build ./...`、`go vet ./...`、`go test ./...` 全绿；`pytest` 156 项通过。
+
 本文件记录历轮安全加固后的状态与残留风险。**文档里写的每一条都应当能在代码里
 对上**——发现对不上就改文档或改代码，不要让其中一边单独演进。
 

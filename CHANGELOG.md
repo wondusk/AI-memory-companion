@@ -36,6 +36,7 @@
 - **HTTP 重定向（补全）**：updater、webdav 客户端补跨主机重定向拒绝；更新调用改走受控默认 client（N-26）
 - **夜间互斥（跨进程）**：新增 `app_lock` 表，`nightly.Run` 数据库级互斥覆盖 GUI/CLI 多进程（N-15）
 - **导入路径（补全）**：`StartAudio`/`CheckOCR`/`ImportChatFile` 增加敏感路径拦截（N-33）
+- **运行时表保留**：`node_history` 保留 30 天、`app_lock` 保留 1 天，随 `Connect` 幂等清理，防止无限增长
 
 ### 修复
 

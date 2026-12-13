@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"amc/internal/config"
 	"amc/internal/logging"
@@ -149,6 +150,14 @@ var schemaStatements = []string{
 	)`,
 }
 
+// PruneEphemeral 清理无长期保留价值的运行时表，防止无限增长：
+//   - node_history：保留 30 天（撤销/审计用途）；
+//   - app_lock：保留 1 天（陈旧锁由 nightly 的 TTL 负责业务侧回收，这里兜底）。
+func PruneEphemeral(db *sql.DB, now time.Time) {
+	_, _ = db.Exec("DELETE FROM node_history WHERE created_at < ?", now.AddDate(0, 0, -30).Format(time.RFC3339))
+	_, _ = db.Exec("DELETE FROM app_lock WHERE at < ?", now.AddDate(0, 0, -1).Format(time.RFC3339))
+}
+
 // Connect 打开数据库、设置 pragma 并执行幂等初始化。
 func Connect(path string) (*sql.DB, error) {
 	dir := filepath.Dir(path)
@@ -182,6 +191,7 @@ func Connect(path string) (*sql.DB, error) {
 		db.Close()
 		return nil, err
 	}
+	PruneEphemeral(db, time.Now())
 	return db, nil
 }
 
