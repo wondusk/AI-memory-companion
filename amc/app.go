@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,6 +24,7 @@ import (
 	"amc/internal/backup"
 	"amc/internal/capture"
 	"amc/internal/config"
+	"amc/internal/procenv"
 	"amc/internal/docgen"
 	"amc/internal/document"
 	"amc/internal/embed"
@@ -478,7 +478,9 @@ func (a *App) startTray() {
 		ToggleAudio:   a.toggleAudioCapture,
 		OpenLog: func() {
 			path := filepath.Join(config.RootDir(), "data", "app.log")
-			_ = exec.Command("notepad.exe", path).Start()
+			c := exec.Command("notepad.exe", path)
+			c.Env = procenv.From(os.Environ())
+			_ = c.Start()
 		},
 		Quit: func() {
 			a.Quit()
@@ -748,6 +750,9 @@ func (a *App) StartAudio(modelPath, source string) (AudioStatus, error) {
 	defer a.audioOpMu.Unlock()
 	if err := a.ensureDB(); err != nil {
 		return a.audioStatus, err
+	}
+	if strings.TrimSpace(modelPath) != "" && isSecretPath(modelPath) {
+		return a.audioStatus, fmt.Errorf("拒绝使用敏感路径作为模型目录")
 	}
 	if !asr.Available() {
 		return AudioStatus{Available: false, Error: asr.ErrUnavailable.Error()}, asr.ErrUnavailable
@@ -1384,6 +1389,26 @@ func isSensitiveImportPath(p string) bool {
 	return false
 }
 
+// isSecretPath 仅拦截明显的密钥/凭据文件（不含 AppData 等正常数据目录），
+// 用于 StartAudio/CheckOCR/ImportChatFile 等“用户本就会选任意路径”的入口（N-33）。
+func isSecretPath(p string) bool {
+	ap, err := filepath.Abs(p)
+	if err != nil {
+		return true
+	}
+	low := strings.ToLower(ap)
+	for _, seg := range []string{`\.ssh\`, `\.aws\`, `\.gnupg\`, `\.git\`} {
+		if strings.Contains(low, seg) {
+			return true
+		}
+	}
+	switch strings.ToLower(filepath.Base(ap)) {
+	case ".env", "secret.bin", "id_rsa", "id_ed25519", "credentials", ".credentials", "env.bak.bin":
+		return true
+	}
+	return false
+}
+
 func (a *App) ImportDocument(path, dateStr string, deferIt, force bool) (importdoc.Report, error) {
 	if err := a.ensureDB(); err != nil {
 		return importdoc.Report{}, err
@@ -1782,6 +1807,9 @@ func (a *App) CheckOCR(engineName, dir string) (ocr.Info, error) {
 	if engineName == "windows" {
 		return ocr.Info{Engine: "windows", EngineDir: "Windows.Media.Ocr", CPUThreads: 1}, nil
 	}
+	if dir != "" && isSecretPath(dir) {
+		return ocr.Info{}, fmt.Errorf("拒绝使用敏感路径作为引擎目录")
+	}
 	return ocr.Check(engineName, dir)
 }
 
@@ -1925,7 +1953,7 @@ func (a *App) IsInstalled() bool {
 
 // CheckUpdate 立即检查 GitHub Release；已是最新时返回 nil。
 func (a *App) CheckUpdate() (*updater.Release, error) {
-	return updater.Check(context.Background(), &http.Client{Timeout: 15 * time.Second}, updater.Repo(), version.Version)
+	return updater.Check(context.Background(), nil, updater.Repo(), version.Version)
 }
 
 // DownloadAndInstallUpdate 下载新版安装包，退出后静默安装并重新启动。
@@ -1933,7 +1961,7 @@ func (a *App) DownloadAndInstallUpdate() (string, error) {
 	if !a.IsInstalled() {
 		return "", fmt.Errorf("便携版请从 Releases 下载新版本")
 	}
-	release, err := updater.Check(context.Background(), &http.Client{Timeout: 15 * time.Second}, updater.Repo(), version.Version)
+	release, err := updater.Check(context.Background(), nil, updater.Repo(), version.Version)
 	if err != nil {
 		return "", err
 	}
@@ -1944,7 +1972,7 @@ func (a *App) DownloadAndInstallUpdate() (string, error) {
 		return "", fmt.Errorf("该版本没有可用的安装包，请到 Releases 手动下载")
 	}
 	path, err := updater.Download(context.Background(),
-		&http.Client{Timeout: 10 * time.Minute}, release.AssetURL, release.Version,
+		nil, release.AssetURL, release.Version,
 		filepath.Join(os.TempDir(), "amc-update"), release.Digest)
 	if err != nil {
 		return "", err
@@ -1989,6 +2017,7 @@ del "%%~f0" >nul 2>&1
 		return err
 	}
 	cmd := exec.Command("cmd", "/c", scriptPath)
+	cmd.Env = procenv.From(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if err := cmd.Start(); err != nil {
 		_ = os.Remove(scriptPath)
@@ -2019,7 +2048,7 @@ func (a *App) startUpdateCheck() {
 			return
 		}
 		release, err := updater.Check(context.Background(),
-			&http.Client{Timeout: 15 * time.Second}, updater.Repo(), version.Version)
+			nil, updater.Repo(), version.Version)
 		if err != nil {
 			logging.Warn("检查更新失败：%v", err)
 			return
@@ -2352,7 +2381,9 @@ func (a *App) OpenDataDir() error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return exec.Command("explorer", dir).Start()
+	c := exec.Command("explorer", dir)
+	c.Env = procenv.From(os.Environ())
+	return c.Start()
 }
 
 // OpenLogFile 用系统默认程序打开日志文件。
@@ -2361,7 +2392,9 @@ func (a *App) OpenLogFile() error {
 	if _, err := os.Stat(target); err != nil {
 		return fmt.Errorf("日志文件尚未生成")
 	}
-	return exec.Command("explorer", target).Start()
+	c := exec.Command("explorer", target)
+	c.Env = procenv.From(os.Environ())
+	return c.Start()
 }
 
 // OpenEngineDir 创建并打开 OCR 引擎目录，方便用户放入 PaddleOCR-json / RapidOCR-json。
@@ -2370,7 +2403,9 @@ func (a *App) OpenEngineDir() error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	return exec.Command("explorer", dir).Start()
+	c := exec.Command("explorer", dir)
+	c.Env = procenv.From(os.Environ())
+	return c.Start()
 }
 
 // DeployOCREngine 下载（或从本地目录复制）并部署 OCR 引擎，通过事件推送进度。

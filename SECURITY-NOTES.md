@@ -56,6 +56,14 @@
 - **N-19 提示注入快照**：新增 `node_history` 表；merge/supersede 前写入变更前 JSON，支持撤销/审计（撤销 UI 待后续）。
 - **N-33 导入路径防护**：`ImportDocument` 拒绝导入 `.env / secret.bin / id_rsa / .ssh / AppData / Windows` 等敏感路径。
 
+## 第六轮（补齐“只修一半”的项）
+
+- **N-24（补全）**：`app.go` 的 notepad / explorer / 更新 `.cmd` 等全部 `exec.Command` 也设 `cmd.Env = procenv.From(os.Environ())`（此前仅 OCR/llama/PowerShell）；API Key 仍 `os.Setenv` 于进程内，但**不再继承给任何子进程**。
+- **N-26（补全）**：`updater` 与 `webdav` 的全部 HTTP client 增加 `CheckRedirect`（跨主机拒绝 + 重定向上限）；updater 调用改传 `nil` 以启用受控默认 client（此前传入的裸 client 会绕过校验）。
+- **N-15（跨进程）**：新增 `app_lock` 表，`nightly.Run` 用数据库行做互斥，覆盖 GUI/托盘/CLI 多进程；锁带 30 分钟 TTL 回收陈旧锁。
+- **N-33（补全）**：`StartAudio` / `CheckOCR` / `ImportChatFile` 也加敏感路径拦截（窄名单：`.ssh/.aws/.gnupg/.git` 与 `.env/secret.bin/id_rsa` 等）。
+- 仍待：**N-16 费用上限**（按用户要求暂缓）。
+
 ## 第三轮（本轮补修）
 
 - **N-24 子进程环境净化**：新增 `internal/procenv`，OCR 引擎 / llama-server / PowerShell 子进程用 `cmd.Env` 剔除 `ANTHROPIC_AUTH_TOKEN`、`*_API_KEY` 等敏感变量，避免第三方进程读到明文 key。

@@ -127,6 +127,11 @@ var schemaStatements = []string{
 	    processed_at  TEXT
 	)`,
 	`CREATE INDEX IF NOT EXISTS idx_document_status ON document(status)`,
+	`CREATE TABLE IF NOT EXISTS app_lock (
+	    name   TEXT PRIMARY KEY,
+	    holder TEXT NOT NULL,
+	    at     TEXT NOT NULL
+	)`,
 	`CREATE TABLE IF NOT EXISTS node_history (
 	    id          INTEGER PRIMARY KEY AUTOINCREMENT,
 	    node_id     INTEGER NOT NULL,

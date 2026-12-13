@@ -32,6 +32,10 @@
 - **复习卡片落库**：`GetTodayQueue` 新生成卡片写回 `daily_card`，避免重复出题/烧钱（N-17）
 - **节点变更快照**：新增 `node_history` 表，merge/supersede 前写入变更前快照（N-19）
 - **导入路径防护**：`ImportDocument` 拒绝导入 `.env`/`secret.bin`/`.ssh`/`AppData`/`Windows` 等敏感路径（N-33）
+- **子进程环境（补全）**：记事本 / 资源管理器 / 更新脚本等全部子进程也设净化环境，key 不再继承给任何外部进程（N-24）
+- **HTTP 重定向（补全）**：updater、webdav 客户端补跨主机重定向拒绝；更新调用改走受控默认 client（N-26）
+- **夜间互斥（跨进程）**：新增 `app_lock` 表，`nightly.Run` 数据库级互斥覆盖 GUI/CLI 多进程（N-15）
+- **导入路径（补全）**：`StartAudio`/`CheckOCR`/`ImportChatFile` 增加敏感路径拦截（N-33）
 
 ### 修复
 

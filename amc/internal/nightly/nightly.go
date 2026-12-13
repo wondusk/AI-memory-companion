@@ -43,6 +43,24 @@ func UnprocessedDates(db *sql.DB) ([]string, error) {
 }
 
 // Run 执行夜间任务。
+// acquireNightlyLock 用数据库行做跨进程互斥（CLI / GUI / 托盘多入口共用同一份库）。
+// 无则占位、有则失败；超过 ttl 视为陈旧锁并回收，防止崩溃残留永久阻塞。
+func acquireNightlyLock(db *sql.DB, ttl time.Duration) (func(), bool) {
+	now := time.Now()
+	_, _ = db.Exec("DELETE FROM app_lock WHERE name=? AND at < ?", "nightly", now.Add(-ttl).Format(time.RFC3339))
+	holder := fmt.Sprintf("%d", now.UnixNano())
+	res, err := db.Exec("INSERT OR IGNORE INTO app_lock(name,holder,at) VALUES(?,?,?)", "nightly", holder, now.Format(time.RFC3339))
+	if err != nil {
+		return func() {}, false
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return func() {}, false
+	}
+	return func() {
+		_, _ = db.Exec("DELETE FROM app_lock WHERE name=? AND holder=?", "nightly", holder)
+	}, true
+}
+
 func Run(db *sql.DB, client *llm.Client, baseDate time.Time, limit int, mode string) (Report, error) {
 	if mode == "" {
 		mode = "agentic"
@@ -50,6 +68,11 @@ func Run(db *sql.DB, client *llm.Client, baseDate time.Time, limit int, mode str
 	if mode != "agentic" && mode != "legacy" {
 		return Report{}, fmt.Errorf("未知整合模式：%s", mode)
 	}
+	release, ok := acquireNightlyLock(db, 30*time.Minute)
+	if !ok {
+		return Report{}, fmt.Errorf("夜间整合已在其它进程中运行，请稍后再试")
+	}
+	defer release()
 	report := Report{Documents: []graph.ConsolidationReport{}, Consolidations: []graph.ConsolidationReport{}, Errors: []string{}}
 
 	if client == nil {

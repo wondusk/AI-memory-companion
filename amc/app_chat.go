@@ -279,6 +279,9 @@ func (a *App) ImportChatFile(path string, minScore float64, write bool) (ChatImp
 	if strings.TrimSpace(path) == "" {
 		return ChatImportPreview{}, fmt.Errorf("请选择聊天记录文件")
 	}
+	if isSecretPath(path) {
+		return ChatImportPreview{}, fmt.Errorf("出于安全，拒绝导入该路径（疑似敏感文件）")
+	}
 	if minScore <= 0 {
 		minScore = 0.3
 	}
