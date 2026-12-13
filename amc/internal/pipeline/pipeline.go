@@ -91,6 +91,9 @@ func ConsolidateDay(db *sql.DB, client *llm.Client, dateStr string, maxDetailRou
 	if err != nil {
 		return graph.ConsolidationReport{}, err
 	}
+	// N-19：当天片段若含非手动来源（屏幕/聊天/订阅/录音），禁止模型据此 supersede 既有记忆。
+	var externalSegs int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM segment WHERE substr(ts_start,1,10)=? AND source<>'manual'`, dateStr).Scan(&externalSegs)
 	report, err := graph.ApplyUpdates(db, graph.ApplyOptions{
 		DateStr:       dateStr,
 		Parts:         parts,
@@ -100,6 +103,7 @@ func ConsolidateDay(db *sql.DB, client *llm.Client, dateStr string, maxDetailRou
 		Topics:        digest.Topics,
 		Today:         today,
 		Mode:          "agentic",
+		DisallowSupersede: externalSegs > 0,
 	})
 	if err != nil {
 		return graph.ConsolidationReport{}, err
@@ -210,6 +214,7 @@ func processDocumentInner(db *sql.DB, client *llm.Client, doc *document.Row, doc
 		Topics:        digest.Topics,
 		Today:         time.Now(),
 		Mode:          "document",
+		DisallowSupersede: true,
 		Document: &graph.DocumentApply{
 			DocumentID: documentID,
 			Title:      digest.Title,

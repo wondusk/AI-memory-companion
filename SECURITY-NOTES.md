@@ -73,7 +73,12 @@
 - **N-22**：`-race` 从 windows runner 移到独立 `ubuntu-latest` 的 `go-race` job，避免 Windows 缺 C 工具链导致门禁红。
 - **N-27**：`MarkdownView.vue` 的 DOMPurify 增加 `ALLOWED_URI_REGEXP`（仅 http(s)/mailto/tel/锚点），配合 `index.html` 的 CSP `img-src 'self' data:`。
 - **N-28**：`wechatdb` zstd 解压输出超过 8MB 直接丢弃（在 MaxMemory/MaxWindow 之外再加输出上限）。
-- 仍未收口（需设计）：**N-19** 外部来源禁止 supersede、**N-14** 强制独占锁、**N-16** 费用上限。
+- 仍未收口：**N-16** 费用上限（按约定暂缓）。
+
+## 第八轮（N-19 / N-14 收口）
+
+- **N-19 外部来源禁 supersede**：`ApplyOptions` 增 `DisallowSupersede`；`ConsolidateDay` 当天片段若含非 `manual` 来源即置真，`ApplyUpdates` 把 supersede 降级为 create；文档导入路径恒为 true。`node_history` before 快照保留。
+- **N-14 强制互斥**：恢复前用 Win32 `LockFileEx` 对 `memory.db.restore.lock` 取独占锁（本应用多实例串行），配合 `wal_checkpoint` busy 探测；锁文件不阻塞数据库替换与重开。
 
 ## 第三轮（本轮补修）
 

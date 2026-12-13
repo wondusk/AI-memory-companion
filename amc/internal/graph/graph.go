@@ -308,7 +308,9 @@ type ApplyOptions struct {
 	Today         time.Time
 	Now           string
 	Mode          string
-	Document      *DocumentApply
+	// DisallowSupersede 为 true 时，来自外部不可信来源的整合不允许 supersede 既有记忆（N-19）。
+	DisallowSupersede bool
+	Document          *DocumentApply
 }
 
 // ApplyUpdates 在一个事务里写 node/edge/daily_summary 并标记片段。
@@ -488,7 +490,7 @@ func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 			if err2 != nil {
 				return report, err2
 			}
-			if old == nil || old.Type == "day" {
+			if old == nil || old.Type == "day" || opt.DisallowSupersede {
 				action = "create"
 			} else {
 				nodeHistorySnapshotTx(tx, old.ID, "supersede", opt.Now)

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	win "golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
 	"amc/internal/asr"
@@ -3027,6 +3028,26 @@ func (a *App) RestoreBackup(passphrase string) (RestoreResult, error) {
 	return a.restoreFromBackup(path, passphrase)
 }
 
+// lockDBExclusive 用 Win32 LockFileEx 对数据库文件取独占锁；失败表示仍有其它进程占用（N-14）。
+func lockDBExclusive(path string) (func(), error) {
+	lockPath := path + ".restore.lock"
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	var ol win.Overlapped
+	if err := win.LockFileEx(win.Handle(f.Fd()),
+		win.LOCKFILE_EXCLUSIVE_LOCK|win.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &ol); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return func() {
+		var o2 win.Overlapped
+		_ = win.UnlockFileEx(win.Handle(f.Fd()), 0, 1, 0, &o2)
+		f.Close()
+	}, nil
+}
+
 func (a *App) restoreFromBackup(path, passphrase string) (RestoreResult, error) {
 	a.restoreMu.Lock()
 	defer a.restoreMu.Unlock()
@@ -3078,6 +3099,14 @@ func (a *App) restoreFromBackup(path, passphrase string) (RestoreResult, error) 
 		_ = db.Close()
 	}
 	dbPath := config.DBPath()
+	releaseLock, lerr := lockDBExclusive(dbPath)
+	if lerr != nil {
+		if initErr := a.initLocked(); initErr != nil {
+			logging.Error("恢复中止且重新打开原库失败：%v", initErr)
+		}
+		return RestoreResult{}, fmt.Errorf("数据库仍被其它进程占用，无法安全恢复：%w", lerr)
+	}
+	defer releaseLock()
 	_ = os.Remove(dbPath + "-wal")
 	_ = os.Remove(dbPath + "-shm")
 	if err := os.Rename(tmp, dbPath); err != nil {
