@@ -53,13 +53,33 @@ jobs:
           $assets = Get-ChildItem frontend/dist/assets -ErrorAction SilentlyContinue
           if (-not $assets -or $assets.Count -lt 1) { throw "frontend/dist/assets empty" }
 
+      # 只用 pip download --no-deps 取 wheel 再解包拿 DLL，避免在干净 runner 上让
+      # --require-hashes 去解析 vosk 的运行依赖（cffi/requests/... 无哈希会直接报错
+      # 退出 1，这正是此前该步骤反复 FAILURE 的根因）。DLL 本身随后按固定哈希逐一核对。
       - name: Fetch Vosk runtime DLLs（哈希固定）
         shell: pwsh
         run: |
-          python -m pip install --quiet --require-hashes -r ../.github/requirements-vosk.txt
-          $dir = python -c "import vosk, os; print(os.path.dirname(vosk.__file__))"
+          # 固定 URL 直连不稳，用 pip 解析官方索引；--no-deps 是关键，避免拉运行依赖。
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            python -m pip download --no-deps --only-binary=:all: `
+              --python-version 3.12 --implementation py --abi none --platform win_amd64 `
+              "vosk==0.3.45" -d $env:RUNNER_TEMP
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Start-Sleep -Seconds (5 * $i)
+          }
+          if (-not $ok) { throw "vosk wheel download failed after retries" }
+          $whl = Get-ChildItem "$env:RUNNER_TEMP\vosk-0.3.45-*.whl" | Select-Object -First 1
+          if (-not $whl) { throw "vosk wheel not found" }
+          # 解包到临时子目录，再把 DLL 平铺到 third_party/vosk（build-embedded.ps1 读这个目录）。
+          $stage = "third_party/vosk/_whl"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); [z.extract(n,sys.argv[2]) for n in z.namelist() if n.lower().endswith('.dll')]" $whl.FullName $stage
           New-Item -ItemType Directory -Force third_party/vosk | Out-Null
-          Copy-Item "$dir\*.dll" third_party/vosk -Force
+          Get-ChildItem $stage -Recurse -Filter *.dll | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path "third_party/vosk" $_.Name) -Force
+          }
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
           Get-Content ../.github/vosk-dlls.sha256 | ForEach-Object {
             $line = $_.Trim()
             if (-not $line -or $line.StartsWith('#')) { return }
@@ -68,15 +88,27 @@ jobs:
             $got = (Get-FileHash "third_party/vosk/$name" -Algorithm SHA256).Hash.ToLower()
             if ($got -ne $want) { throw "vosk dll sha256 mismatch: $name ($got != $want)" }
           }
+          Get-ChildItem third_party/vosk -Filter *.dll | Select-Object Name, Length
 
       - name: Fetch Vosk model（固定 SHA256）
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force models | Out-Null
-          Invoke-WebRequest -Uri "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip" -OutFile "$env:RUNNER_TEMP\vosk-model.zip"
-          $got = (Get-FileHash "$env:RUNNER_TEMP\vosk-model.zip" -Algorithm SHA256).Hash.ToLower()
+          $zip = Join-Path $env:RUNNER_TEMP "vosk-model.zip"
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            try {
+              Invoke-WebRequest -Uri "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip" -OutFile $zip -TimeoutSec 300
+              $ok = $true; break
+            } catch {
+              Write-Host "model download attempt $i failed: $_"
+              Start-Sleep -Seconds (5 * $i)
+            }
+          }
+          if (-not $ok) { throw "vosk model download failed after retries" }
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           if ($got -ne $env:VOSK_MODEL_SHA256) { throw "vosk model sha256 mismatch: $got" }
-          Expand-Archive "$env:RUNNER_TEMP\vosk-model.zip" -DestinationPath models -Force
+          Expand-Archive $zip -DestinationPath models -Force
           if (-not (Test-Path "models/vosk-model-small-cn-0.22/am/final.mdl")) { throw "model missing" }
 
       - name: Install Wails CLI
