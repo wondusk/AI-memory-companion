@@ -1101,8 +1101,26 @@ func cmdUsage(args []string) error {
 func cmdDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	restore := fs.String("restore", "", "从备份 zip 恢复（请先退出 GUI）")
+	setPass := fs.Bool("set-backup-passphrase", false, "保存自动备份口令（从环境变量 AMC_BACKUP_PASSPHRASE 读取）")
+	clearPass := fs.Bool("clear-backup-passphrase", false, "删除自动备份口令（自动备份回到明文 zip）")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *setPass {
+		// 口令只从环境变量读，不走命令行参数——argv 会留在进程列表里。
+		pass := os.Getenv("AMC_BACKUP_PASSPHRASE")
+		if err := backup.SetPassphrase(config.RootDir(), pass); err != nil {
+			return err
+		}
+		fmt.Println("已保存备份口令：自动备份将生成加密 .amcbackup")
+		return nil
+	}
+	if *clearPass {
+		if err := backup.ClearPassphrase(config.RootDir()); err != nil {
+			return err
+		}
+		fmt.Println("已删除备份口令：自动备份恢复为明文 zip")
+		return nil
 	}
 	if strings.TrimSpace(*restore) != "" {
 		return restoreFromCLI(*restore)

@@ -72,6 +72,12 @@ const webdavTested = ref('')
 const webdavFiles = ref([])
 const backupPass = ref('')
 const backupUsePass = ref(false)
+const autoBackupStatus = ref({ configured: false })
+const autoBackupStatusText = computed(() => {
+  const s = autoBackupStatus.value || {}
+  if (s.error) return `已保存的口令无法解密，自动备份已停止：${s.error}（请重新保存口令）`
+  return s.configured ? '已配置：每日自动备份输出加密 .amcbackup' : '未配置：每日自动备份为明文 zip'
+})
 
 const appVer = ref('')
 const installed = ref(false)
@@ -862,6 +868,50 @@ async function restoreWebDAV(file) {
   }
 }
 
+async function loadBackupPassphraseStatus() {
+  try {
+    autoBackupStatus.value = (await api.backupPassphraseStatus()) || { configured: false }
+  } catch (err) {
+    autoBackupStatus.value = { configured: false, error: formatError(err) }
+  }
+}
+
+async function saveAutoBackupPass() {
+  if (!backupPass.value.trim()) {
+    notify('请先在上面的输入框填写备份口令', 'error')
+    return
+  }
+  busy.value = 'autopass'
+  try {
+    await api.setBackupPassphrase(backupPass.value)
+    notify('已保存：每日自动备份将生成加密 .amcbackup（口令丢失将无法恢复）', 'ok')
+    await loadBackupPassphraseStatus()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = ''
+  }
+}
+
+async function clearAutoBackupPass() {
+  if (!(await confirm({
+    title: '删除备份口令',
+    message: '删除后每日自动备份将回到明文 zip（仍不含 DPAPI 保护下的 API Key）。已生成的加密备份必须用原口令才能恢复。',
+    confirmText: '删除口令',
+    danger: true,
+  }))) return
+  busy.value = 'autopass'
+  try {
+    await api.clearBackupPassphrase()
+    notify('已删除备份口令：自动备份恢复为明文 zip', 'ok')
+    await loadBackupPassphraseStatus()
+  } catch (err) {
+    notify(formatError(err), 'error')
+  } finally {
+    busy.value = ''
+  }
+}
+
 async function doBackup() {
   if (backupUsePass.value && !backupPass.value.trim()) {
     notify('已勾选加密，请先填写备份口令', 'error')
@@ -1022,6 +1072,7 @@ onMounted(() => {
   loadFeeds()
   loadMuted()
   loadWebDAV()
+  loadBackupPassphraseStatus()
   if (window.runtime?.EventsOn) window.runtime.EventsOn('ocr-progress', onOCRProgress)
 })
 onBeforeUnmount(() => {
@@ -1708,7 +1759,12 @@ onBeforeUnmount(() => {
             />
             <span class="small muted">恢复加密备份、或从 WebDAV 恢复加密包时，用这里的口令。</span>
           </div>
-          <p class="small muted" style="margin:10px 0 0">每天自动备份一次，保留最近 7 份；Key 已用 DPAPI 加密时备份不含 .env。勾选加密后备份为 .amcbackup，云端副本不含明文记忆，口令丢失将无法恢复。</p>
+          <div class="row wrap" style="margin-top:10px;align-items:center">
+            <button class="btn sm" :disabled="!!busy" @click="saveAutoBackupPass">{{ busy === 'autopass' ? '处理中…' : '让每日自动备份也加密' }}</button>
+            <button class="btn sm" :disabled="!!busy || !autoBackupStatus.configured" @click="clearAutoBackupPass">删除已保存的口令</button>
+            <span class="small muted">{{ autoBackupStatusText }}</span>
+          </div>
+          <p class="small muted" style="margin:10px 0 0">每天自动备份一次，保留最近 7 份；Key 已用 DPAPI 加密时备份不含 .env。勾选加密后备份为 .amcbackup，云端副本不含明文记忆，口令丢失将无法恢复。点「让每日自动备份也加密」会把上面的口令用 DPAPI 保护后存在本机（data/backup_key.bin），自动备份即输出 .amcbackup；口令丢失将无法恢复这些备份。</p>
           <div class="divider"></div>
           <div class="panel-head" style="margin-bottom:8px">
             <div><h3>WebDAV 备份上传</h3><p class="panel-sub">填写 WebDAV 地址后，可手动把备份 zip 上传到网盘（坚果云 / Nextcloud / ownCloud 等）。</p></div>

@@ -3039,7 +3039,7 @@ func (a *App) autoBackupDaily() {
 	if newest, ok := newestBackup(dir, "amc-auto-backup-"); ok && newest.Format("2006-01-02") == time.Now().Format("2006-01-02") {
 		return
 	}
-	res, err := backup.CreateAuto(db, config.RootDir(), config.DBPath())
+	res, err := backup.AutoBackup(db, config.RootDir(), config.DBPath())
 	if err != nil {
 		logging.Warn("自动备份失败：%v", err)
 		return
@@ -3049,7 +3049,11 @@ func (a *App) autoBackupDaily() {
 	} else if removed > 0 {
 		logging.Info("已清理 %d 份旧备份", removed)
 	}
-	logging.Info("自动备份完成：%s", res.Path)
+	if res.Encrypted {
+		logging.Info("自动备份完成（已加密）：%s", res.Path)
+	} else {
+		logging.Info("自动备份完成（明文 zip，未配置备份口令）：%s", res.Path)
+	}
 }
 
 func newestBackup(dir, prefix string) (time.Time, bool) {
@@ -3300,6 +3304,36 @@ func (a *App) CreateBackup(passphrase string) (backup.Result, error) {
 	}
 	logging.Info("备份完成：%s（含 .env=%v 加密=%v）", res.Path, res.IncludedEnv, res.Encrypted)
 	return res, nil
+}
+
+// SetBackupPassphrase 保存**自动备份**口令（DPAPI 保护，仅本机当前用户可解）。
+// 配置后每日自动备份输出加密的 .amcbackup；口令丢失将无法恢复这些备份。
+func (a *App) SetBackupPassphrase(passphrase string) error {
+	if err := backup.SetPassphrase(config.RootDir(), passphrase); err != nil {
+		return err
+	}
+	logging.Info("已保存备份口令：自动备份将生成加密 .amcbackup")
+	return nil
+}
+
+// BackupPassphraseStatus 返回自动备份口令是否已配置（绝不回传口令本身）。
+// error 非空表示口令文件存在但解不开——此时自动备份会停止，需要重新设置口令。
+func (a *App) BackupPassphraseStatus() map[string]any {
+	_, ok, err := backup.LoadPassphrase(config.RootDir())
+	out := map[string]any{"configured": ok}
+	if err != nil {
+		out["error"] = err.Error()
+	}
+	return out
+}
+
+// ClearBackupPassphrase 删除自动备份口令；自动备份回到明文 zip。
+func (a *App) ClearBackupPassphrase() error {
+	if err := backup.ClearPassphrase(config.RootDir()); err != nil {
+		return err
+	}
+	logging.Info("已删除备份口令：自动备份恢复为明文 zip")
+	return nil
 }
 
 // ExportAllMarkdown 把全部活跃记忆导出成一个 Markdown 文件。

@@ -49,11 +49,10 @@ func CreateEncrypted(db *sql.DB, root, dbPath, passphrase string) (Result, error
 
 // CreateAutoEncrypted 生成今日自动加密备份。
 //
-// 注意：本函数目前没有任何调用点，自动备份走的仍是明文版 CreateAuto。
-// 接线需要一个「可移植的用户口令」——不能复用 DPAPI 保护的 key（那把密钥绑在
-// 本机，备份拷到别处就解不开，等于废掉备份），而现有配置里没有存放备份口令的
-// 字段（见 config.Settings）。在产品决定口令存哪之前，这里保持未接线状态，
-// 不要把它当成「自动备份已加密」的证据。
+// 调用点是 backup.AutoBackup：用户通过「设置备份口令」把一个**可移植**的口令
+// 用 DPAPI 保护后存到 data/backup_key.bin（见 passphrase.go），自动备份据此走加密分支。
+// 不用 API Key 那份 DPAPI 密文的原因写在 passphrase.go 里——它绑死本机，拿它加密
+// 等于让备份在别的机器上解不开。
 func CreateAutoEncrypted(db *sql.DB, root, dbPath, passphrase string) (Result, error) {
 	return createEncrypted(db, root, dbPath, "amc-auto-backup-", passphrase)
 }

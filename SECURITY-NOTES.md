@@ -51,8 +51,8 @@
 - **N-13 备份一致性**：`internal/backup` 改用 `VACUUM INTO` 生成单事务快照再打包，替代「丢弃 checkpoint 结果 + 裸拷贝主库」。
 - **N-15 夜间互斥**：`App.runNightlyMode` 用 `nightlyMu.TryLock()` 串行化，防多入口并发重复节点/重复烧钱。
 - **N-21**：`newestBackup` 同时识别 `.zip` 与 `.amcbackup`，避免启用加密备份后"每日一份"判定失效。
-  注意该分支当前不会触发：`backup.CreateAutoEncrypted` **没有任何调用点**，自动备份仍是明文版
-  `CreateAuto`（`app.go` 里唯一调用）。接线需要产品决定备份口令存哪（不能复用本机 DPAPI key）。
+  （`CreateAutoEncrypted` 曾经没有任何调用点——**已在第十七轮接线**，自动备份现在按口令配置
+  走加密或明文。）
 - **N-22**：release 流程的 `verify` job 增加 `go test -race ./...` 竞态门禁（windows runner）。
   `ci.yml` 里没有这一项——原因见第七轮。
 - **N-30**：Vosk 模型下载加 200MB 上限。
@@ -280,6 +280,34 @@
   2. 最大化窗口与屏幕边缘之间差一两个像素的缝隙也会被 `coveredByUnion` 判成「露出桌面」
      从而跳过整屏采集——宁可少采一次。
   3. `coveredByUnion` 未做基准测试；窗口上百时坐标压缩后的格数仍然有限，但未实测。
+
+## 第十七轮（自动备份加密接线：N-21）
+
+- **问题**：`backup.CreateAutoEncrypted` 一直没有任何调用点——每日自动备份永远是明文 zip，
+  而界面只提供「手动备份可加密」。用户勾了加密、每天的自动备份却仍是明文，属于
+  「功能看起来存在、实际没接线」。
+- **口径**：备份口令必须是**可移植**的（不能用 API Key 那份 DPAPI 密文：它绑死本机 + 当前
+  Windows 用户，拷到别的机器解不开，等于把备份废掉）。新增 `internal/backup/passphrase.go`：
+  用户显式设置的口令经 `secret.Save`（DPAPI，当前用户作用域）存到 `data/backup_key.bin`，
+  与 `data/secret.bin` 完全独立；口令本身由用户掌握，因此备份可在任意机器上恢复。
+- **`backup.AutoBackup` 是自动备份唯一入口**：已配置口令 → `CreateAutoEncrypted`；
+  未配置 → 明文 `CreateAuto`（历史行为）；**口令文件存在却解不开 → 直接报错、不生成任何备份**
+  （绝不静默降级为明文）。`app.autoBackupDaily` 已改为调用它；CLI 走
+  `amc doctor --set-backup-passphrase` / `--clear-backup-passphrase`（口令只从环境变量
+  `AMC_BACKUP_PASSPHRASE` 读，不走 argv——argv 会留在进程列表里）；界面在「设置 → 数据」
+  新增两个按钮与状态行（状态接口只回传是否配置与错误信息，不回传口令本身）。
+- **口令校验**：8~256 字符；写入后立即回读比对，DPAPI 不可用或回读不一致时撤销写入，
+  不留「看起来配好了、其实解不开」的文件。备份包里**不包含** `backup_key.bin` / `secret.bin`。
+- 门禁：`internal/backup` 新增 7 个用例（长度口径 / 存取往返 / 弱口令不落盘 / 文件内无明文 /
+  配置后加密且可解回、未配置仍明文 / 口令解不开时零备份 / 备份包不含密钥文件），
+  `amc` 包 `TestAutoBackupUsesStoredPassphrase`（源码门禁：自动备份不得绕过 `AutoBackup`，
+  三个 IPC 方法必须存在）。四条反向验证均已复现旧行为下测试失败。
+- **残留风险**：
+  1. 口令以 DPAPI 保护存于本机：同一 Windows 用户下的任何进程都能解密它（与 API Key 同一
+     信任级别）。
+  2. 口令遗忘/丢失 → 已生成的加密自动备份无法恢复（界面与日志均明示）。
+  3. 启用加密后，历史明文自动备份不会被主动删除，只会被 `Prune` 滚动淘汰（保留最近 7 份）。
+  4. 口令文件解不开时自动备份会**停止**而不是降级——刻意取舍，需要用户重新设置口令。
 
 ## 依赖与工具链
 
