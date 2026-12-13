@@ -3,18 +3,15 @@ import { test, expect } from '@playwright/test'
 const views = [
   ['dashboard', '概览'],
   ['memory', '记忆库'],
+  ['graph', '图谱'],
+  ['calendar', '日历'],
   ['chat', '记忆助手'],
   ['doc', '写作'],
   ['feed', '精选'],
   ['hot', '热榜'],
   ['capture', '采集'],
-  ['wechat', '微信直连'],
-  ['qq', 'QQ 直连'],
-  ['graph', '图谱'],
-  ['reports', '报告'],
-  ['calendar', '日历'],
+  ['chat-import', '聊天导入'],
   ['notifications', '通知'],
-  ['guide', '功能说明'],
   ['settings', '设置'],
 ]
 
@@ -81,7 +78,7 @@ test('概览与记忆库默认展示最新记忆', async ({ page }) => {
 test('存储页隐藏 0B 的旧版本行', async ({ page }) => {
   await page.goto('/?mock=1')
   await page.locator('.nav-item.nav-settings').click()
-  await page.locator('.settings-nav-item', { hasText: '模型与存储' }).click()
+  await page.locator('.settings-nav-item', { hasText: '模型与连接' }).click()
   await expect(page.locator('.table')).toBeVisible()
   await expect(page.locator('.table tr', { hasText: '旧版本安装文件' })).toHaveCount(0)
 })
@@ -95,7 +92,7 @@ test('写作页 Markdown 可渲染', async ({ page }) => {
 test('设置各分区可切换', async ({ page }) => {
   await page.goto('/?mock=1')
   await page.locator('.nav-item.nav-settings').click()
-  const sections = ['外观', '模型与存储', 'API 与连接', '自动化与提醒', '信息源', '推荐偏好', '数据与备份', '关于与更新']
+  const sections = ['外观', '模型与连接', '自动化与提醒', '信息源与偏好', '数据与备份', '关于与更新']
   for (const label of sections) {
     await page.locator('.settings-nav-item', { hasText: label }).click()
     await expect(page.locator('.settings-content')).toBeVisible()
@@ -113,7 +110,8 @@ test('写作生成后 Markdown 与公式渲染', async ({ page }) => {
 
 test('微信直连：高风险横幅、二次确认与分析', async ({ page }) => {
   await page.goto('/?mock=1')
-  await page.locator('.nav-item', { hasText: '微信直连' }).first().click()
+  await page.locator('.nav-item', { hasText: '聊天导入' }).first().click()
+  await page.getByRole('tab', { name: '微信' }).click()
   await expect(page.locator('.risk-banner')).toBeVisible()
   await expect(page.locator('.risk-banner')).toContainText('高风险')
 
@@ -132,7 +130,8 @@ test('微信直连：高风险横幅、二次确认与分析', async ({ page }) 
 
 test('QQ 直连：高风险横幅、二次确认与分析', async ({ page }) => {
   await page.goto('/?mock=1')
-  await page.locator('.nav-item', { hasText: 'QQ 直连' }).first().click()
+  await page.locator('.nav-item', { hasText: '聊天导入' }).first().click()
+  await page.getByRole('tab', { name: 'QQ' }).click()
   await expect(page.locator('.risk-banner')).toBeVisible()
   await expect(page.locator('.risk-banner')).toContainText('高风险')
 
@@ -149,7 +148,8 @@ test('QQ 直连：高风险横幅、二次确认与分析', async ({ page }) => 
 
 test('微信直连：群聊筛选与多选批量分析', async ({ page }) => {
   await page.goto('/?mock=1')
-  await page.locator('.nav-item', { hasText: '微信直连' }).first().click()
+  await page.locator('.nav-item', { hasText: '聊天导入' }).first().click()
+  await page.getByRole('tab', { name: '微信' }).click()
   await page.getByRole('button', { name: /连接并解密/ }).click()
   await page.getByRole('button', { name: /我已知晓，继续/ }).click()
   await expect(page.locator('.session-item').first()).toBeVisible()
@@ -174,7 +174,8 @@ test('微信直连：群聊筛选与多选批量分析', async ({ page }) => {
 
 test('QQ 直连：群聊筛选与多选批量分析', async ({ page }) => {
   await page.goto('/?mock=1')
-  await page.locator('.nav-item', { hasText: 'QQ 直连' }).first().click()
+  await page.locator('.nav-item', { hasText: '聊天导入' }).first().click()
+  await page.getByRole('tab', { name: 'QQ' }).click()
   await page.getByRole('button', { name: /连接并解密/ }).click()
   await page.getByRole('button', { name: /我已知晓，继续/ }).click()
   await expect(page.locator('.session-item').first()).toBeVisible()
@@ -206,7 +207,8 @@ test('Web Storage 不可用时应用与主要页面仍可使用', async ({ page 
   })
   await page.goto('/?mock=1')
   await expect(page.locator('.sidebar')).toBeVisible()
-  await page.locator('.swatch').nth(1).click()
+  await page.locator('.appearance-trigger').click()
+  await page.locator('.theme-card').nth(1).click()
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'sky')
   await page.locator('.nav-item', { hasText: '记忆助手' }).first().click()
   await expect(page.locator('.chat-empty')).toBeVisible()
