@@ -24,7 +24,6 @@ import (
 	"amc/internal/backup"
 	"amc/internal/capture"
 	"amc/internal/config"
-	"amc/internal/procenv"
 	"amc/internal/docgen"
 	"amc/internal/document"
 	"amc/internal/embed"
@@ -41,12 +40,13 @@ import (
 	"amc/internal/ocr"
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
+	"amc/internal/procenv"
 	"amc/internal/reminder"
 	"amc/internal/schedule"
-	"amc/internal/transcript"
 	"amc/internal/scheduler"
 	"amc/internal/secret"
 	"amc/internal/store"
+	"amc/internal/transcript"
 	"amc/internal/tray"
 	"amc/internal/updater"
 	"amc/internal/usage"
@@ -1816,7 +1816,13 @@ func (a *App) CheckOCR(engineName, dir string) (ocr.Info, error) {
 // ===== 常驻、通知与更新 =====
 
 // notifyWith 发系统通知并落库，link 供通知中心「查看」跳转（如 feed/hot/pet）。
+//
+// 标题/正文常来自外部内容（热榜标题、夜间整合的报错文本、捕获摘要），里面可能带
+// 手机号、邮箱、证件号。通知会长期存在 notification 表里并显示在通知中心，
+// 所以落库与弹窗之前先过一遍 ScrubPII——与日志同一口径。
 func (a *App) notifyWith(kind, title, body, link string) {
+	title = privacy.ScrubPII(title)
+	body = privacy.ScrubPII(body)
 	if err := notify.Send(title, body); err != nil {
 		logging.Warn("发送系统通知失败：%v", err)
 	}

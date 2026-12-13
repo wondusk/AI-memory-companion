@@ -12,6 +12,7 @@ import (
 	"amc/internal/document"
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/privacy"
 	"amc/internal/textutil"
 )
 
@@ -19,6 +20,58 @@ const (
 	SummaryBatchSize    = 6
 	SummaryContentChars = 2500
 )
+
+// maskTitle 用库里已有的占位符映射脱敏文档标题，保证与正文同一套占位符。
+//
+// 任何一步失败都退回通用名「文档」，绝不把文件名原样送出去：这里宁可让 LLM 少一个
+// 提示，也不愿在出错路径上放行明文。库本地仍保留真实标题（doc.Title），UI 显示不受影响。
+func maskTitle(db *sql.DB, title string) string {
+	rows, err := db.Query("SELECT placeholder, real_value FROM placeholder_map")
+	if err != nil {
+		return "文档"
+	}
+	existing := map[string]string{}
+	for rows.Next() {
+		var ph, real string
+		if err := rows.Scan(&ph, &real); err != nil {
+			rows.Close()
+			return "文档"
+		}
+		existing[ph] = real
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return "文档"
+	}
+
+	persons := make([]string, 0, len(existing))
+	for ph, real := range existing {
+		if privacy.KindOf(ph) == "person" {
+			persons = append(persons, real)
+		}
+	}
+
+	masked, newMap := privacy.Mask(title, persons, existing)
+	if len(newMap) == 0 {
+		return masked
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return "文档"
+	}
+	defer tx.Rollback()
+	for ph, real := range newMap {
+		if _, err := tx.Exec(
+			"INSERT OR IGNORE INTO placeholder_map(placeholder, real_value, kind) VALUES (?, ?, ?)",
+			ph, real, privacy.KindOf(ph)); err != nil {
+			return "文档"
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "文档"
+	}
+	return masked
+}
 
 const summarySystem = `你是记忆索引助手。为每个节点写一句不超过 160 字的
 简略摘要，只保留未来检索和复习需要的主题、关键事实和区别。只输出 JSON：
@@ -174,9 +227,17 @@ func processDocumentInner(db *sql.DB, client *llm.Client, doc *document.Row, doc
 	if len(sections) == 0 {
 		return graph.ConsolidationReport{}, fmt.Errorf("文档没有可用的脱敏片段")
 	}
+	// 标题是文件名原样（例如「张三_13812345678_身份证扫描件」），会跟着 prompt 上云。
+	// 正文在 importdoc.maskSections 里已经脱敏，标题这条通道必须单独堵上，
+	// 否则正文防得再严，文件名照样把身份信息送出去。
+	//
+	// 只做确定性脱敏（手机号/证件/卡号/邮箱/已知姓名）。文件名里的中文姓名若不在
+	// placeholder_map 里，Mask 认不出来——真正闭合需要中文 NER，见 privacy.Mask 注释。
 	title := doc.Title
 	if title == "" {
 		title = "文档"
+	} else {
+		title = maskTitle(db, title)
 	}
 	digest, err := agent.ReadDocument(client.WithTask("docreader"), sections, title)
 	if err != nil {

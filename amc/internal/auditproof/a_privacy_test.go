@@ -112,11 +112,11 @@ func TestMaskKeepsMappedLiteral(t *testing.T) {
 
 func TestScrubPIIBypass(t *testing.T) {
 	inputs := map[string]string{
-		"user card 6222 0212 3456 7890 declined":         "[card]",
-		"phone=+8613812345678 timeout":                    "[phone]",
-		"token sk-live-abcdefghijklmnopqrstuvwxyz012345":   "[secret]",
+		"user card 6222 0212 3456 7890 declined":                                      "[card]",
+		"phone=+8613812345678 timeout":                                                "[phone]",
+		"token sk-live-abcdefghijklmnopqrstuvwxyz012345":                              "[secret]",
 		"jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnopqrstuv": "[secret]",
-		"aws AKIAIOSFODNN7EXAMPLE leaked":                  "[secret]",
+		"aws AKIAIOSFODNN7EXAMPLE leaked":                                             "[secret]",
 	}
 	for in, want := range inputs {
 		got := privacy.ScrubPII(in)
@@ -134,7 +134,8 @@ func TestScrubPIIBypass(t *testing.T) {
 // TestDropSensitiveLinesGate 确认 redactForCloud 采用的两道防线都能拦住这些行。
 func TestDropSensitiveLinesGate(t *testing.T) {
 	lines := []string{
-		"6222 0212 3456 7890",
+		// 裸卡号没有语境词，必须靠 Luhn 校验位判定；这一条是合法的 16 位卡号。
+		"6222 0212 3456 7001",
 		"password: hunter2",
 		"README token ghp_abcdefghijklmnopqrstuvwxyz0123456789",
 	}
@@ -142,6 +143,49 @@ func TestDropSensitiveLinesGate(t *testing.T) {
 		kept, dropped := privacy.DropSensitiveLines(l)
 		if dropped == 0 {
 			t.Errorf("应整行丢弃：%q（kept=%q）", l, kept)
+		}
+	}
+}
+
+// TestCardContextFallback 抄错一位的卡号（校验位不再成立）在带「卡号/card」语境时仍须拦下。
+func TestCardContextFallback(t *testing.T) {
+	// 6222021234567890 是常见测试用假卡号，不过 Luhn；带语境时仍须按卡号处理。
+	for _, in := range []string{
+		"卡号 6222021234567890 已绑定",
+		"银行卡：6222021234567890",
+		"card 6222-0212-3456-7890 expired 2029",
+		"账号 6222021234567890",
+	} {
+		got, found := privacy.Mask(in, nil, nil)
+		if strings.Contains(got, "6222") || strings.Contains(got, "0212") {
+			t.Errorf("带语境的抄错卡号未丢弃：%q → %q", in, got)
+		}
+		if len(found) != 0 {
+			t.Errorf("卡号不应留占位符：%v", found)
+		}
+		if _, dropped := privacy.DropSensitiveLines(in); dropped == 0 {
+			t.Errorf("带语境的抄错卡号未整行丢弃：%q", in)
+		}
+	}
+}
+
+// TestNonCardDigitRunsKept 锁住「非卡号的数字段不得被静默删除」这一条，
+// 防止有人为了多拦一点又把长度当唯一判据。
+func TestNonCardDigitRunsKept(t *testing.T) {
+	kept := []string{
+		"采集时间戳 1733980800000",
+		"订单号 20241213123456",
+		"流水号 1234567890123",
+		"快递 SF1234567890123 已发出",
+		"编号 6222021234567890123", // 19 位但校验位不对，且没有语境词
+	}
+	for _, in := range kept {
+		got, found := privacy.Mask(in, nil, nil)
+		if got != in || len(found) != 0 {
+			t.Errorf("非卡号数字段被改写：%q → %q（found=%v）", in, got, found)
+		}
+		if out, dropped := privacy.DropSensitiveLines(in); dropped != 0 || out != in {
+			t.Errorf("非卡号行被整行丢弃：%q（dropped=%d）", in, dropped)
 		}
 	}
 }

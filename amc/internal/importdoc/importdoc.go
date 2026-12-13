@@ -33,16 +33,17 @@ const maxDocTextBytes = 32 << 20
 
 // Report 导入结果。
 type Report struct {
-	DocumentID int64  `json:"document_id"`
-	Title      string `json:"title"`
-	SHA256     string `json:"sha256"`
-	Chars      int    `json:"chars"`
-	Status     string `json:"status"`
-	Sections   int    `json:"sections"`
-	Duplicated bool   `json:"duplicated"`
-	DryRun     bool   `json:"dry_run"`
-	Warning    string `json:"warning"`
-	Report     *graph.ConsolidationReport `json:"report,omitempty"`
+	DocumentID   int64                      `json:"document_id"`
+	Title        string                     `json:"title"`
+	SHA256       string                     `json:"sha256"`
+	Chars        int                        `json:"chars"`
+	Status       string                     `json:"status"`
+	Sections     int                        `json:"sections"`
+	Duplicated   bool                       `json:"duplicated"`
+	DryRun       bool                       `json:"dry_run"`
+	Warning      string                     `json:"warning"`
+	DroppedLines int                        `json:"dropped_lines"`
+	Report       *graph.ConsolidationReport `json:"report,omitempty"`
 }
 
 // ExtractSections 从文件提取文本段。
@@ -212,7 +213,7 @@ func Import(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
-	maskedSections, maskedAll, err := maskSections(db, sections, opt.KnownNames)
+	maskedSections, maskedAll, dropped, err := maskSections(db, sections, opt.KnownNames)
 	if err != nil {
 		return Report{}, err
 	}
@@ -224,7 +225,7 @@ func Import(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 	if existing != nil && !opt.Force {
 		return Report{
 			DocumentID: existing.ID, Title: existing.Title, SHA256: sha,
-			Chars: existing.Chars, Status: existing.Status,
+			Chars: existing.Chars, Status: existing.Status, DroppedLines: dropped,
 			Duplicated: true, Warning: "同一份文档已导入过；如需重跑请使用 force",
 		}, nil
 	}
@@ -232,6 +233,7 @@ func Import(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 		return Report{
 			Title: title, SHA256: sha, Chars: len([]rune(maskedAll)),
 			Status: "dry_run", Sections: len(maskedSections), DryRun: true,
+			DroppedLines: dropped,
 		}, nil
 	}
 
@@ -252,6 +254,7 @@ func Import(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 	report := Report{
 		DocumentID: documentID, Title: title, SHA256: sha,
 		Chars: len([]rune(maskedAll)), Status: "pending", Sections: len(maskedSections),
+		DroppedLines: dropped,
 	}
 	if opt.Defer {
 		return report, nil
@@ -266,22 +269,33 @@ func Import(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 	return report, nil
 }
 
-func maskSections(db *sql.DB, sections []document.SectionInput, knownNames []string) ([]document.SectionInput, string, error) {
+// maskSections 逐段脱敏，返回脱敏后的片段、拼接全文与被整行丢弃的行数。
+//
+// 两道防线缺一不可（与 app.redactForCloud 同口径）：
+//  1. DropSensitiveLines 整行丢弃密码/密钥/令牌/卡号——Mask 只能替换不能丢行，
+//     否则文档里的 "password: hunter2" 会带着口令原样进 prompt；
+//  2. Mask 把手机号/证件/银行卡/IBAN/邮箱/已知姓名换成稳定占位符。
+//
+// 旧实现只做了第 2 步，导入文档这条路径等于没有整行丢弃这道防线。
+func maskSections(db *sql.DB, sections []document.SectionInput, knownNames []string) ([]document.SectionInput, string, int, error) {
 	existing, err := loadEntityMap(db)
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	persons, err := loadPersons(db)
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	known := append([]string{}, knownNames...)
 	known = append(known, persons...)
 
 	out := make([]document.SectionInput, 0, len(sections))
 	var all strings.Builder
+	droppedTotal := 0
 	for _, section := range sections {
-		masked, newMap := privacy.Mask(section.Text, known, existing)
+		filtered, dropped := privacy.DropSensitiveLines(section.Text)
+		droppedTotal += dropped
+		masked, newMap := privacy.Mask(filtered, known, existing)
 		for ph, real := range newMap {
 			existing[ph] = real
 		}
@@ -290,9 +304,9 @@ func maskSections(db *sql.DB, sections []document.SectionInput, knownNames []str
 		all.WriteString("\n\n")
 	}
 	if err := saveEntityMap(db, existing); err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
-	return out, all.String(), nil
+	return out, all.String(), droppedTotal, nil
 }
 
 func loadEntityMap(db *sql.DB) (map[string]string, error) {
@@ -347,6 +361,7 @@ func saveEntityMap(db *sql.DB, mapping map[string]string) error {
 	}
 	return tx.Commit()
 }
+
 // ImportLegacy 旧路径：4000 字切块，逐块调用 legacy 两步整合。
 func ImportLegacy(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 	title, sections, err := safeExtract(opt.Path)
@@ -359,7 +374,7 @@ func ImportLegacy(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 			blocks = append(blocks, document.SectionInput{Label: section.Label, Text: chunk})
 		}
 	}
-	maskedSections, maskedAll, err := maskSections(db, blocks, opt.KnownNames)
+	maskedSections, maskedAll, dropped, err := maskSections(db, blocks, opt.KnownNames)
 	if err != nil {
 		return Report{}, err
 	}
@@ -371,7 +386,7 @@ func ImportLegacy(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 	if existing != nil && !opt.Force {
 		return Report{
 			DocumentID: existing.ID, Title: existing.Title, SHA256: sha,
-			Chars: existing.Chars, Status: existing.Status,
+			Chars: existing.Chars, Status: existing.Status, DroppedLines: dropped,
 			Duplicated: true, Warning: "同一份文档已导入过；如需重跑请使用 force",
 		}, nil
 	}
@@ -379,6 +394,7 @@ func ImportLegacy(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 		return Report{
 			Title: title, SHA256: sha, Chars: len([]rune(maskedAll)),
 			Status: "dry_run", Sections: len(maskedSections), DryRun: true,
+			DroppedLines: dropped,
 		}, nil
 	}
 
@@ -424,6 +440,6 @@ func ImportLegacy(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
 	return Report{
 		DocumentID: documentID, Title: title, SHA256: sha,
 		Chars: len([]rune(maskedAll)), Status: "processed",
-		Sections: len(maskedSections), Report: &total,
+		Sections: len(maskedSections), DroppedLines: dropped, Report: &total,
 	}, nil
 }
