@@ -133,6 +133,9 @@ func DownloadVoskModel(progress func(downloaded, total int64)) error {
 		if n > 0 {
 			buf.Write(chunk[:n])
 			written += int64(n)
+			if written > 200<<20 {
+				return fmt.Errorf("模型文件超过 200MB，已中止")
+			}
 			if progress != nil {
 				progress(written, total)
 			}

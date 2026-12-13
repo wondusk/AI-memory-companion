@@ -43,7 +43,16 @@ func RenderHTML(o Options) string {
 	paper := normalizePaper(o.Paper)
 	font := DefaultFontStack
 	if f := strings.TrimSpace(o.Font); f != "" {
-		font = fmt.Sprintf("%q, %s", f, DefaultFontStack)
+		// N-34：字体名白名单清洗，去掉会突破 <style>/注入 CSS·HTML 的字符（< > " { } ; : / \ 等）。
+		clean := strings.Map(func(r rune) rune {
+			if strings.ContainsRune("\"<>{};:/\\\n\r", r) {
+				return -1
+			}
+			return r
+		}, f)
+		if strings.TrimSpace(clean) != "" {
+			font = fmt.Sprintf("%q, %s", clean, DefaultFontStack)
+		}
 	}
 	note := strings.TrimSpace(o.Note)
 	if note == "" {

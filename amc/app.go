@@ -1393,7 +1393,14 @@ func (a *App) RunNightlyLegacy(dateStr string, offline bool) (nightly.Report, er
 	return a.runNightlyMode(dateStr, offline, "legacy")
 }
 
+// nightlyMu 串行化夜间整合，防止托盘/GUI/前端多入口并发导致的重复节点与重复烧钱（N-15）。
+var nightlyMu sync.Mutex
+
 func (a *App) runNightlyMode(dateStr string, offline bool, mode string) (nightly.Report, error) {
+	if !nightlyMu.TryLock() {
+		return nightly.Report{}, fmt.Errorf("夜间整合已在进行中，请稍后再试")
+	}
+	defer nightlyMu.Unlock()
 	if err := a.ensureDB(); err != nil {
 		return nightly.Report{}, err
 	}
@@ -2919,7 +2926,10 @@ func newestBackup(dir, prefix string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) || !strings.HasSuffix(e.Name(), ".zip") {
+		if e.IsDir() || !strings.HasPrefix(e.Name(), prefix) {
+			continue
+		}
+		if !strings.HasSuffix(e.Name(), ".zip") && !strings.HasSuffix(e.Name(), backup.EncryptedExt) {
 			continue
 		}
 		info, err := e.Info()
