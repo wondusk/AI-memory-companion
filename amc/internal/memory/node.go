@@ -10,6 +10,7 @@ import (
 
 	"amc/internal/agent"
 	"amc/internal/llm"
+	"amc/internal/phmap"
 	"amc/internal/privacy"
 	"amc/internal/retrieval"
 	"amc/internal/textutil"
@@ -120,44 +121,12 @@ func getRow(db *sql.DB, id int64) (*struct {
 }
 
 func loadEntityMap(db *sql.DB) (map[string]string, []string, error) {
-	rows, err := db.Query("SELECT placeholder, real_value, kind FROM placeholder_map")
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	existing := map[string]string{}
-	var persons []string
-	for rows.Next() {
-		var ph, real, kind string
-		if err := rows.Scan(&ph, &real, &kind); err != nil {
-			return nil, nil, err
-		}
-		existing[ph] = real
-		if kind == "person" {
-			persons = append(persons, real)
-		}
-	}
-	return existing, persons, rows.Err()
+	return phmap.Load(db)
 }
 
-// SaveEntityMap 写入占位符映射。
+// SaveEntityMap 写入占位符映射（真实值加密落库）。
 func SaveEntityMap(db *sql.DB, mapping map[string]string) error {
-	if len(mapping) == 0 {
-		return nil
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for ph, real := range mapping {
-		if _, err := tx.Exec(
-			"INSERT OR IGNORE INTO placeholder_map(placeholder, real_value, kind) VALUES (?, ?, ?)",
-			ph, real, privacy.KindOf(ph)); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return phmap.Save(db, mapping)
 }
 
 func maskText(db *sql.DB, text string, knownNames []string) (string, error) {

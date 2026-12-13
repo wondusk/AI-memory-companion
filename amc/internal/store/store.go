@@ -10,6 +10,7 @@ import (
 
 	"amc/internal/config"
 	"amc/internal/logging"
+	"amc/internal/phmap"
 	"amc/internal/securefs"
 )
 
@@ -264,6 +265,15 @@ func InitDB(db *sql.DB) error {
 		if err := step(db); err != nil {
 			return err
 		}
+	}
+	// 数据迁移：把 placeholder_map 里仍以明文存放的真实值（姓名/手机/邮箱）改写成
+	// DPAPI 密文。放在 InitDB 而不是某个入口里，是为了让 GUI / 托盘 / CLI 任何一条
+	// 路径打开库都会执行，不会因为漏接线而一直留明文。
+	// 失败只告警：读路径对明文行是兼容的，不影响启动，但明文会继续留在库里。
+	if n, err := phmap.Migrate(db); err != nil {
+		logging.Warn("placeholder_map 明文迁移失败（%v）；真实值将继续以明文存放，请确认 DPAPI 可用", err)
+	} else if n > 0 {
+		logging.Info("已把 placeholder_map 中 %d 行明文真实值改写为 DPAPI 密文", n)
 	}
 	return writeVersion(db, LatestSchemaVersion)
 }

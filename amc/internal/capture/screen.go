@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"amc/internal/phmap"
 	"amc/internal/privacy"
 )
 
@@ -498,19 +499,7 @@ func IngestCapturedText(db *sql.DB, text, source string, opt IngestOptions) (Ing
 		return IngestResult{Action: "dry_run", Chars: len([]rune(masked)), DroppedLines: dropped, MaskedText: masked}, nil
 	}
 	if len(newMap) > 0 {
-		tx, err := db.Begin()
-		if err != nil {
-			return IngestResult{}, err
-		}
-		for ph, real := range newMap {
-			if _, err := tx.Exec(
-				"INSERT OR IGNORE INTO placeholder_map(placeholder, real_value, kind) VALUES (?, ?, ?)",
-				ph, real, privacy.KindOf(ph)); err != nil {
-				tx.Rollback()
-				return IngestResult{}, err
-			}
-		}
-		if err := tx.Commit(); err != nil {
+		if err := phmap.Save(db, newMap); err != nil {
 			return IngestResult{}, err
 		}
 	}
@@ -532,24 +521,7 @@ func IngestCapturedText(db *sql.DB, text, source string, opt IngestOptions) (Ing
 func LoadPlaceholders(db *sql.DB) (map[string]string, []string, error) { return loadPlaceholders(db) }
 
 func loadPlaceholders(db *sql.DB) (map[string]string, []string, error) {
-	rows, err := db.Query("SELECT placeholder, real_value, kind FROM placeholder_map")
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	existing := map[string]string{}
-	var persons []string
-	for rows.Next() {
-		var ph, real, kind string
-		if err := rows.Scan(&ph, &real, &kind); err != nil {
-			return nil, nil, err
-		}
-		existing[ph] = real
-		if kind == "person" {
-			persons = append(persons, real)
-		}
-	}
-	return existing, persons, rows.Err()
+	return phmap.Load(db)
 }
 
 // Reader 是屏幕采集循环。

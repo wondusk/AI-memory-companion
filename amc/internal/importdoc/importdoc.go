@@ -19,6 +19,7 @@ import (
 	"amc/internal/graph"
 	"amc/internal/legacy"
 	"amc/internal/llm"
+	"amc/internal/phmap"
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
 	"amc/internal/textutil"
@@ -310,56 +311,15 @@ func maskSections(db *sql.DB, sections []document.SectionInput, knownNames []str
 }
 
 func loadEntityMap(db *sql.DB) (map[string]string, error) {
-	rows, err := db.Query("SELECT placeholder, real_value FROM placeholder_map")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := map[string]string{}
-	for rows.Next() {
-		var ph, real string
-		if err := rows.Scan(&ph, &real); err != nil {
-			return nil, err
-		}
-		out[ph] = real
-	}
-	return out, rows.Err()
+	return phmap.LoadAll(db)
 }
 
 func loadPersons(db *sql.DB) ([]string, error) {
-	rows, err := db.Query("SELECT real_value FROM placeholder_map WHERE kind='person'")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var people []string
-	for rows.Next() {
-		var real string
-		if err := rows.Scan(&real); err != nil {
-			return nil, err
-		}
-		people = append(people, real)
-	}
-	return people, rows.Err()
+	return phmap.Persons(db)
 }
 
 func saveEntityMap(db *sql.DB, mapping map[string]string) error {
-	if len(mapping) == 0 {
-		return nil
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	for ph, real := range mapping {
-		if _, err := tx.Exec(
-			"INSERT OR IGNORE INTO placeholder_map(placeholder, real_value, kind) VALUES (?, ?, ?)",
-			ph, real, privacy.KindOf(ph)); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return phmap.Save(db, mapping)
 }
 
 // ImportLegacy 旧路径：4000 字切块，逐块调用 legacy 两步整合。

@@ -12,6 +12,7 @@ import (
 	"amc/internal/document"
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/phmap"
 	"amc/internal/privacy"
 	"amc/internal/textutil"
 )
@@ -26,21 +27,8 @@ const (
 // 任何一步失败都退回通用名「文档」，绝不把文件名原样送出去：这里宁可让 LLM 少一个
 // 提示，也不愿在出错路径上放行明文。库本地仍保留真实标题（doc.Title），UI 显示不受影响。
 func maskTitle(db *sql.DB, title string) string {
-	rows, err := db.Query("SELECT placeholder, real_value FROM placeholder_map")
+	existing, err := phmap.LoadAll(db)
 	if err != nil {
-		return "文档"
-	}
-	existing := map[string]string{}
-	for rows.Next() {
-		var ph, real string
-		if err := rows.Scan(&ph, &real); err != nil {
-			rows.Close()
-			return "文档"
-		}
-		existing[ph] = real
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return "文档"
 	}
 
@@ -55,19 +43,7 @@ func maskTitle(db *sql.DB, title string) string {
 	if len(newMap) == 0 {
 		return masked
 	}
-	tx, err := db.Begin()
-	if err != nil {
-		return "文档"
-	}
-	defer tx.Rollback()
-	for ph, real := range newMap {
-		if _, err := tx.Exec(
-			"INSERT OR IGNORE INTO placeholder_map(placeholder, real_value, kind) VALUES (?, ?, ?)",
-			ph, real, privacy.KindOf(ph)); err != nil {
-			return "文档"
-		}
-	}
-	if err := tx.Commit(); err != nil {
+	if err := phmap.Save(db, newMap); err != nil {
 		return "文档"
 	}
 	return masked

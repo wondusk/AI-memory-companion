@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"amc/internal/phmap"
 	"amc/internal/store"
 
 	_ "modernc.org/sqlite"
@@ -161,5 +162,43 @@ func TestSegmentSourceItemColumn(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO segment(ts_start, ts_end, text_masked, source, source_item_id)
 		VALUES ('2026-12-01T00:00:00','2026-12-01T00:00:00','内容','feed', 12)`); err != nil {
 		t.Fatalf("segment.source_item_id 应可用: %v", err)
+	}
+}
+
+// TestConnectMigratesPlaintextPlaceholders 回归：任何入口打开库都会把 placeholder_map
+// 里的明文真实值改写成 DPAPI 密文（InitDB 里的 phmap.Migrate）。这条接线如果被摘掉，
+// 老用户库里的真实姓名/手机号会一直以明文存放。
+func TestConnectMigratesPlaintextPlaceholders(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "migrate.db")
+	db, err := store.Connect(path)
+	if err != nil {
+		t.Fatalf("连接失败: %v", err)
+	}
+	if _, err := db.Exec(
+		"INSERT INTO placeholder_map(placeholder, real_value, kind) VALUES ('[人物1]', '张三', 'person')"); err != nil {
+		t.Fatalf("写入明文行失败: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db2, err := store.Connect(path)
+	if err != nil {
+		t.Fatalf("重新连接失败: %v", err)
+	}
+	defer db2.Close()
+	var stored string
+	if err := db2.QueryRow("SELECT real_value FROM placeholder_map WHERE placeholder='[人物1]'").Scan(&stored); err != nil {
+		t.Fatalf("读取失败: %v", err)
+	}
+	if !phmap.Sealed(stored) {
+		t.Fatalf("重新打开库后应已改写成密文，实际 %q", stored)
+	}
+	m, _, err := phmap.Load(db2)
+	if err != nil {
+		t.Fatalf("解密失败: %v", err)
+	}
+	if m["[人物1]"] != "张三" {
+		t.Fatalf("改写后应仍能读回真实值：%+v", m)
 	}
 }

@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"amc/internal/phmap"
 )
 
 // redactForCloud 过去用 privacy.Mask(text, knownPersons, nil)：
@@ -34,13 +36,25 @@ func TestRedactForCloudKeepsExistingPlaceholders(t *testing.T) {
 	}
 
 	// 新映射要落库，否则同一个号码在不同入口拿到不同编号，模型无法与库里的记忆对上。
-	var real string
+	// 同时它必须以 DPAPI 密文落库：placeholder_map 是全库唯一故意保存真实姓名/手机号的
+	// 地方，库文件被拷走或被备份带出去时不能直接读出明文。
+	var stored string
 	if err := a.db.QueryRow(
-		"SELECT real_value FROM placeholder_map WHERE placeholder='[手机1]'").Scan(&real); err != nil {
+		"SELECT real_value FROM placeholder_map WHERE placeholder='[手机1]'").Scan(&stored); err != nil {
 		t.Fatalf("新占位符应写入 placeholder_map: %v", err)
 	}
-	if real != "13812345678" {
-		t.Errorf("[手机1] 应映射到该手机号，实际 %q", real)
+	if strings.Contains(stored, "13812345678") {
+		t.Errorf("真实手机号不得以明文落库：%q", stored)
+	}
+	if !phmap.Sealed(stored) {
+		t.Errorf("real_value 应为 phmap 密文格式，实际 %q", stored)
+	}
+	mapping, _, err := phmap.Load(a.db)
+	if err != nil {
+		t.Fatalf("解密占位符表失败: %v", err)
+	}
+	if mapping["[手机1]"] != "13812345678" {
+		t.Errorf("[手机1] 解密后应映射到该手机号，实际 %q", mapping["[手机1]"])
 	}
 }
 

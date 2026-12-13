@@ -42,6 +42,7 @@ import (
 	"amc/internal/notify"
 	"amc/internal/ocr"
 	"amc/internal/pathguard"
+	"amc/internal/phmap"
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
 	"amc/internal/procenv"
@@ -1340,38 +1341,18 @@ func (a *App) IngestText(text, dateStr string, names []string) (IngestResponse, 
 	return resp, nil
 }
 
+// loadPlaceholders 读取占位符表（真实值在库里是 DPAPI 密文，由 phmap 统一解密）。
 func loadPlaceholders(db *sql.DB) (map[string]string, []string, error) {
-	rows, err := db.Query("SELECT placeholder, real_value, kind FROM placeholder_map")
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	existing := map[string]string{}
-	var persons []string
-	for rows.Next() {
-		var ph, real, kind string
-		if err := rows.Scan(&ph, &real, &kind); err != nil {
-			return nil, nil, err
-		}
-		existing[ph] = real
-		if kind == "person" {
-			persons = append(persons, real)
-		}
-	}
-	return existing, persons, rows.Err()
+	return phmap.Load(db)
 }
 
 func maskAndSave(db *sql.DB, text string, known []string, existing map[string]string) (string, map[string]string) {
 	masked, newMap := maskText(text, known, existing)
 	if len(newMap) > 0 {
-		tx, err := db.Begin()
-		if err == nil {
-			for ph, real := range newMap {
-				_, _ = tx.Exec(
-					"INSERT OR IGNORE INTO placeholder_map(placeholder, real_value, kind) VALUES (?, ?, ?)",
-					ph, real, kindOf(ph))
-			}
-			_ = tx.Commit()
+		// 旧实现用 `_, _ =` 把写入失败整个吞掉：映射没落库，同一个真实值下次会拿到
+		// 另一个编号，库里的记忆就对不上了。脱敏后的文本本身是安全的，所以这里只告警。
+		if err := phmap.Save(db, newMap); err != nil {
+			logging.Warn("占位符映射写入失败（%v）；本次文本仍已脱敏，但该真实值下次可能拿到新编号", err)
 		}
 	}
 	return masked, newMap
@@ -2344,19 +2325,11 @@ func (a *App) knownPersons() []string {
 	if a.db == nil {
 		return nil
 	}
-	rows, err := a.db.Query("SELECT real_value FROM placeholder_map WHERE kind='person'")
+	persons, err := phmap.Persons(a.db)
 	if err != nil {
 		return nil
 	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var v string
-		if rows.Scan(&v) == nil && v != "" {
-			out = append(out, v)
-		}
-	}
-	return out
+	return persons
 }
 
 // redactForCloud 在把文本发往云端 LLM 前统一做本地脱敏（证件/手机/卡/邮箱/姓名等）。
