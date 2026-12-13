@@ -68,6 +68,18 @@
 - **N-33（补全）**：`StartAudio` / `CheckOCR` / `ImportChatFile` 也加敏感路径拦截（窄名单：`.ssh/.aws/.gnupg/.git` 与 `.env/secret.bin/id_rsa` 等）。
 - 仍待：**N-16 费用上限**（按用户要求暂缓）。
 
+## 第七轮（N-22 / N-27 / N-28 收口）
+
+- **N-22（未落地）**：项目含 `golang.org/x/sys/windows` 且无平台构建标签，**ubuntu runner 无法编译**（实测日志：`build constraints exclude all Go files`），故移除该 `go-race` job。`-race` 建议在自建 Windows + MinGW 环境运行，CI 暂不纳入。
+- **N-27**：`MarkdownView.vue` 的 DOMPurify 增加 `ALLOWED_URI_REGEXP`（仅 http(s)/mailto/tel/锚点），配合 `index.html` 的 CSP `img-src 'self' data:`。
+- **N-28**：`wechatdb` zstd 解压输出超过 8MB 直接丢弃（在 MaxMemory/MaxWindow 之外再加输出上限）。
+- 仍未收口：**N-16** 费用上限（按约定暂缓）。
+
+## 第八轮（N-19 / N-14 收口）
+
+- **N-19 外部来源禁 supersede**：`ApplyOptions` 增 `DisallowSupersede`；`ConsolidateDay` 当天片段若含非 `manual` 来源即置真，`ApplyUpdates` 把 supersede 降级为 create；文档导入路径恒为 true。`node_history` before 快照保留。
+- **N-14 强制互斥**：恢复前用 Win32 `LockFileEx` 对 `memory.db.restore.lock` 取独占锁（本应用多实例串行），配合 `wal_checkpoint` busy 探测；锁文件不阻塞数据库替换与重开。
+
 ## 第三轮（本轮补修）
 
 - **N-24 子进程环境净化**：新增 `internal/procenv`，OCR 引擎 / llama-server / PowerShell 子进程用 `cmd.Env` 剔除 `ANTHROPIC_AUTH_TOKEN`、`*_API_KEY` 等敏感变量，避免第三方进程读到明文 key。
