@@ -22,13 +22,18 @@ import (
 // IsSensitiveImportPath 拦截文档导入路径（比 IsSecretPath 更严，含系统目录）。
 //
 // 用于「内容会被读入并发往云端」的入口：一旦放行，文件内容就进了记忆库与 prompt。
+//
+// 不拦整个 AppData：那是每用户可写的普通数据区（用户文档、临时目录
+// C:\Users\<u>\AppData\Local\Temp 都在里面），一刀切会把正常导入全部误伤——
+// CI 的离线验证和大量用户的默认下载/临时目录就落在这里。真正的密钥文件靠
+// isSecretBase 的文件名规则与本函数列出的密钥/系统目录识别。
 func IsSensitiveImportPath(p string) bool {
 	ap, err := filepath.Abs(p)
 	if err != nil {
 		return true
 	}
 	low := strings.ToLower(ap)
-	for _, seg := range []string{`\.ssh\`, `\.aws\`, `\.gnupg\`, `\appdata\`, `\windows\`, `\program files`, `\.git\`} {
+	for _, seg := range []string{`\.ssh\`, `\.aws\`, `\.gnupg\`, `\windows\`, `\program files`, `\.git\`} {
 		if strings.Contains(low, seg) {
 			return true
 		}

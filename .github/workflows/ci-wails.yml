@@ -132,8 +132,9 @@ jobs:
         run: go build -o .tools/amc-verify.exe ./cmd/amc
 
       # N-5：把真实 GUI exe 交给 verify-offline，覆盖子系统=windowsgui、
-      # 首启自解压模型 + 加载 Vosk 运行时、单 exe CLI 分流。
+      # 首启自解压模型 / 启动、单 exe CLI 分流；传入模型目录让 transcribe/audio
+      # 也真实覆盖（否则 ASR 相关项会跳过）。
       - name: Offline functional verification（含真实 GUI 冒烟）
         env:
           PYTHONUTF8: "1"
-        run: python packaging/verify-offline.py --exe .tools/amc-verify.exe --gui-exe "build/bin/amc.exe"
+        run: python packaging/verify-offline.py --exe .tools/amc-verify.exe --gui-exe "build/bin/amc.exe" --models models
