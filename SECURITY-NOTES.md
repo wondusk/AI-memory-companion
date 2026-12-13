@@ -181,6 +181,11 @@
   只在目录内增删文件时变化，一个打开超过 1 小时、期间没再写新库的长会话会被它当成
   「上次异常退出的残留」删掉；它也完全不看 PID，**另一个正在运行的实例**的转储目录
   同样会被删。已删除，改调 `privacy.CleanStaleDumps("amc-wxdump-")`。
+- **解密转储的 `FILE_ATTRIBUTE_TEMPORARY`：评估后未加。** 该标志只是缓存管理器的提示
+  （倾向留在缓存、少落盘），**不是机密性控制**——文件照样会写入磁盘、照样受目录 ACL 约束。
+  转储目录已由 `securefs.LockDownDir` 收紧、`Close` 必删、下次启动按「PID + 进程创建时间」
+  清理残留，真正的防线在这三处；再加一个不提供保证的标志，只会让读代码的人误以为多了
+  一层保护。
   门禁：`internal/wechatdb/dumpclean_test.go` 断言本包只允许在 `Close` 里删 `r.dir`，
   且必须调用 `privacy.CleanStaleDumps(`；`privacy` 侧把判定拆成纯函数
   `stillOwnedByLiveProcess`（进程创建时间在测试里造不出来，只能喂时间戳），
