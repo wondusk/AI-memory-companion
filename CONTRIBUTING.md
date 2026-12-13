@@ -20,14 +20,14 @@
 
 1. Python 侧：`python -m pytest -q`
 2. Go 侧：`cd amc && go vet ./... && go test ./...`
-3. 前端如果改了界面：`cd amc/frontend && npm run build`，并提交 `amc/frontend/dist`（`go:embed` 要用）
+3. 前端如果改了界面：`cd amc/frontend && npm run build`；`amc/frontend/dist/` **不入库**（`.gitignore` 已忽略，仓库里只有 `dist/.gitkeep` 占位），发布流程会从源码重新构建
 
-> `amc/frontend/dist/`、`amc/frontend/wailsjs/`、`amc/frontend/package.json.md5`、
-> `amc/build/windows/installer/wails_tools.nsh` 是 Wails/Vite 生成的文件，**需要提交但不要手改**。
+> `amc/frontend/wailsjs/` 是 Wails 生成的绑定，**需要提交但不要手改**（CI 会 `git diff` 校验）。
+> `amc/frontend/dist/` 不入库，不要提交构建产物。
 
 ## 版本与发布
 
-- 版本号只写在 `amc/packaging/installer.nsi` 的 `APP_VERSION`，其它脚本都从它读取
+- 版本号单一来源是 `amc/wails.json` 的 `info.productVersion`，`amc/internal/version/version.go` 必须与之一致（CI 会校验）；`installer.nsi` 的 `APP_VERSION` 只是 `!ifndef` 占位
 - 打包顺序：
 
 ```powershell

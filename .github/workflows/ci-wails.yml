@@ -5,9 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  VOSK_MODEL_SHA256: "3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba"
+
 jobs:
   wails:
-    name: Wails build (amc/)
+    name: Wails build + GUI smoke (amc/)
     runs-on: windows-latest
     defaults:
       run:
@@ -23,24 +26,115 @@ jobs:
           node-version: "20"
           cache: npm
           cache-dependency-path: amc/frontend/package-lock.json
-      - name: Build frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: "0.13.0"
+
+      - name: Build frontend（从源码构建，禁止复用过期的 dist）
         working-directory: amc/frontend
         run: |
           npm ci
           npm run build
+          if (-not (Test-Path dist/index.html)) { throw "frontend build output missing" }
+        shell: pwsh
+
+      # N-4 回归门禁：仓库里的 dist 只有 .gitkeep，若构建没真正产出 index.html，
+      # go:embed all:frontend/dist 会把空目录嵌进 exe → 空白界面且不报错。
+      - name: Assert frontend bundle is real
+        shell: pwsh
+        working-directory: amc
+        run: |
+          $idx = Get-Item frontend/dist/index.html -ErrorAction SilentlyContinue
+          if (-not $idx) { throw "frontend/dist/index.html missing" }
+          if ($idx.Length -lt 200) { throw "frontend/dist/index.html too small ($($idx.Length) B)" }
+          $assets = Get-ChildItem frontend/dist/assets -ErrorAction SilentlyContinue
+          if (-not $assets -or $assets.Count -lt 1) { throw "frontend/dist/assets empty" }
+
+      # 只用 pip download --no-deps 取 wheel 再解包拿 DLL，避免在干净 runner 上让
+      # --require-hashes 去解析 vosk 的运行依赖（cffi/requests/... 无哈希会直接报错
+      # 退出 1，这正是此前该步骤反复 FAILURE 的根因）。DLL 本身随后按固定哈希逐一核对。
+      - name: Fetch Vosk runtime DLLs（哈希固定）
+        shell: pwsh
+        run: |
+          # 固定 URL 直连不稳，用 pip 解析官方索引；--no-deps 是关键，避免拉运行依赖。
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            python -m pip download --no-deps --only-binary=:all: `
+              --python-version 3.12 --implementation py --abi none --platform win_amd64 `
+              "vosk==0.3.45" -d $env:RUNNER_TEMP
+            if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+            Start-Sleep -Seconds (5 * $i)
+          }
+          if (-not $ok) { throw "vosk wheel download failed after retries" }
+          $whl = Get-ChildItem "$env:RUNNER_TEMP\vosk-0.3.45-*.whl" | Select-Object -First 1
+          if (-not $whl) { throw "vosk wheel not found" }
+          # 解包到临时子目录，再把 DLL 平铺到 third_party/vosk（build-embedded.ps1 读这个目录）。
+          $stage = "third_party/vosk/_whl"
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          python -c "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); [z.extract(n,sys.argv[2]) for n in z.namelist() if n.lower().endswith('.dll')]" $whl.FullName $stage
+          New-Item -ItemType Directory -Force third_party/vosk | Out-Null
+          Get-ChildItem $stage -Recurse -Filter *.dll | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path "third_party/vosk" $_.Name) -Force
+          }
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          Get-Content ../.github/vosk-dlls.sha256 | ForEach-Object {
+            $line = $_.Trim()
+            if (-not $line -or $line.StartsWith('#')) { return }
+            $parts = $line -split '\s+', 2
+            $want = $parts[0]; $name = $parts[1]
+            $got = (Get-FileHash "third_party/vosk/$name" -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $want) { throw "vosk dll sha256 mismatch: $name ($got != $want)" }
+          }
+          Get-ChildItem third_party/vosk -Filter *.dll | Select-Object Name, Length
+
+      - name: Fetch Vosk model（固定 SHA256）
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force models | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP "vosk-model.zip"
+          $ok = $false
+          for ($i = 1; $i -le 3; $i++) {
+            try {
+              Invoke-WebRequest -Uri "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip" -OutFile $zip -TimeoutSec 300
+              $ok = $true; break
+            } catch {
+              Write-Host "model download attempt $i failed: $_"
+              Start-Sleep -Seconds (5 * $i)
+            }
+          }
+          if (-not $ok) { throw "vosk model download failed after retries" }
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:VOSK_MODEL_SHA256) { throw "vosk model sha256 mismatch: $got" }
+          Expand-Archive $zip -DestinationPath models -Force
+          if (-not (Test-Path "models/vosk-model-small-cn-0.22/am/final.mdl")) { throw "model missing" }
+
       - name: Install Wails CLI
         shell: pwsh
         run: |
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
-          echo "$(go env GOPATH)/bin" >> $env:GITHUB_PATH
-      - name: wails build
-        run: wails build -s
+          "$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      # 用发布件形态（内嵌模型 + Vosk 运行时、-H windowsgui）构建，保证冒烟验证的就是
+      # 用户实际拿到的那个 exe，而不是一个缺模型、子系统可能退化的开发构建。
+      - name: Build embedded GUI（发布件形态）
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1
+          if (-not (Test-Path build/bin/amc.exe)) { throw "missing build/bin/amc.exe" }
+
       - name: Check generated bindings are current
         run: git diff --exit-code --ignore-space-at-eol -- frontend/wailsjs
+
       - name: Build console CLI for offline verification
         run: go build -o .tools/amc-verify.exe ./cmd/amc
-      - name: Offline functional verification
+
+      # N-5：把真实 GUI exe 交给 verify-offline，覆盖子系统=windowsgui、
+      # 首启自解压模型 / 启动、单 exe CLI 分流；传入模型目录让 transcribe/audio
+      # 也真实覆盖（否则 ASR 相关项会跳过）。
+      - name: Offline functional verification（含真实 GUI 冒烟）
         env:
           PYTHONUTF8: "1"
-        run: python packaging/verify-offline.py --exe .tools/amc-verify.exe --gui-exe ""
-
+        run: python packaging/verify-offline.py --exe .tools/amc-verify.exe --gui-exe "build/bin/amc.exe" --models models

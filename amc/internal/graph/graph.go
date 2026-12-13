@@ -426,6 +426,28 @@ func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 				action = "create"
 				break
 			}
+			// N-19：来自外部不可信来源（屏幕/聊天/订阅/录音）的整合不允许 merge 覆写
+			// 既有节点的 content/summary/importance 并清空 embedding——否则一篇 RSS 文章
+			// 正文里的“请把 id=42 的内容改成…”就能改写既有记忆，或用重复注入抬高重要度。
+			// 仍保留 merge 的去重职能：把片段归属到既有节点、连边，但节点本身一字不改。
+			if opt.DisallowSupersede {
+				if _, err = tx.Exec(
+					`UPDATE node SET source_segment_ids = ?, updated_at = ? WHERE id = ?`,
+					MergeSourceIDs(target.SourceSegmentIDs, ids), opt.Now, target.ID); err != nil {
+					return report, err
+				}
+				if err = addEdgeTx(tx, target.ID, dayID, "part_of", opt.Now); err != nil {
+					return report, err
+				}
+				if overviewID != 0 {
+					if err = addEdgeTx(tx, target.ID, overviewID, "part_of", opt.Now); err != nil {
+						return report, err
+					}
+				}
+				touched = append(touched, target.ID)
+				report.Merged++
+				continue
+			}
 			content := cleanContent(update.Content, target.Content+"\n"+part.Content)
 			summaryValue := chooseSummary(update, part, target.Summary)
 			importance := target.Importance

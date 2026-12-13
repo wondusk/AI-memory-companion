@@ -226,6 +226,25 @@ func InitDB(db *sql.DB) error {
 		func(d *sql.DB) error {
 			return addColumnIfMissing(d, "segment", "chat_origin", "TEXT NOT NULL DEFAULT ''")
 		},
+		// N-18：segment 的常用查询列缺索引——采集轮询按 (source,id) 倒序、
+		// 聊天导入按 (source,chat_meta) 去重，此前都是全表扫。chat_meta 已在上面
+		// 加列，此处补索引。
+		func(d *sql.DB) error {
+			// 外来旧库可能缺 source 列（Python 早期 schema），先补齐再建索引，
+			// 否则 CREATE INDEX 会因 no such column 让整个 InitDB 失败、应用起不来。
+			if err := addColumnIfMissing(d, "segment", "source", "TEXT NOT NULL DEFAULT 'manual'"); err != nil {
+				return err
+			}
+			for _, stmt := range []string{
+				`CREATE INDEX IF NOT EXISTS idx_segment_source_id ON segment(source, id)`,
+				`CREATE INDEX IF NOT EXISTS idx_segment_chat_meta ON segment(chat_meta)`,
+			} {
+				if _, err := d.Exec(stmt); err != nil {
+					return err
+				}
+			}
+			return nil
+		},
 		migrateV9ToV10,
 		migrateV10ToV11,
 	}

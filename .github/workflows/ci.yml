@@ -49,6 +49,10 @@ jobs:
         run: go test ./...
       - name: govulncheck（依赖与标准库漏洞门禁）
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      - name: Check THIRD_PARTY_NOTICES covers direct deps（许可证清单一致性）
+        shell: pwsh
+        working-directory: ${{ github.workspace }}
+        run: powershell -ExecutionPolicy Bypass -File scripts/check-notices.ps1
       - name: Check version source
         shell: pwsh
         run: |

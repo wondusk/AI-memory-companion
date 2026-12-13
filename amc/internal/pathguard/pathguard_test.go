@@ -5,26 +5,41 @@ import (
 	"testing"
 )
 
-// 两条守卫的差别只有一处：IsSensitiveImportPath 额外拦系统目录（AppData / Windows /
-// Program Files），因为文档导入会把内容读进记忆库并发往云端；而 OCR 引擎目录、
-// 模型文件、聊天记录导出本来就常驻这些目录，用更严的那条会直接误伤正常功能。
+// 两条守卫的差别只有一处：IsSensitiveImportPath 额外拦系统目录（Windows /
+// Program Files）与密钥目录（.ssh/.aws/.gnupg/.git），因为文档导入会把内容读进
+// 记忆库并发往云端。AppData 是每用户可写的普通数据区（用户文档与 Temp 都在里面），
+// 不再一刀切拦截，否则 CI 的 Temp 工作目录和大量用户的正常导入会被误伤。
 func TestSensitiveImportPathRejects(t *testing.T) {
 	bad := []string{
 		`C:\Users\me\.ssh\id_rsa`,
 		`C:\Users\me\.aws\credentials`,
 		`C:\Users\me\.gnupg\secring.gpg`,
 		`C:\Users\me\project\.git\config`,
-		`C:\Users\me\AppData\Roaming\app\config.json`,
 		`C:\Windows\System32\drivers\etc\hosts`,
 		`C:\Program Files\App\secret.txt`,
 		`D:\notes\.env`,
 		`D:\notes\id_ed25519`,
 		`D:\notes\.credentials`,
 		`D:\notes\env.bak.bin`,
+		`C:\Users\me\AppData\Roaming\app\.env`,
 	}
 	for _, p := range bad {
 		if !IsSensitiveImportPath(p) {
 			t.Errorf("IsSensitiveImportPath(%q) = false，应当拦截", p)
+		}
+	}
+}
+
+// AppData（含 Temp）下的普通文档应放行——这是真实用户与 CI 的常见路径。
+func TestSensitiveImportPathAllowsAppDataDocs(t *testing.T) {
+	ok := []string{
+		`C:\Users\me\AppData\Roaming\app\config.json`,
+		`C:\Users\RUNNER~1\AppData\Local\Temp\amc-verify-abc\notes.txt`,
+		`C:\Users\me\AppData\Local\Temp\notes.md`,
+	}
+	for _, p := range ok {
+		if IsSensitiveImportPath(p) {
+			t.Errorf("IsSensitiveImportPath(%q) = true，误伤 AppData 下普通文档（会破坏正常导入与 CI）", p)
 		}
 	}
 }

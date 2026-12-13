@@ -47,3 +47,6 @@ amc/frontend/test-results/
 amc/frontend/playwright-report/
 amc/frontend/blob-report/
 amc/frontend/playwright/.cache/
+
+# 第三方依赖清单由 scripts/gen-third-party.ps1 生成，不入库
+third_party-deps.txt
