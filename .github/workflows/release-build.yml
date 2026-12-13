@@ -24,6 +24,9 @@ jobs:
       AMC_SKIP_FRONTEND: "0"
       # 官方 Vosk 模型包 SHA256（与 amc/internal/assets VoskModelSHA256 一致）
       VOSK_MODEL_SHA256: "3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba"
+      # 可选发布签名证书（base64 的 PFX + 口令）；未配置时签名步骤自动跳过
+      SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
+      SIGN_PFX_PASSWORD: ${{ secrets.SIGN_PFX_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -132,6 +135,23 @@ jobs:
         run: |
           powershell -ExecutionPolicy Bypass -File amc/packaging/build-installer.ps1 -SkipBuild 2>&1 | Tee-Object -FilePath build.log -Append
           if ($LASTEXITCODE -ne 0) { throw "installer failed" }
+
+      - name: Sign installers（可选：配置 SIGN_PFX_BASE64 / SIGN_PFX_PASSWORD）
+        if: env.SIGN_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "sign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+                      Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -Last 1
+          if (-not $signtool) { throw "signtool.exe not found (install Windows SDK)" }
+          Get-ChildItem amc/dist/*.exe | ForEach-Object {
+            & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:SIGN_PFX_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "sign failed: $($_.Name)" }
+            & $signtool.FullName verify /pa /all $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "verify failed: $($_.Name)" }
+          }
+          Remove-Item $pfx -Force
 
       - name: Show outputs
         shell: pwsh
