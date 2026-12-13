@@ -51,6 +51,9 @@ func decodeContent(raw []byte) string {
 	if len(raw) >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd {
 		if zstdReader != nil {
 			if dec, err := zstdReader.DecodeAll(raw, nil); err == nil {
+				if len(dec) > 8<<20 {
+					return "" // 防压缩炸弹：单条消息解压后超过 8MB 直接丢弃
+				}
 				return string(dec)
 			}
 		}

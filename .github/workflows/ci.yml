@@ -47,8 +47,6 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test ./...
-      - name: go test -race（并发/竞态门禁）
-        run: go test -race ./...
       - name: govulncheck（依赖与标准库漏洞门禁）
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Check version source
@@ -61,6 +59,21 @@ jobs:
             throw "internal/version/version.go 与 wails.json 版本不一致（wails.json: $v）"
           }
           Write-Host "version: $v"
+
+  go-race:
+    name: Go race (amc/)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: amc
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: amc/go.sum
+      - name: go test -race
+        run: go test -race ./...
 
   frontend:
     name: Frontend build (amc/frontend)

@@ -52,7 +52,11 @@ const html = computed(() => {
   const raw = marked.parse(text)
   const restored = raw.replace(/\uE000AMC-MATH-(\d+)\uE002/g, (_, i) => stash[Number(i)] || '')
   // 公式 HTML 也必须经过同一白名单，不能先清理 Markdown 再直接注入公式。
-  return DOMPurify.sanitize(restored, { ADD_ATTR: ['target'] })
+  return DOMPurify.sanitize(restored, {
+      ADD_ATTR: ['target'],
+      // N-27：只允许 http(s)/mailto/tel 与纯锚点，挡掉 data:/javascript:/协议相对等外联。
+      ALLOWED_URI_REGEXP: /^(?:https?:\/\/|mailto:|tel:|#)/i,
+    })
 })
 </script>
 
