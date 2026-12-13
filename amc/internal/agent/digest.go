@@ -7,6 +7,7 @@ import (
 	"amc/internal/config"
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/privacy"
 )
 
 const digestSystem = `你是每日记忆压缩 subagent。输入是用户当天脱敏后的片段，
@@ -39,14 +40,14 @@ JSON 格式：
 - source_segment_ids 只能来自输入的 segment_id。
 - parts 最多 16 个；宁可合并，也不要一段一个。
 - [人物1]、[手机1] 等脱敏占位符必须原样保留。
-`
+` + privacy.PlaceholderRule
 
 const digestMergeSystem = `你是每日记忆压缩 subagent 的合并步骤。输入是同一
 天多批片段的摘要和 parts。请合并成最终 digest：去重、合并同一主题，
 保留具体细节和来源 segment_id。只输出 JSON，格式与输入摘要一致：
 {"summary":"...","topics":[...],"parts":[...]}。
 parts 最多 16 个；不要编造输入中没有的事实；保留占位符。
-`
+` + privacy.PlaceholderRule
 
 // DayDigest 一天的摘要结果。
 type DayDigest struct {

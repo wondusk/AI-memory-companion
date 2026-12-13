@@ -14,6 +14,7 @@ import (
 
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/privacy"
 	"amc/internal/review"
 )
 
@@ -57,7 +58,7 @@ JSON 格式：
 - 可以参考 title 定位主题，但问题要引用 content 里的具体信息。
 - 尽量使用节点给出的 suggested_card_type。
 - 保留 [人物1]、[手机1] 等脱敏占位符。
-`
+` + privacy.PlaceholderRule
 
 var fallbackQuestions = map[string]string{
 	"clue":     "回忆「{title}」：你当时记下的内容以“{snippet}”开头，接下来具体说了什么？",

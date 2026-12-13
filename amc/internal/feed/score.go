@@ -9,6 +9,7 @@ import (
 
 	"amc/internal/config"
 	"amc/internal/llm"
+	"amc/internal/privacy"
 	"amc/internal/textutil"
 )
 
@@ -30,7 +31,7 @@ JSON 格式：
 - 判断依据不足时给 0.2，不要瞎猜。
 - 保留 [人物1]、[手机1] 等脱敏占位符，不要尝试还原。
 - interest.care_topics 是用户明确关心的主题，命中要提高分数；interest.avoid_topics 是用户不关心的主题，命中要降到 0.1 以下。
-`
+` + privacy.PlaceholderRule
 
 // BatchLimit 是单次打分请求的条目上限。
 const BatchLimit = 40

@@ -11,6 +11,7 @@ import (
 	"amc/internal/graph"
 	"amc/internal/llm"
 	"amc/internal/logging"
+	"amc/internal/privacy"
 )
 
 // errToolProtocol 表示模型没有按 tools 协议提交决策，需要回退 JSON 路径。
@@ -36,7 +37,7 @@ node_index。node_index 只有 id/type/title/summary/importance/updated_at，
 - create：新建节点；merge：合并进已有 target_node_id；link：只建立关联；
   ignore：不重要或重复；supersede：新内容取代旧节点。
 - 标题简短，content 保留关键细节，保留 [人物1]、[手机1] 等脱敏占位符。
-- 不要编造节点 id；没有把握的 part 用 ignore。`
+- 不要编造节点 id；没有把握的 part 用 ignore。` + privacy.PlaceholderRule
 
 var actionEnum = []string{"create", "merge", "link", "ignore", "supersede"}
 

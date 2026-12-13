@@ -77,7 +77,7 @@ const summarySystem = `你是记忆索引助手。为每个节点写一句不超
 简略摘要，只保留未来检索和复习需要的主题、关键事实和区别。只输出 JSON：
 {"summaries":[{"node_id":1,"summary":"..."}]}。
 保留 [人物1]、[手机1] 等脱敏占位符；不要编造节点里没有的内容。
-`
+` + privacy.PlaceholderRule
 
 // DaySegments 返回某天未处理、非文档来源的片段。
 func DaySegments(db *sql.DB, dateStr string) ([]agent.SegmentPayload, []int64, error) {

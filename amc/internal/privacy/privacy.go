@@ -54,6 +54,23 @@ func KindOf(placeholder string) string {
 	return "unknown"
 }
 
+// PlaceholderRule 是所有云端 prompt 里关于占位符的统一说明，各 prompt 末尾直接拼接。
+//
+// 为什么要有这一条：Mask 会把「文本自带的、没有真实值支撑的」占位符形状改写成
+// [L人物1] 这种字面量形态（见 escapeLiteralPlaceholders），用来和本次真正分配的
+// [人物1] 区分开。而各家 prompt 过去只写「保留 [人物1]、[手机1] 等占位符」，
+// 模型看到 [L人物1] 时很可能「顺手纠正」回 [人物1]——于是同一段文本里两个不同实体
+// 共用一个占位符，回灌到库里就是永久性的身份混淆。口径只在这里写一次，
+// 免得 15 处 prompt 各改各的、再次对不上。
+const PlaceholderRule = `
+占位符规则（必须遵守）：
+- [人物1]、[手机1]、[邮箱1]、[身份证1]、[未知1] 等脱敏占位符必须原样保留，
+  不要还原成真实姓名、电话等信息，也不要改写编号。
+- 形如 [L人物1] 的是文本自带的占位符字面量（背后没有真实值），同样原样保留：
+  不要把它改回 [人物1]，不要与别的占位符合并，也不要删除。
+- 如果需要指代某个人或某项信息，直接沿用原文里的占位符，不要新建编号。
+`
+
 func nextPlaceholder(kind string, taken map[string]struct{}) string {
 	label := kindLabels[kind]
 	if label == "" {

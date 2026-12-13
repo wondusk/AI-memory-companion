@@ -7,6 +7,7 @@ import (
 	"amc/internal/config"
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/privacy"
 	"amc/internal/textutil"
 )
 
@@ -46,7 +47,7 @@ JSON 格式：
 - 不要编造文档中没有的内容；不确定时宁可不写。
 - source_segment_ids 只能来自输入；type 只能是五种之一；保留脱敏占位符。
 - parts 最多 64 个。
-`
+` + privacy.PlaceholderRule
 
 const docSectionSystem = `你是文档阅读 agent 的分段阅读步骤。只阅读输入的这一段，
 提炼这段里值得长期记忆的 parts；不要写整份文档的总览。只输出 JSON。
@@ -70,14 +71,14 @@ JSON 格式：
 
 规则：只写这一段的内容；合并重复；保留公式、数字、条件、步骤；不编造；
 source_segment_ids 只能来自这一段；每段最多 10 个 parts；保留占位符。
-`
+` + privacy.PlaceholderRule
 
 const docSynthesisSystem = `你是文档阅读 agent 的综合步骤。输入是同一份文档
 各分段的阅读结果。请合并成整份文档的最终 digest：去重、合并同一主题，
 保留页码/来源信息，不要编造。只输出 JSON：
 {"title":"...","overview":"...","topics":[...],"parts":[...]}。
 parts 的格式与分段结果一致，最多 64 个；overview 不超过 400 字。
-`
+` + privacy.PlaceholderRule
 
 // DocumentSection 是文档的一个可读段。
 type DocumentSection struct {

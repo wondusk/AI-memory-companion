@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"amc/internal/chatsift"
+	"amc/internal/privacy"
 	"amc/internal/qqdb"
 )
 
@@ -226,14 +227,24 @@ func (a *App) QQAnalyze(talker string, limit int, minScore float64, useAI bool) 
 		res.Warning = "未配置 API key：已完成本地筛选；配置模型后可生成会话摘要"
 		return res, nil
 	}
-	transcript := a.redactForCloud(buildQQTranscript(msgs, 6000))
+	// 发言人昵称是真实身份，Mask 认不出来（它只认占位符表里的姓名和
+	// 手机号/证件号这类形状），过去的实现只脱敏正文，昵称原样发给了模型。
+	senders := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		senders = append(senders, m.Sender)
+	}
+	labels, maskNames := speakerLabels(senders)
+	_, titleNames := chatTitleLabel(sessionTitle)
+	transcript := a.redactForCloudWith(buildQQTranscript(msgs, labels, 6000),
+		append(maskNames, titleNames...))
 	if transcript == "" {
 		res.Warning = "该会话没有可摘要的文本消息"
 		return res, nil
 	}
 	system := "你是记忆整理助手。阅读一段 QQ 聊天记录，输出简洁中文摘要：" +
 		"1) 讨论主题；2) 明确的决定/结论；3) 待办事项（含时间与负责人，如提到）；4) 风险或需跟进点。" +
-		"只依据原文，不要编造；不确定的不要写。用短段落或要点，总长不超过 300 字。"
+		"只依据原文，不要编造；不确定的不要写。用短段落或要点，总长不超过 300 字。" +
+		privacy.PlaceholderRule
 	answer, err := client.WithTask("qq").Complete(system, transcript, 800, nil)
 	if err != nil {
 		res.Warning = "本地筛选已完成，但生成摘要失败：" + err.Error()
@@ -243,15 +254,18 @@ func (a *App) QQAnalyze(talker string, limit int, minScore float64, useAI bool) 
 	return res, nil
 }
 
-func buildQQTranscript(msgs []qqdb.Message, budget int) string {
+// buildQQTranscript 拼带发言人的转录；labels 见 speakerLabels。
+func buildQQTranscript(msgs []qqdb.Message, labels map[string]string, budget int) string {
 	parts := make([]string, 0, len(msgs))
 	for _, m := range msgs {
 		if strings.TrimSpace(m.Content) == "" {
 			continue
 		}
-		who := m.Sender
+		who := strings.TrimSpace(m.Sender)
 		if who == "" {
 			who = "对方"
+		} else if label, ok := labels[who]; ok {
+			who = label
 		}
 		parts = append(parts, "["+m.Time+"] "+who+"："+m.Content)
 	}

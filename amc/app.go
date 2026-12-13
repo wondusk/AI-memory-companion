@@ -15,6 +15,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	win "golang.org/x/sys/windows"
@@ -2347,7 +2348,24 @@ func (a *App) knownPersons() []string {
 //  1. DropSensitiveLines 整行丢弃密码/密钥/令牌/卡号（Mask 只能替换，不能整行丢弃，
 //     否则 “password: hunter2” 这类行会带着口令原样上云）；
 //  2. Mask 把可分段的手机号/证件/银行卡/IBAN/姓名替换成稳定占位符。
+//
+// 必须带上库里已有的占位符表（existing），不能传 nil：
+//   - 记忆正文、上一轮回答里本来就带着 [人物1] 这类占位符。existing 为 nil 时
+//     escapeLiteralPlaceholders 会把它们当成「没有真实值支撑的字面量」改写成
+//     [L人物1]，而这次新出现的真人又可能恰好被分配到 [人物1]——同一段 prompt 里
+//     两个实体共用一个编号，模型据此合并/指代就会张冠李戴。
+//   - 新映射也要落库（maskAndSave）：否则同一个人在不同入口拿到不同编号，
+//     而库里已有的记忆用的是另一套编号，模型无法把两者对上。
 func (a *App) redactForCloud(text string) string {
+	return a.redactForCloudWith(text, nil)
+}
+
+// redactForCloudWith 与 redactForCloud 相同，但把 extraNames 也当作人物脱敏。
+//
+// 用于聊天记录转录：会话名、发言人昵称/备注都是真实身份，而它们既不在
+// placeholder_map 里、也不符合手机号/证件号的形状，Mask 认不出来——
+// 过去的实现只脱敏正文，昵称原样发给了模型。
+func (a *App) redactForCloudWith(text string, extraNames []string) string {
 	if strings.TrimSpace(text) == "" {
 		return text
 	}
@@ -2355,8 +2373,65 @@ func (a *App) redactForCloud(text string) string {
 	if dropped > 0 {
 		logging.Info("发往云端前已丢弃 %d 行疑似密码/密钥/卡号内容", dropped)
 	}
-	masked, _ := privacy.Mask(filtered, a.knownPersons(), nil)
+	if a.db == nil {
+		known := append(a.knownPersons(), extraNames...)
+		masked, _ := privacy.Mask(filtered, known, nil)
+		return masked
+	}
+	existing, persons, err := loadPlaceholders(a.db)
+	if err != nil {
+		// 读不到占位符表时宁可退回「不持久化」的脱敏，也不能把原文发出去。
+		known := append(a.knownPersons(), extraNames...)
+		masked, _ := privacy.Mask(filtered, known, nil)
+		return masked
+	}
+	masked, _ := maskAndSave(a.db, filtered, append(persons, extraNames...), existing)
 	return masked
+}
+
+// speakerLabels 把发言人昵称换成不会泄露身份的写法，返回 (昵称→转录里的标签, 需按人物脱敏的昵称)。
+//
+// 两类昵称分开处理：
+//   - 长度 ≥2 的昵称：转录里仍写原名，交给 Mask 按人物脱敏（得到 [人物N] 这样的稳定编号，
+//     模型仍能区分谁在说话，也能和库里已有的记忆对上）。
+//   - 单字昵称（「爸」「妈」「我」这类）：Mask 对 knownNames 是整篇 ReplaceAll，
+//     传进去会把正文里所有这个字都换掉（「妈妈」变成「[人物1]妈」），把转录搅坏。
+//     所以单字昵称只在发言人这一列换成「发言人N」，不参与整篇替换。
+//
+// 空昵称与占位的「对方」原样跳过。
+func speakerLabels(senders []string) (map[string]string, []string) {
+	labels := make(map[string]string, len(senders))
+	var maskNames []string
+	n := 0
+	for _, s := range senders {
+		s = strings.TrimSpace(s)
+		if s == "" || s == "对方" {
+			continue
+		}
+		if _, ok := labels[s]; ok {
+			continue
+		}
+		if utf8.RuneCountInString(s) >= 2 {
+			labels[s] = s
+			maskNames = append(maskNames, s)
+			continue
+		}
+		n++
+		labels[s] = fmt.Sprintf("发言人%d", n)
+	}
+	return labels, maskNames
+}
+
+// chatTitleLabel 会话名同理：多字交给 Mask 脱敏，单字直接换成「某会话」。
+func chatTitleLabel(title string) (string, []string) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return "", nil
+	}
+	if utf8.RuneCountInString(title) >= 2 {
+		return title, []string{title}
+	}
+	return "某会话", nil
 }
 
 func kindOf(placeholder string) string { return privacy.KindOf(placeholder) }

@@ -40,7 +40,7 @@ const editSystem = `你是记忆节点编辑助手。节点内容已经脱敏，
 - 只修改用户要求的部分，不要编造节点中没有的事实。
 - content 要完整、简洁；importance 在 0 到 1 之间。
 - 如果要求无法理解，保持原值，并在 note 里说明。
-`
+` + privacy.PlaceholderRule
 
 // NodeEditResult 编辑结果。
 type NodeEditResult struct {

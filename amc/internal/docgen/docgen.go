@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"amc/internal/privacy"
 )
 
 // 支持的文档类型。
@@ -74,7 +76,7 @@ var systemPrompt = `你是一名中文写作助手。用户会给你他过去记
 - 引用具体记忆时用 [#id] 标注，例如“洛必达法则的适用条件见 [#12]”
 - 保留 [人物1]、[手机1] 等脱敏占位符原样，不要还原真实姓名
 - 用二级/三级标题分节，条理清楚，便于以后自己复习
-- 直接输出 Markdown 正文；不要输出解释，也不要用代码块把整篇包起来`
+- 直接输出 Markdown 正文；不要输出解释，也不要用代码块把整篇包起来` + privacy.PlaceholderRule
 
 var kindHints = map[string]string{
 	KindSummary: "体裁：学习总结。按主题归并，先给 3-5 句总览，再分节写清关键结论、公式/步骤、易错点。",

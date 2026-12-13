@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"amc/internal/privacy"
 )
 
 // Completer 是纠错依赖的最小 LLM 接口，便于测试与替换。
@@ -21,6 +23,9 @@ type Completer interface {
 	Complete(system, user string, maxTokens int, thinking map[string]any) (string, error)
 }
 
+// 送进来的文本已经过 redactForCloud：里面是 [人物1] 这类占位符，也可能带
+// [L人物1] 这种字面量形态。校对器「只改错别字」的本能很容易把它们当成错字改掉，
+// 所以必须拼上统一的占位符规则。
 const systemPrompt = `你是语音转写校对器。输入是离线语音识别得到的课堂/会议文字，可能有同音字错误、错别字与缺失标点。
 
 规则：
@@ -28,7 +33,7 @@ const systemPrompt = `你是语音转写校对器。输入是离线语音识别�
 2. 禁止增删句子、改写语气、总结或扩写；保持原意与原顺序。
 3. 数字、英文缩写、人名、引号内的内容必须原样保留。
 4. 若无法确定，宁可不动。
-5. 只输出校对后的文字本身，不要解释、不要加引号或 Markdown。`
+5. 只输出校对后的文字本身，不要解释、不要加引号或 Markdown。` + privacy.PlaceholderRule
 
 // Options 控制纠错行为。
 type Options struct {

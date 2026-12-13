@@ -15,6 +15,7 @@ import (
 
 	"amc/internal/config"
 	"amc/internal/llm"
+	"amc/internal/privacy"
 	"amc/internal/textutil"
 )
 
@@ -628,7 +629,7 @@ const hotScoreSystem = `你在帮用户从各平台热榜里挑出跟他相关�
 - 0.2 以下：娱乐八卦、与用户无关的时事
 - reason 不超过 30 字，必须点出具体内容，禁止「值得一读」这类空话。
 - 保留 [人物1] 等脱敏占位符。
-`
+` + privacy.PlaceholderRule
 
 // HotScoreItem 是送进模型的一条热榜。
 type HotScoreItem struct {

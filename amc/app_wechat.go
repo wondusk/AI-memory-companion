@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"amc/internal/chatsift"
+	"amc/internal/privacy"
 	"amc/internal/wechatdb"
 )
 
@@ -259,14 +260,24 @@ func (a *App) WeChatAnalyze(talker string, limit int, minScore float64, useAI bo
 		res.Warning = "未配置 API key：已完成本地筛选；配置模型后可生成会话摘要"
 		return res, nil
 	}
-	transcript := a.redactForCloud(buildTranscript(msgs, name, 6000))
+	// 会话名与发言人昵称都是真实身份，而 Mask 只认占位符表里的姓名和
+	// 手机号/证件号这类形状——过去的实现只脱敏正文，昵称原样发给了模型。
+	senders := make([]string, 0, len(msgs))
+	for _, m := range msgs {
+		senders = append(senders, m.Sender)
+	}
+	labels, maskNames := speakerLabels(senders)
+	title, titleNames := chatTitleLabel(name)
+	transcript := a.redactForCloudWith(buildTranscript(msgs, title, labels, 6000),
+		append(maskNames, titleNames...))
 	if transcript == "" {
 		res.Warning = "该会话没有可摘要的文本消息"
 		return res, nil
 	}
 	system := "你是记忆整理助手。阅读一段微信聊天记录，输出简洁中文摘要：" +
 		"1) 讨论主题；2) 明确的决定/结论；3) 待办事项（含时间与负责人，如提到）；4) 风险或需跟进点。" +
-		"只依据原文，不要编造；不确定的不要写。用短段落或要点，总长不超过 300 字。"
+		"只依据原文，不要编造；不确定的不要写。用短段落或要点，总长不超过 300 字。" +
+		privacy.PlaceholderRule
 	answer, err := client.WithTask("wechat").Complete(system, transcript, 800, nil)
 	if err != nil {
 		res.Warning = "本地筛选已完成，但生成摘要失败：" + err.Error()
@@ -277,7 +288,10 @@ func (a *App) WeChatAnalyze(talker string, limit int, minScore float64, useAI bo
 }
 
 // buildTranscript 把消息拼成带发言人的转录，按字符预算截断（保留最近部分）。
-func buildTranscript(msgs []wechatdb.Message, title string, budget int) string {
+//
+// labels 是「昵称 → 转录里写的标签」：多字昵称仍写原名（随后由 Mask 脱敏成 [人物N]），
+// 单字昵称写「发言人N」（不参与整篇替换，见 speakerLabels）。
+func buildTranscript(msgs []wechatdb.Message, title string, labels map[string]string, budget int) string {
 	var b strings.Builder
 	if title != "" {
 		b.WriteString("会话：" + title + "\n\n")
@@ -289,9 +303,11 @@ func buildTranscript(msgs []wechatdb.Message, title string, budget int) string {
 		if m.Type == 10000 || strings.TrimSpace(m.Content) == "" {
 			continue
 		}
-		who := m.Sender
+		who := strings.TrimSpace(m.Sender)
 		if who == "" {
 			who = "对方"
+		} else if label, ok := labels[who]; ok {
+			who = label
 		}
 		parts = append(parts, "["+m.Time+"] "+who+"："+m.Content)
 	}

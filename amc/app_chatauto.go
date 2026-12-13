@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"amc/internal/logging"
+	"amc/internal/privacy"
 )
 
 // ChatAutoTarget 是一行配置解析后的目标。
@@ -121,8 +122,18 @@ func (a *App) RunChatAuto() (ChatAutoReport, error) {
 		report.Sessions = append(report.Sessions, a.chatAutoRunQQ(s, qqNames)...)
 	}
 
-	a.notifyWith("chat_auto", "聊天日报", chatAutoBody(report), chatAutoLink(report))
-	logging.Info("聊天日报完成：%s", chatAutoBody(report))
+	body := chatAutoBody(report)
+	a.notifyWith("chat_auto", "聊天日报", body, chatAutoLink(report))
+	// 日志只记统计量：body 里带聊天原文预览，写进 data/app.log 就等于把
+	// 未经 Mask 的聊天内容落到一个默认权限的文本文件里（logging 只做 ScrubPII，
+	// 拦不住姓名和整行口令）。诊断价值由「会话数 / 新条目数」已经足够。
+	newTotal, written := 0, 0
+	for _, s := range report.Sessions {
+		newTotal += s.NewItems
+		written += s.Written
+	}
+	logging.Info("聊天日报完成：会话 %d 个，新内容 %d 条，已入库 %d 条",
+		len(report.Sessions), newTotal, written)
 	return report, nil
 }
 
@@ -339,7 +350,14 @@ func chatAutoBody(report ChatAutoReport) string {
 			if i >= 2 {
 				break
 			}
-			lines = append(lines, truncateRunes(t, 60))
+			// 预览会进系统通知（可能被旁人看到、也可能被同步到其它设备）：
+			// 整行口令/密钥/卡号直接不展示。notifyWith 里的 ScrubPII 只能替换
+			// 手机号/证件号，拦不住 "password: xxx" 这种整行。
+			kept, dropped := privacy.DropSensitiveLines(t)
+			if dropped > 0 {
+				continue
+			}
+			lines = append(lines, truncateRunes(kept, 60))
 		}
 		if len(lines) > 0 {
 			body += "\n" + label + "：" + strings.Join(lines, " / ")

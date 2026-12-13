@@ -14,6 +14,7 @@ import (
 	"amc/internal/graph"
 	"amc/internal/llm"
 	"amc/internal/logging"
+	"amc/internal/privacy"
 	"amc/internal/retrieval"
 	"amc/internal/textutil"
 )
@@ -72,7 +73,7 @@ JSON 格式：
 - 有 detail_requests 的 part 可以先给临时 decision，最终轮会再确认。
 - 每个 part 最终都要有一条 decision；不要输出 day 摘要。
 - 保留 [人物1]、[手机1] 等脱敏占位符；不要编造节点里没有的事实。
-`
+` + privacy.PlaceholderRule
 
 const managerFinalSystem = `你是记忆库管理 agent 的最终决策轮。输入包含 parts、
 node_index、part_candidates、node_details（完整 content 和边）以及上一轮的临时 decisions。
@@ -81,7 +82,7 @@ node_details 是权威信息。只输出 JSON decisions，不要再返回 detail
 JSON 格式与第一轮相同：{"decisions":[...]}。每个 part 必须有一条 decision。
 动作语义：create 新建；merge 合并到 target 并给出 content/summary；
 link 只建边；supersede 标旧建新；ignore 丢弃。保留脱敏占位符，不要编造。
-`
+` + privacy.PlaceholderRule
 
 // NodeBrief 是管理 agent 初始看到的简略节点。
 type NodeBrief struct {

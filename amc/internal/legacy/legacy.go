@@ -11,6 +11,7 @@ import (
 	"amc/internal/config"
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/privacy"
 	"amc/internal/retrieval"
 	"amc/internal/textutil"
 )
@@ -38,7 +39,7 @@ JSON 格式：
 - 去掉闲聊、重复和无信息量的内容；没有值得记住的内容时 candidates 为空数组。
 - importance 取 0 到 1；日常琐事低于 0.3。
 - 文本中的 [人物1]、[手机1] 等是脱敏占位符，必须原样保留。
-`
+` + privacy.PlaceholderRule
 
 const decisionSystem = `你是记忆图维护助手。给定今天提取出的候选项，以及图中已有的相似节点，
 请为每个候选项决定如何更新记忆图。只输出 JSON，不要输出解释或 Markdown 代码块。
@@ -66,7 +67,7 @@ JSON 格式：
 
 每个候选项都必须有一条 decision，candidate_index 对应输入的序号。
 importance 取 0 到 1；关系不确定时用 related。
-`
+` + privacy.PlaceholderRule
 
 // Candidate 旧路径的候选记忆项。
 type Candidate struct {
