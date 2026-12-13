@@ -326,6 +326,11 @@ func fetchHot(ctx context.Context, s hotSource) ([]HotItem, error) {
 	}
 	client := &http.Client{
 		Timeout: 15 * time.Second,
+		// 缺这一行就是 N-32：CheckRedirect 只校验「重定向目标」，管不到首次建连。
+		// validatePublicURL 是校验时检查，解析结果与实际拨号之间存在时间窗口——
+		// 恶意 DNS 可以先返回公网 IP 通过校验，再在拨号时换成 169.254.169.254（rebinding）。
+		// fetcher.httpClient 一直带着 safeDialContext，热榜这条路径漏了。
+		Transport: &http.Transport{DialContext: safeDialContext},
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
 				return fmt.Errorf("重定向过多")

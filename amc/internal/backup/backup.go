@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"amc/internal/secret"
@@ -73,7 +74,16 @@ func createEncrypted(db *sql.DB, root, dbPath, prefix, passphrase string) (Resul
 	}, nil
 }
 
+// createMu 串行化备份。
+//
+// create 的文件名只精确到秒，并发的自动备份（调度器）与手动备份（UI/CLI）会撞到
+// 同一个 zip 路径，互相写坏对方。锁必须放在包里而不是调用方：app.go 只在手动备份
+// 入口持 backupMu，调度器触发的 CreateAuto 完全没有锁。
+var createMu sync.Mutex
+
 func create(db *sql.DB, root, dbPath, prefix string) (Result, error) {
+	createMu.Lock()
+	defer createMu.Unlock()
 	if db == nil {
 		return Result{}, fmt.Errorf("数据库未打开")
 	}
@@ -86,12 +96,18 @@ func create(db *sql.DB, root, dbPath, prefix string) (Result, error) {
 
 	// N-13：用 VACUUM INTO 生成单事务一致性快照（含 WAL 中最新事务），
 	// 取代「checkpoint 结果丢弃 + 裸拷贝主库」——避免备份少事务或撕裂。
-	snap := filepath.Join(os.TempDir(), fmt.Sprintf("amc-backsnap-%d.db", time.Now().UnixNano()))
+	//
+	// 快照放在 data/backups 而不是 %TEMP%：后者的默认 ACL 允许本机其它用户读取，
+	// 等于在备份过程中短暂落一份明文库；data 目录已由 securefs.LockDownDir 收紧。
+	//
+	// defer 必须写在 Exec 之前：VACUUM INTO 失败时可能已经留下半截文件，
+	// 旧实现把 defer 放在 Exec 之后，失败路径上快照会一直留在临时目录里。
+	snap := filepath.Join(dir, fmt.Sprintf("amc-backsnap-%d.db", time.Now().UnixNano()))
 	_ = os.Remove(snap)
+	defer os.Remove(snap)
 	if _, err := db.Exec("VACUUM INTO ?", snap); err != nil {
 		return Result{}, fmt.Errorf("生成备份快照失败：%w", err)
 	}
-	defer os.Remove(snap)
 
 	f, err := os.Create(path)
 	if err != nil {

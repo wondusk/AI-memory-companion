@@ -2,6 +2,7 @@ package embed
 
 import (
 	"archive/zip"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,14 +65,77 @@ func TestDownloadVerifiesSHA(t *testing.T) {
 	sum := sha256.Sum256(payload)
 	good := hex.EncodeToString(sum[:])
 
-	path, err := downloadTemp(context.Background(), server.URL, good)
+	path, err := downloadTemp(context.Background(), server.URL, good, maxModelBytes)
 	if err != nil {
 		t.Fatalf("downloadTemp: %v", err)
 	}
 	os.Remove(path)
-	if _, err := downloadTemp(context.Background(), server.URL, "deadbeef"); err == nil {
+	if _, err := downloadTemp(context.Background(), server.URL, "deadbeef", maxModelBytes); err == nil {
 		t.Fatalf("校验不一致应失败")
 	}
+}
+
+// SHA256 只在整份下载完成后才校验，所以下载过程本身必须有上限——
+// 否则被劫持的镜像只要无限流地推数据就能把磁盘写满。
+func TestDownloadEnforcesSizeCap(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 4096)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	// 上限小于实际大小：必须拒绝，且不能留下临时文件。
+	path, err := downloadTemp(context.Background(), server.URL, "", 1024)
+	if err == nil {
+		os.Remove(path)
+		t.Fatalf("超过上限应失败，却成功了：%s", path)
+	}
+	if !strings.Contains(err.Error(), "超过上限") {
+		t.Fatalf("错误信息应说明超限，实际：%v", err)
+	}
+	if path != "" {
+		t.Fatalf("超限路径不应返回文件：%q", path)
+	}
+
+	// 上限足够时正常下载。
+	path, err = downloadTemp(context.Background(), server.URL, "", maxModelBytes)
+	if err != nil {
+		t.Fatalf("正常下载失败：%v", err)
+	}
+	os.Remove(path)
+}
+
+// 超限的临时文件必须被清掉，否则反复重试会把磁盘占满。
+func TestDownloadCapLeavesNoTempFile(t *testing.T) {
+	payload := bytes.Repeat([]byte("y"), 8192)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	before := countEmbedTemp()
+	for i := 0; i < 3; i++ {
+		if _, err := downloadTemp(context.Background(), server.URL, "", 512); err == nil {
+			t.Fatalf("超限应失败")
+		}
+	}
+	if after := countEmbedTemp(); after > before {
+		t.Fatalf("超限后残留临时文件：%d → %d", before, after)
+	}
+}
+
+func countEmbedTemp() int {
+	entries, err := os.ReadDir(os.TempDir())
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "amc-embed-") {
+			n++
+		}
+	}
+	return n
 }
 
 func TestExtractRuntimeWritesBinaries(t *testing.T) {

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"amc/internal/securefs"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -65,6 +67,9 @@ func Open(dbDir string, progress func(string)) (*Reader, error) {
 	if err != nil {
 		return nil, err
 	}
+	// 解密后的明文库就落在这个目录里。%TEMP% 的默认 ACL 允许本机其它用户读取，
+	// 所以必须收紧——wechatdb 一直是这么做的，QQ 这条路径此前漏了（C-2）。
+	securefs.LockDownDir(tmp)
 	r := &Reader{dir: tmp, info: details}
 
 	outPath := filepath.Join(tmp, "nt_msg.db")

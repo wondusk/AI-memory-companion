@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1842,6 +1843,12 @@ func (a *App) notifyWith(kind, title, body, link string) {
 func (a *App) runNightlyNotice() {
 	report, err := a.RunNightly("", false)
 	if err != nil {
+		// 锁被另一个实例占用是正常抢占，不该报成失败——旧实现把任何错误都当成
+		// "夜间整合失败"推送出去，用户会以为记忆库坏了。
+		if errors.Is(err, nightly.ErrLocked) {
+			logging.Info("夜间整合已在其它进程中运行，本次跳过")
+			return
+		}
 		logging.Error("夜间整合失败：%v", err)
 		a.notifyWith("nightly", "夜间整合失败", err.Error(), "reports")
 		return

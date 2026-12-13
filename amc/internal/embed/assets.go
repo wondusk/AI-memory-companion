@@ -80,7 +80,7 @@ func InstallAssets(ctx context.Context, step func(string)) error {
 	}
 	if !RuntimeReady() {
 		step("下载 llama.cpp 运行时…")
-		zipPath, err := downloadTemp(ctx, runtimeURL, runtimeSHA256)
+		zipPath, err := downloadTemp(ctx, runtimeURL, runtimeSHA256, maxRuntimeBytes)
 		if err != nil {
 			return fmt.Errorf("下载语义运行时失败: %w", err)
 		}
@@ -106,7 +106,7 @@ func downloadModel(ctx context.Context) error {
 	}
 	var lastErr error
 	for _, url := range modelURLs {
-		tmp, err := downloadTemp(ctx, url, modelSHA256)
+		tmp, err := downloadTemp(ctx, url, modelSHA256, maxModelBytes)
 		if err != nil {
 			lastErr = err
 			continue
@@ -121,8 +121,29 @@ func downloadModel(ctx context.Context) error {
 	return fmt.Errorf("所有模型源均不可用: %w", lastErr)
 }
 
-func downloadTemp(ctx context.Context, url, wantSHA string) (string, error) {
-	client := &http.Client{Timeout: 15 * time.Minute}
+// 下载体积上限。运行时压缩包与模型都是从远端拉的，SHA256 只在**整份下载完成后**
+// 才校验（见下方 wantSHA 分支），所以下载过程本身必须限流——否则一个被劫持的镜像
+// 只要无限流地推数据，就能把临时目录所在磁盘写满。assets.DownloadVoskModel
+// 早就有 200MB 上限，这条路径此前完全没管。
+const (
+	maxRuntimeBytes = 1 << 30   // llama.cpp 运行时压缩包：放宽到 1GiB，仍是有界
+	maxModelBytes   = 128 << 20 // 中文语义模型约 26MB
+)
+
+// noSchemeDowngrade 拒绝 https → http 的重定向：下载内容虽然有 SHA256 兜底，
+// 但明文链路上仍可能被替换成另一个同样"长度合理"的文件。
+func noSchemeDowngrade(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("重定向过多")
+	}
+	if len(via) > 0 && !strings.EqualFold(req.URL.Scheme, via[0].URL.Scheme) {
+		return errors.New("拒绝协议变更重定向")
+	}
+	return nil
+}
+
+func downloadTemp(ctx context.Context, url, wantSHA string, maxBytes int64) (string, error) {
+	client := &http.Client{Timeout: 15 * time.Minute, CheckRedirect: noSchemeDowngrade}
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return "", err
@@ -136,13 +157,18 @@ func downloadTemp(ctx context.Context, url, wantSHA string) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
+	// Content-Length 先粗筛：声明值就超限时不必开始落盘。
+	if resp.ContentLength > maxBytes {
+		return "", fmt.Errorf("下载文件声明 %d 字节，超过上限 %d 字节，已拒绝", resp.ContentLength, maxBytes)
+	}
 	tmp, err := os.CreateTemp("", "amc-embed-*")
 	if err != nil {
 		return "", err
 	}
 	path := tmp.Name()
 	hash := sha256.New()
-	written, copyErr := io.Copy(io.MultiWriter(tmp, hash), resp.Body)
+	// LimitReader 读到 maxBytes+1 仍不结束就说明超限，不能只在事后检查长度。
+	written, copyErr := io.Copy(io.MultiWriter(tmp, hash), io.LimitReader(resp.Body, maxBytes+1))
 	closeErr := tmp.Close()
 	if copyErr != nil {
 		os.Remove(path)
@@ -151,6 +177,10 @@ func downloadTemp(ctx context.Context, url, wantSHA string) (string, error) {
 	if closeErr != nil {
 		os.Remove(path)
 		return "", closeErr
+	}
+	if written > maxBytes {
+		os.Remove(path)
+		return "", fmt.Errorf("下载文件超过上限 %d 字节，已中止", maxBytes)
 	}
 	if written == 0 {
 		os.Remove(path)

@@ -3,6 +3,7 @@ package nightly
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -61,6 +62,12 @@ func acquireNightlyLock(db *sql.DB, ttl time.Duration) (func(), bool) {
 	}, true
 }
 
+// ErrLocked 表示另一个进程正在跑夜间整合。
+//
+// 导出成哨兵错误，让调用方能区分「已有实例在跑」与「整合真的失败」：
+// 锁抢占是正常现象，报成"夜间整合失败"会吓到用户，而实际上什么都没坏。
+var ErrLocked = errors.New("夜间整合已在其它进程中运行，请稍后再试")
+
 func Run(db *sql.DB, client *llm.Client, baseDate time.Time, limit int, mode string) (Report, error) {
 	if mode == "" {
 		mode = "agentic"
@@ -70,7 +77,7 @@ func Run(db *sql.DB, client *llm.Client, baseDate time.Time, limit int, mode str
 	}
 	release, ok := acquireNightlyLock(db, 30*time.Minute)
 	if !ok {
-		return Report{}, fmt.Errorf("夜间整合已在其它进程中运行，请稍后再试")
+		return Report{}, ErrLocked
 	}
 	defer release()
 	report := Report{Documents: []graph.ConsolidationReport{}, Consolidations: []graph.ConsolidationReport{}, Errors: []string{}}

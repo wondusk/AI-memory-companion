@@ -59,12 +59,45 @@ func ValidateFileURL(baseURL, fileURL string) error {
 	if basePort, targetPort := portOf(base), portOf(target); basePort != targetPort {
 		return fmt.Errorf("恢复地址的端口与已保存的 WebDAV 端口不一致，已拒绝")
 	}
-	basePath := strings.TrimRight(path.Clean(base.EscapedPath()), "/")
-	targetPath := path.Clean(target.EscapedPath())
+	basePath, err := cleanDecodedPath(base)
+	if err != nil {
+		return fmt.Errorf("已保存的 WebDAV 路径无法解码")
+	}
+	targetPath, err := cleanDecodedPath(target)
+	if err != nil {
+		return fmt.Errorf("恢复地址的路径无法解码，已拒绝")
+	}
 	if basePath != "" && basePath != "/" && !strings.HasPrefix(targetPath, basePath+"/") {
 		return fmt.Errorf("恢复地址不在已保存的 WebDAV 目录下，已拒绝")
 	}
 	return nil
+}
+
+// cleanDecodedPath 解码后规整 URL 路径，供前缀比较使用。
+//
+// 为什么不能直接 path.Clean(EscapedPath())：EscapedPath() 仍是百分号编码形态，
+// path.Clean 不会解开 %2e%2e，于是 /backup/%2e%2e/%2e%2e/etc/passwd 能通过
+// 「必须以 /backup/ 开头」的前缀检查，服务器解码后却落到 /etc/passwd——路径穿越。
+// 必须先解码再 Clean。
+//
+// 另外直接拒绝编码后的分隔符（%2f / %5c）：它们解码后会改变路径结构，
+// 让「解码前看起来在 base 下」与「解码后实际位置」出现分歧，而备份文件名里
+// 永远不会合法地含有路径分隔符。
+func cleanDecodedPath(u *url.URL) (string, error) {
+	escaped := strings.ToLower(u.EscapedPath())
+	for _, bad := range []string{"%2f", "%5c"} {
+		if strings.Contains(escaped, bad) {
+			return "", fmt.Errorf("路径含编码后的分隔符 %s", bad)
+		}
+	}
+	decoded, err := url.PathUnescape(u.EscapedPath())
+	if err != nil {
+		return "", err
+	}
+	if strings.ContainsRune(decoded, '\\') {
+		return "", fmt.Errorf("路径含反斜杠")
+	}
+	return path.Clean(decoded), nil
 }
 
 func portOf(u *url.URL) string {
@@ -162,11 +195,24 @@ func UploadWebDAV(ctx context.Context, cfg WebDAVConfig, localPath string) (WebD
 }
 
 // ensureCollections 从根到目标目录逐级 MKCOL（已存在返回 405 视为成功）。
+//
+// noCrossHostRedirect 是 WebDAV 客户端的 CheckRedirect。
+// 旧实现只比 Hostname()，漏掉两条 Basic 凭据外泄路径：
+//  1. https → http 降级：主机名相同就放行，凭据与备份内容明文上线；
+//  2. 同主机换端口：凭据被转发到本机上的另一个服务。
+// 必须同时比较 scheme、主机、端口（与 llm.sameOriginRedirect 同一口径）。
 func noCrossHostRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) >= 5 {
 		return fmt.Errorf("重定向过多")
 	}
-	if len(via) > 0 && req.URL.Hostname() != via[0].URL.Hostname() {
+	if len(via) == 0 {
+		return nil
+	}
+	from, to := via[0].URL, req.URL
+	if !strings.EqualFold(to.Scheme, from.Scheme) {
+		return fmt.Errorf("拒绝协议变更重定向（防 Basic 凭据明文传输）")
+	}
+	if !strings.EqualFold(to.Hostname(), from.Hostname()) || portOf(to) != portOf(from) {
 		return fmt.Errorf("拒绝跨主机重定向（防 Basic 凭据外泄）")
 	}
 	return nil
