@@ -68,6 +68,13 @@
 - **N-33（补全）**：`StartAudio` / `CheckOCR` / `ImportChatFile` 也加敏感路径拦截（窄名单：`.ssh/.aws/.gnupg/.git` 与 `.env/secret.bin/id_rsa` 等）。
 - 仍待：**N-16 费用上限**（按用户要求暂缓）。
 
+## 第七轮（N-22 / N-27 / N-28 收口）
+
+- **N-22**：`-race` 从 windows runner 移到独立 `ubuntu-latest` 的 `go-race` job，避免 Windows 缺 C 工具链导致门禁红。
+- **N-27**：`MarkdownView.vue` 的 DOMPurify 增加 `ALLOWED_URI_REGEXP`（仅 http(s)/mailto/tel/锚点），配合 `index.html` 的 CSP `img-src 'self' data:`。
+- **N-28**：`wechatdb` zstd 解压输出超过 8MB 直接丢弃（在 MaxMemory/MaxWindow 之外再加输出上限）。
+- 仍未收口（需设计）：**N-19** 外部来源禁止 supersede、**N-14** 强制独占锁、**N-16** 费用上限。
+
 ## 第三轮（本轮补修）
 
 - **N-24 子进程环境净化**：新增 `internal/procenv`，OCR 引擎 / llama-server / PowerShell 子进程用 `cmd.Env` 剔除 `ANTHROPIC_AUTH_TOKEN`、`*_API_KEY` 等敏感变量，避免第三方进程读到明文 key。
