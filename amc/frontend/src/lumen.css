@@ -229,8 +229,15 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .swatch.active { box-shadow: 0 0 0 1.5px var(--accent); }
 .mode-toggle { width: 26px; height: 26px; border-radius: 50%; border: 1px solid var(--line); background: var(--surface); color: var(--muted); display: grid; place-items: center; padding: 0; }
 .mode-toggle:hover:not(:disabled) { color: var(--accent); border-color: var(--accent-line); background: var(--surface); }
+.appearance-trigger {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 26px; padding: 0 10px; border-radius: 99px;
+  border: 1px solid var(--line); background: var(--surface);
+  color: var(--muted); font-size: 12px; cursor: pointer;
+}
+.appearance-trigger:hover:not(:disabled) { color: var(--accent); border-color: var(--accent-line); }
 .topbar .window-actions { margin-left: 6px; }
-.content { flex: 1; min-height: 0; overflow: auto; padding: 32px 36px 48px; overscroll-behavior: contain; }
+.content { flex: 1; min-height: 0; overflow: auto; padding: 32px 36px 48px; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .content-fixed { overflow: hidden; display: flex; flex-direction: column; padding-bottom: 20px; }
 .content-fixed .chat-page { flex: 1; min-height: 0; height: auto; }
 .chat-scroll { min-height: 0; }

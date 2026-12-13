@@ -314,17 +314,45 @@ func (r *HotRunner) Run(ctx context.Context, keys []string) (HotReport, error) {
 	return report, nil
 }
 
+const hotFetchAttempts = 3 // 首次 + 2 次重试，覆盖网络抖动与平台短暂限流
+
+// fetchHot 抓取单平台榜单；对网络错误 / 5xx / 429 做有限次指数退避重试。
+// 4xx（除 429）、URL 校验失败、解析失败属于确定性失败，不重试。
 func fetchHot(ctx context.Context, s hotSource) ([]HotItem, error) {
+	var lastErr error
+	for attempt := 0; attempt < hotFetchAttempts; attempt++ {
+		if attempt > 0 {
+			delay := time.Duration(600*(1<<(attempt-1))) * time.Millisecond // 600ms, 1.2s
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(delay):
+			}
+		}
+		items, retryable, err := fetchHotOnce(ctx, s)
+		if err == nil {
+			return items, nil
+		}
+		lastErr = err
+		if !retryable || ctx.Err() != nil {
+			break
+		}
+	}
+	return nil, lastErr
+}
+
+// fetchHotOnce 执行一次抓取；retryable 表示该错误是否值得重试。
+func fetchHotOnce(ctx context.Context, s hotSource) (items []HotItem, retryable bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", s.URL, nil)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	req.Header.Set("User-Agent", hotUA)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Accept-Language", "zh-CN,zh-Hans;q=0.9")
 	req.Header.Set("Referer", s.Referer)
 	if err := validatePublicURL(req.URL); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	client := &http.Client{
 		Timeout: 15 * time.Second,
@@ -342,25 +370,26 @@ func fetchHot(ctx context.Context, s hotSource) ([]HotItem, error) {
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, true, err // 网络层错误（超时 / 连接失败）值得重试
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+		retryable = resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		return nil, retryable, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	items, err := s.Parse(raw)
+	parsed, err := s.Parse(raw)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	for i := range items {
-		items[i].Platform = s.Key
-		items[i].Rank = i + 1
+	for i := range parsed {
+		parsed[i].Platform = s.Key
+		parsed[i].Rank = i + 1
 	}
-	return items, nil
+	return parsed, false, nil
 }
 
 // ---- 各平台解析 ----
@@ -688,8 +717,8 @@ func ScoreHot(client *llm.Client, in HotScoreInput, items []HotScoreItem) (map[s
 	profile := in.Profile
 	body, err := json.MarshalIndent(map[string]any{
 		"interest": map[string]any{
-		"recent_memories": []string{}, // N-3 隐私：不再上云记忆标题/摘要
-		"recent_topics":   profile.Topics,
+			"recent_memories": []string{}, // N-3 隐私：不再上云记忆标题/摘要
+			"recent_topics":   profile.Topics,
 			"care_topics":     append(profile.InterestWords, in.InterestWords...),
 			"avoid_topics":    append(profile.BlockedWords, in.BlockedWords...),
 		},

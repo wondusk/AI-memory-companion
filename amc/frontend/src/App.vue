@@ -7,6 +7,8 @@ import ConfirmDialog from './components/ConfirmDialog.vue'
 import Dashboard from './views/Dashboard.vue'
 import Pet from './views/Pet.vue'
 import CommandPalette from './components/CommandPalette.vue'
+import { navGroups, labelOf, isTargetEnabled } from './navConfig'
+import { loadModules, saveModules } from './modules'
 
 // 其余视图按需加载：主包不再携带 KaTeX/marked/DOMPurify 等只在个别页面用到的库。
 const Memory = defineAsyncComponent(() => import('./views/Memory.vue'))
@@ -23,6 +25,7 @@ const Guide = defineAsyncComponent(() => import('./views/Guide.vue'))
 const Settings = defineAsyncComponent(() => import('./views/Settings.vue'))
 const Notifications = defineAsyncComponent(() => import('./views/Notifications.vue'))
 const Calendar = defineAsyncComponent(() => import('./views/Calendar.vue'))
+const ChatImport = defineAsyncComponent(() => import('./views/ChatImport.vue'))
 
 // 10 套配色（色相）；深浅模式单独切换，深色沿用同一色相。
 const THEMES = [
@@ -186,32 +189,35 @@ provide('setMode', setMode)
 const views = {
   dashboard: Dashboard, memory: Memory, chat: Chat, doc: DocGen,
   feed: Feed, hot: Hot, graph: Graph, reports: Reports, capture: Capture, wechat: WeChat, qq: QQ, guide: Guide, settings: Settings,
-  notifications: Notifications, calendar: Calendar,
+  notifications: Notifications, calendar: Calendar, 'chat-import': ChatImport,
 }
 const currentView = computed(() => views[tab.value] || Dashboard)
 
-const navItems = [
-  { key: 'dashboard', icon: 'home', label: '概览' },
-  { key: 'memory', icon: 'library', label: '记忆库' },
-  { key: 'chat', icon: 'chat', label: '记忆助手' },
-  { key: 'doc', icon: 'pen', label: '写作' },
-  { key: 'feed', icon: 'spark', label: '精选' },
-  { key: 'hot', icon: 'clock', label: '热榜' },
-  { key: 'capture', icon: 'scan', label: '采集' },
-  { key: 'wechat', icon: 'chat', label: '微信直连', risky: true },
-  { key: 'qq', icon: 'chat', label: 'QQ 直连', risky: true },
-  { key: 'graph', icon: 'graph', label: '图谱' },
-  { key: 'reports', icon: 'file', label: '报告' },
-  { key: 'calendar', icon: 'calendar', label: '日历' },
-  { key: 'notifications', icon: 'bell', label: '通知' },
-  { key: 'guide', icon: 'book', label: '功能说明' },
-]
-const currentLabel = computed(() => {
-  if (tab.value === 'settings') return '设置'
-  if (tab.value === 'notifications') return '通知中心'
-  const hit = navItems.find((i) => i.key === tab.value)
-  return hit ? hit.label : '概览'
-})
+// ===== 模块可见性（前端开关，默认全部开启）=====
+const modules = ref(loadModules())
+function setModule(key, on) {
+  modules.value = { ...modules.value, [key]: !!on }
+  saveModules(modules.value)
+}
+provide('modules', modules)
+provide('setModule', setModule)
+
+const visibleGroups = computed(() =>
+  navGroups
+    .map((g) => ({ ...g, items: g.items.filter((i) => !i.module || modules.value[i.module]) }))
+    .filter((g) => g.items.length > 0),
+)
+
+// 聊天导入子标签（微信 / QQ），供命令面板直达时定位。
+const chatImportTab = ref('wechat')
+provide('chatImportTab', chatImportTab)
+
+const currentLabel = computed(() => labelOf(tab.value))
+
+function openAppearance() {
+  settingsSection.value = 'appearance'
+  tab.value = 'settings'
+}
 
 async function refreshUnread() {
   try {
@@ -262,7 +268,16 @@ function onGlobalKey(e) {
 function onPaletteOpen(item) {
   if (!item) return
   if (item.target === 'pet-mode') { setMode('pet'); return }
-  if (item.target) tab.value = item.target
+  if (item.target && !isTargetEnabled(item.target, modules.value)) {
+    notify('该模块已在设置中关闭', 'error')
+    return
+  }
+  if (item.target === 'wechat' || item.target === 'qq') {
+    chatImportTab.value = item.target
+    tab.value = 'chat-import'
+  } else if (item.target) {
+    tab.value = item.target
+  }
   if (item.kind === 'memory' && item.ref) {
     focusNode.value = Number(item.ref)
   }
@@ -289,9 +304,10 @@ async function openCenter() {
       </div>
 
       <nav class="nav-groups">
-        <div class="nav-group">
+        <div v-for="group in visibleGroups" :key="group.key" class="nav-group">
+          <div class="sidebar-label">{{ group.label }}</div>
           <button
-            v-for="item in navItems"
+            v-for="item in group.items"
             :key="item.key"
             class="nav-item"
             :class="{ active: tab === item.key }"
@@ -300,18 +316,21 @@ async function openCenter() {
           >
             <AppIcon :name="item.icon" :size="18" />
             <span class="nav-text">{{ item.label }}</span>
-            <span v-if="item.risky" class="nav-risk" title="高风险功能">险</span>
-            <span v-if="item.key === 'notifications' && unreadBadge > 0" class="nav-badge">{{ unreadBadge > 99 ? '99+' : unreadBadge }}</span>
           </button>
         </div>
       </nav>
 
       <div class="sidebar-bottom">
-        <div class="daily-note">
-          <span class="eyebrow">本地优先</span>
-          <p>记住的，留在本机。</p>
-          <small>截图、音频与真实姓名留在本机；云端只接收脱敏文本。</small>
-        </div>
+        <button
+          class="nav-item"
+          :class="{ active: tab === 'notifications' }"
+          :aria-current="tab === 'notifications' ? 'page' : undefined"
+          @click="tab = 'notifications'"
+        >
+          <AppIcon name="bell" :size="18" />
+          <span class="nav-text">通知</span>
+          <span v-if="unreadBadge > 0" class="nav-badge">{{ unreadBadge > 99 ? '99+' : unreadBadge }}</span>
+        </button>
         <button
           class="nav-item nav-settings"
           :class="{ active: tab === 'settings' }"
@@ -337,17 +356,7 @@ async function openCenter() {
           <kbd>Ctrl K</kbd>
         </button>
         <div class="topbar-spacer"></div>
-        <div class="themes" :style="{ '--wails-draggable': 'no-drag' }" aria-label="切换配色">
-          <button
-            v-for="t in THEMES"
-            :key="t.key"
-            class="swatch"
-            :class="{ active: themeId === t.key }"
-            :style="{ background: t.color }"
-            :title="t.key"
-            :aria-label="t.key + ' 主题'"
-            @click="setTheme(t.key)"
-          ></button>
+        <div class="themes" :style="{ '--wails-draggable': 'no-drag' }" aria-label="外观">
           <button
             class="mode-toggle"
             :title="resolvedDark ? '切换到浅色' : '切换到深色'"
@@ -355,6 +364,10 @@ async function openCenter() {
             @click="toggleColorMode"
           >
             <AppIcon :name="resolvedDark ? 'sun' : 'moon'" :size="15" />
+          </button>
+          <button class="appearance-trigger" title="外观设置" aria-label="外观设置" @click="openAppearance">
+            <AppIcon name="spark" :size="15" />
+            <span>外观</span>
           </button>
         </div>
         <div class="window-actions" :style="{ '--wails-draggable': 'no-drag' }">

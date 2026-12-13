@@ -3,6 +3,7 @@ import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } fr
 import { api, formatError } from '../api'
 import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
+import { MODULE_DEFS } from '../modules'
 
 const notify = inject('notify')
 const confirm = inject('confirm')
@@ -15,22 +16,27 @@ const glass = inject('glass')
 const setGlass = inject('setGlass')
 const radius = inject('radius')
 const setRadius = inject('setRadius')
+const modules = inject('modules', null)
+const setModule = inject('setModule', null)
 
+const moduleDefs = MODULE_DEFS
+
+// 分区收敛为 6 个；旧深链（api / preferences）自动映射到合并后的分区。
 const sections = [
   { key: 'appearance', label: '外观', icon: 'sun' },
-  { key: 'models', label: '模型与存储', icon: 'chip' },
-  { key: 'api', label: 'API 与连接', icon: 'key' },
+  { key: 'models', label: '模型与连接', icon: 'chip' },
   { key: 'automation', label: '自动化与提醒', icon: 'clock' },
-  { key: 'feeds', label: '信息源', icon: 'spark' },
-  { key: 'preferences', label: '推荐偏好', icon: 'spark' },
+  { key: 'feeds', label: '信息源与偏好', icon: 'spark' },
   { key: 'data', label: '数据与备份', icon: 'folder' },
   { key: 'about', label: '关于与更新', icon: 'spark' },
 ]
+const SECTION_ALIAS = { api: 'models', preferences: 'feeds' }
 const active = ref('appearance')
 const settingsSection = inject('settingsSection', null)
 watch(settingsSection, (v) => {
-  if (v && sections.some((s) => s.key === v)) {
-    active.value = v
+  const key = SECTION_ALIAS[v] || v
+  if (key && sections.some((s) => s.key === key)) {
+    active.value = key
     settingsSection.value = ''
   }
 }, { immediate: true })
@@ -1298,8 +1304,8 @@ onBeforeUnmount(() => {
           </div>
         </section>
 
-        <!-- API -->
-        <section v-if="active === 'api'" class="panel">
+        <!-- 云端模型（并入「模型与连接」分区） -->
+        <section v-if="active === 'models'" class="panel">
           <div class="panel-head">
             <div>
               <h3>云端模型</h3>
@@ -1481,6 +1487,20 @@ onBeforeUnmount(() => {
             </div>
             <span class="pill" :class="settings.feed_enabled ? 'ok' : ''">{{ settings.feed_enabled ? '已开启' : '已关闭' }}</span>
           </div>
+
+          <div class="row between wrap" style="margin-bottom:8px">
+            <div>
+              <div class="small" style="font-weight:700">模块显示</div>
+              <div class="small muted">关闭后侧边栏隐藏对应入口；已存数据与抓取开关不受影响。</div>
+            </div>
+          </div>
+          <div class="row wrap" style="gap:16px;margin-bottom:12px">
+            <label v-for="m in moduleDefs" :key="m.key" class="row small" style="gap:6px">
+              <input type="checkbox" :checked="modules && modules[m.key] !== false" @change="setModule && setModule(m.key, $event.target.checked)" />
+              {{ m.label }}
+            </label>
+          </div>
+          <div class="divider"></div>
 
           <div class="row wrap" style="gap:10px">
             <label class="row small" style="gap:6px"><input v-model="settings.feed_enabled" type="checkbox" /> 每天自动抓取</label>
@@ -1675,8 +1695,8 @@ onBeforeUnmount(() => {
           </ul>
         </section>
 
-        <!-- 推荐偏好 -->
-        <section v-if="active === 'preferences'" class="panel">
+        <!-- 推荐偏好（并入「信息源与偏好」分区） -->
+        <section v-if="active === 'feeds'" class="panel">
           <div class="panel-head">
             <div>
               <h3>推荐偏好</h3>
@@ -1841,6 +1861,12 @@ onBeforeUnmount(() => {
           </table>
 
           <div class="divider"></div>
+          <div class="row between wrap">
+            <div><div class="small" style="font-weight:700">夜间整合报告</div><div class="small muted">每晚整合的明细（新建 / 合并 / 连线 / 警告）。</div></div>
+            <button class="btn ghost sm" @click="navigate('reports')"><AppIcon name="file" :size="13" /> 查看报告</button>
+          </div>
+
+          <div class="divider"></div>
           <div class="panel-head" style="margin-bottom:8px">
             <div><h3>运行日志</h3><p class="panel-sub">最近 120 行，仅供排查问题。</p></div>
           </div>
@@ -1867,6 +1893,9 @@ onBeforeUnmount(() => {
               <span class="small muted">许可</span>
               <b>MIT License</b>
             </div>
+          </div>
+          <div class="row wrap" style="margin-top:14px">
+            <button class="btn sm" @click="navigate('guide')"><AppIcon name="book" :size="13" /> 功能说明</button>
           </div>
           <div class="row wrap" style="margin-top:14px">
             <button class="btn sm" :disabled="updating" @click="checkUpdate">检查更新</button>

@@ -668,6 +668,8 @@ select { cursor: pointer; }
 .accordion-head .acc-arrow { margin-left: auto; color: var(--muted); transition: transform 0.2s; }
 .accordion.open .acc-arrow { transform: rotate(180deg); }
 .accordion-body { padding: 0 20px 20px; }
+details > summary { list-style: none; cursor: pointer; }
+details > summary::-webkit-details-marker { display: none; }
 .settings-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; }
 .settings-sub { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; }
 

@@ -14,7 +14,6 @@ const focusNode = inject('focusNode', null)
 const stats = ref(null)
 const config = ref(null)
 const settings = ref({ nightly_enabled: true, nightly_time: '22:00' })
-const reminders = ref([])
 const recent = ref([])
 const loading = ref(false)
 const busy = ref('')
@@ -43,13 +42,12 @@ const typeLabel = { fact: '事实', event: '事件', person: '人物', concept: 
 async function refresh() {
   loading.value = true
   try {
-    const [st, cfg, s, rem, latest] = await Promise.all([
-      api.stats(), api.config(), api.settings(), api.todoReminders(), api.recentNodes(6),
+    const [st, cfg, s, latest] = await Promise.all([
+      api.stats(), api.config(), api.settings(), api.recentNodes(6),
     ])
     stats.value = st
     config.value = cfg
     if (s) settings.value = s
-    reminders.value = rem || []
     recent.value = latest || []
   } catch (err) {
     notify(formatError(err), 'error')
@@ -207,47 +205,47 @@ onBeforeUnmount(() => { if (clockTimer) clearInterval(clockTimer) })
           </div>
         </div>
 
-        <div class="panel">
-          <div class="panel-head">
-            <div>
-              <h3>夜间整合</h3>
-              <p class="panel-sub">处理文档、整合未处理片段，并预生成明日卡片。</p>
-            </div>
+        <details class="panel accordion">
+          <summary class="accordion-head">
+            <span>夜间整合</span>
             <span class="pill" :class="settings.nightly_enabled ? 'ok' : ''">{{ settings.nightly_enabled ? '定时开' : '定时关' }}</span>
-          </div>
-          <div class="action-list">
-            <div class="action-row">
-              <div class="action-copy">
-                <div class="action-title">立即运行</div>
-                <div class="action-desc">完整的夜间任务</div>
+          </summary>
+          <div class="accordion-body">
+            <p class="panel-sub" style="margin-top:0">处理文档、整合未处理片段，并预生成明日卡片。</p>
+            <div class="action-list">
+              <div class="action-row">
+                <div class="action-copy">
+                  <div class="action-title">立即运行</div>
+                  <div class="action-desc">完整的夜间任务</div>
+                </div>
+                <button class="btn primary sm" :disabled="!!busy" @click="runNightly(false)">
+                  {{ busy === 'nightly' ? '运行中…' : '运行' }}
+                </button>
               </div>
-              <button class="btn primary sm" :disabled="!!busy" @click="runNightly(false)">
-                {{ busy === 'nightly' ? '运行中…' : '运行' }}
-              </button>
-            </div>
-            <div class="action-row">
-              <div class="action-copy">
-                <div class="action-title">离线出题</div>
-                <div class="action-desc">只用本地模板，不调用云端</div>
+              <div class="action-row">
+                <div class="action-copy">
+                  <div class="action-title">离线出题</div>
+                  <div class="action-desc">只用本地模板，不调用云端</div>
+                </div>
+                <button class="btn sm" :disabled="!!busy" @click="runNightly(true)">离线</button>
               </div>
-              <button class="btn sm" :disabled="!!busy" @click="runNightly(true)">离线</button>
+            </div>
+            <div class="row small muted wrap" style="margin-top:12px;gap:12px">
+              <span>待处理文档 {{ stats?.pending_documents ?? 0 }}</span>
+              <span>明日卡片 {{ stats?.cards_tomorrow ?? 0 }}</span>
+              <button class="btn ghost sm" style="margin-left:auto" @click="gotoSettings('automation')">定时设置</button>
             </div>
           </div>
-          <div class="row small muted wrap" style="margin-top:12px;gap:12px">
-            <span>待处理文档 {{ stats?.pending_documents ?? 0 }}</span>
-            <span>明日卡片 {{ stats?.cards_tomorrow ?? 0 }}</span>
-            <button class="btn ghost sm" style="margin-left:auto" @click="gotoSettings('automation')">定时设置</button>
-          </div>
-        </div>
+        </details>
       </div>
     </section>
 
-    <section v-if="recent.length" class="section panel flat">
-      <div class="panel-head">
+    <details v-if="recent.length" class="panel flat">
+      <summary class="panel-head" style="cursor:pointer;margin:0">
         <div><h3>最近记忆</h3><p class="panel-sub">点一条直接进入记忆库查看与编辑。</p></div>
-        <button class="btn ghost sm" @click="navigate('memory')">全部记忆 <AppIcon name="arrow" :size="13" /></button>
-      </div>
-      <div class="recent-list">
+        <span class="small muted">展开</span>
+      </summary>
+      <div class="recent-list" style="margin-top:12px">
         <button v-for="n in recent" :key="n.id" class="recent-item" @click="openNode(n.id)">
           <span class="recent-type">{{ typeLabel[n.type] || n.type }}</span>
           <span class="recent-title">{{ n.title }}</span>
@@ -255,22 +253,9 @@ onBeforeUnmount(() => { if (clockTimer) clearInterval(clockTimer) })
           <span class="recent-meta mono">#{{ n.id }}</span>
         </button>
       </div>
-    </section>
-
-    <section v-if="reminders.length" class="section panel">
-      <div class="panel-head">
-        <div><h3>待办提醒</h3><p class="panel-sub">按截止日期排序，逾期标红。</p></div>
+      <div style="margin-top:10px">
+        <button class="btn ghost sm" @click="navigate('memory')">全部记忆 <AppIcon name="arrow" :size="13" /></button>
       </div>
-      <table class="table">
-        <thead><tr><th>截止</th><th>待办</th><th>重要度</th></tr></thead>
-        <tbody>
-          <tr v-for="item in reminders" :key="item.id">
-            <td class="mono" :style="item.due_at <= date ? 'color:var(--danger)' : 'color:var(--warn)'">{{ item.due_at }}</td>
-            <td>{{ item.title }}</td>
-            <td>{{ Number(item.importance).toFixed(2) }}</td>
-          </tr>
-        </tbody>
-      </table>
-    </section>
+    </details>
   </div>
 </template>

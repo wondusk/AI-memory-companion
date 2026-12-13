@@ -14,6 +14,7 @@ const cursor = ref(new Date(today.getFullYear(), today.getMonth(), 1))
 const days = ref({})
 const selected = ref(localDate(today))
 const dayNodes = ref([])
+const reminders = ref([])
 const loading = ref(true)
 const nodeLoading = ref(false)
 let monthSeq = 0
@@ -118,11 +119,20 @@ function openNode(n) {
   if (navigate) navigate('memory')
 }
 
+async function refreshTodos() {
+  try {
+    reminders.value = (await api.todoReminders()) || []
+  } catch {
+    reminders.value = []
+  }
+}
+
 const typeLabel = { fact: '事实', event: '事件', person: '人物', concept: '概念', todo: '待办', day: '日程' }
 
 onMounted(() => {
   loadMonth()
   loadDay(selected.value)
+  refreshTodos()
 })
 onBeforeUnmount(() => {
   monthSeq += 1
@@ -197,6 +207,23 @@ onBeforeUnmount(() => {
         </div>
       </section>
     </div>
+
+    <section v-if="reminders.length" class="section panel">
+      <div class="panel-head">
+        <div><h3>待办提醒</h3><p class="panel-sub">按截止日期排序，逾期标红；来自概览迁入的待办。</p></div>
+        <span class="pill">{{ reminders.length }} 项</span>
+      </div>
+      <table class="table">
+        <thead><tr><th>截止</th><th>待办</th><th>重要度</th></tr></thead>
+        <tbody>
+          <tr v-for="item in reminders" :key="item.id">
+            <td class="mono" :style="item.due_at <= selected ? 'color:var(--danger)' : 'color:var(--warn)'">{{ item.due_at }}</td>
+            <td>{{ item.title }}</td>
+            <td>{{ Number(item.importance).toFixed(2) }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
   </div>
 </template>
 
