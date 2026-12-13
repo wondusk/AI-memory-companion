@@ -2,14 +2,22 @@
 
 package updater
 
-// Authenticode（WinVerifyTrust）校验：确认下载到的安装包确实由我们签名。
+// Authenticode（WinVerifyTrust）校验：确认下载到的安装包带有受系统信任的签名。
 //
 // 为什么需要它：更新器目前的信任根是「GitHub API 返回的 sha256」。仓库账号（或
 // Release 权限）被攻陷时，攻击者可以同时替换二进制与 digest，校验发现不了。
-// 签名验证把信任根换成「发布证书私钥」，两者不在同一个系统里。
+// 签名验证把信任根换成「受信任 CA 签发的证书」，与 GitHub 不在同一个系统里。
+//
+// 当前实现的边界（不要高估它）：
+//   - 没有做发布者 pinning（winTrustFileInfo.pgKnownSubject 留空），所以任何系统
+//     根库 CA 签发的完好签名都会通过，而不只是我们自己的发布证书；
+//   - wtdRevokeNone 不查吊销，已被吊销的证书仍然通过；
+//   - AMC_REQUIRE_SIGNATURE 默认关闭，签名失败只记 Warn（见 updater.go）。
+//
+// 要真正做到「只信任我们的发布证书」，需要先有发布证书，再填 pgKnownSubject 并
+// 打开吊销检查。在此之前，这道闸只能挡住「完全没签名」的替换包。
 
 import (
-	"errors"
 	"fmt"
 	"unsafe"
 
@@ -58,9 +66,6 @@ type winTrustData struct {
 	dwUIContext         uint32
 	pSignatureSettings  uintptr
 }
-
-// ErrUnsigned 表示文件没有 Authenticode 签名。
-var ErrUnsigned = errors.New("文件未签名")
 
 // VerifySignature 校验文件的 Authenticode 签名链是否可信。
 // 返回 (true, nil) 表示签名有效；(false, nil) 表示未签名或签名不可信。

@@ -313,10 +313,15 @@ func Mask(text string, knownNames []string, existing map[string]string) (string,
 	text = replaceWithBoundary(text, ipv4Re, func(m string) string {
 		return placeholder("phone", m)
 	})
-	// 机构/地址启发式脱敏（非 NER，仅前后缀规则，可能有误报/漏报）。
-	text = orgAddrRe.ReplaceAllStringFunc(text, func(m string) string {
-		return placeholder("unknown", m)
-	})
+	// 机构/地址启发式脱敏（orgAddrRe）只在 ScrubPII（日志）里做，这里刻意不做。
+	//
+	// 原因：它的前缀是 \p{Han}{2,}，任意两个汉字都能凑成匹配，误报率极高——
+	// 「我的手机号」「订单号」「微信号」「车牌号」「招商银行」「超市」「马路」「思路」
+	// 「地区」「节省」都会被换成 [未知N]。写进记忆正文就是永久损坏用户数据，
+	// 而它真正想拦的地址/机构并不是身份标识符（姓名、手机号、证件号才是），
+	// 保护收益远低于误报代价。日志里过度脱敏只是难看，不会丢数据，所以保留。
+	//
+	// 真正的地址/机构脱敏需要中文 NER，见上方 knownNames 说明。
 	return text, found
 }
 

@@ -116,23 +116,40 @@ func New(cfg config.LLMConfig) *Client {
 	return &Client{
 		Config: cfg,
 		HTTP: &http.Client{
-			Timeout: timeout,
-			// 防 API Key 泄露：拒绝跨主机重定向（默认只剥离 Authorization/Cookie，
-			// 自定义的 x-api-key 会被原样转发到重定向目标）。
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return fmt.Errorf("重定向次数过多")
-				}
-				if len(via) > 0 && req.URL.Hostname() != via[0].URL.Hostname() {
-					return fmt.Errorf("拒绝跨主机重定向（防止 API Key 被转发）")
-				}
-				return nil
-			},
+			Timeout:       timeout,
+			CheckRedirect: sameOriginRedirect,
 		},
 		Retries: 2,
 		Backoff: 1500 * time.Millisecond,
 		usage:   &usageCounters{},
 	}
+}
+
+// sameOriginRedirect 是 http.Client.CheckRedirect 的策略：只允许同源重定向。
+// via[0] 是原始请求，req 是即将发出的重定向请求。
+//
+// 为什么需要：Go 默认只剥离 Authorization/Cookie，自定义的 x-api-key 头会被
+// 原样转发到重定向目标。必须同时比较 scheme、主机、端口——
+// 只比 Hostname() 会漏掉两条泄露路径：
+//  1. https → http 降级：主机名相同就放行，API Key 明文上线；
+//  2. 同主机换端口：Key 被转发到本机上的另一个服务。
+//
+// 抽成包级函数是为了能直接单测（httptest 无法构造"同主机同端口不同 scheme"）。
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return fmt.Errorf("重定向次数过多")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	from, to := via[0].URL, req.URL
+	if !strings.EqualFold(to.Scheme, from.Scheme) {
+		return fmt.Errorf("拒绝协议降级重定向（防止 API Key 明文传输）")
+	}
+	if !strings.EqualFold(to.Hostname(), from.Hostname()) || to.Port() != from.Port() {
+		return fmt.Errorf("拒绝跨主机重定向（防止 API Key 被转发）")
+	}
+	return nil
 }
 
 type message struct {

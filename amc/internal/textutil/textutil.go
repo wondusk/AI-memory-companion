@@ -136,7 +136,13 @@ func SplitText(text string, maxChars int) []string {
 // span 是 rune 切片上的半开区间。
 type span struct{ start, end int }
 
-// paragraphSpans 找出以空行分隔的段落区间（等价于旧实现里的 \n\s*\n 切分）。
+// paragraphSpans 找出以空行分隔的段落区间。
+//
+// 判定规则等价于旧实现里的 \n\s*\n：换行之后只允许夹水平空白，再出现一个换行才算段落边界。
+//
+// 这里必须用 isSpaceRune 而不是 isBlankRune：后者把 '\n' 也算空白，会让下面的 j 循环
+// 把第二个换行一起吃掉，于是 runes[j] != '\n' 恒真、continue 永远执行，
+// append 与 start = k 全部变成死代码，整篇文档只返回一个区间（段落切分被静默禁用）。
 func paragraphSpans(runes []rune) []span {
 	out := make([]span, 0, 8)
 	start := 0
@@ -145,13 +151,15 @@ func paragraphSpans(runes []rune) []span {
 			continue
 		}
 		j := i + 1
-		for j < len(runes) && isBlankRune(runes[j]) {
+		// 只跳水平空白：遇到 '\n' 必须停下，那是段落边界的第二个换行。
+		for j < len(runes) && isSpaceRune(runes[j]) {
 			j++
 		}
 		if j >= len(runes) || runes[j] != '\n' {
 			continue
 		}
 		out = append(out, span{start, i})
+		// 边界之后把整段空白（含连续换行）都吃掉，让下一段从正文开始。
 		k := j + 1
 		for k < len(runes) && isBlankRune(runes[k]) {
 			k++
@@ -165,8 +173,14 @@ func paragraphSpans(runes []rune) []span {
 	return out
 }
 
+// isSpaceRune 判断水平空白（不含换行）。段落边界判定专用。
+func isSpaceRune(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\r'
+}
+
+// isBlankRune 判断任意空白（含换行）。首尾修剪与边界后跳空专用。
 func isBlankRune(r rune) bool {
-	return r == ' ' || r == '\t' || r == '\r' || r == '\n'
+	return isSpaceRune(r) || r == '\n'
 }
 
 // trimRunes 去掉首尾空白（返回原切片的子切片，不复制）。

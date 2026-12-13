@@ -31,7 +31,9 @@
 - **M-2/M-1 的信任模型**：本地引擎包没有上游签名可验，`SHA256SUMS` 只能防「传错了/被换过」，防不了「用户主动装了个恶意引擎」。已用原生确认框 + 记录 `exe_sha256` 把风险显式化，最终仍需产品决定是否只允许官方源。
 - **更新签名**：代码已支持 WinVerifyTrust，但仓库里**还没有发布证书**，`AMC_REQUIRE_SIGNATURE` 默认关闭（否则现有未签名版本无法自动更新）。配置 `SIGN_PFX_BASE64` 走完一个签名版本后，建议把默认值改为强制。
 - **M-2 数据库加密**：见下方「第一轮」——仍是明文 SQLite + `icacls` 收紧；SQLCipher 变体需要 CGO 工具链构建。
-- **中文 NER**：`orgAddrRe` 是前后缀启发式，会误报（例如「是我的号」被当成地址）也会漏报；完整覆盖仍需离线中文 NER 模型。
+- **中文 NER**：`orgAddrRe` 是前后缀启发式，误报极严重（「我的手机号」「订单号」「微信号」
+  「车牌号」「招商银行」「超市」「马路」「思路」都会被命中），漏报也多。**已从 `privacy.Mask`
+  （记忆正文）移除**，只保留在 `ScrubPII`（日志，过度脱敏无害）。完整覆盖仍需离线中文 NER 模型。
 - **D-1 微信/QQ 读内存取 key**：产品核心能力，已加固（只读、不注入、密钥不落盘、临时目录 `icacls` 收紧、需高风险二次确认），能力本身保留。
 - **`[L人物N]` 的可见性**：文本自带的占位符现在会带 `L` 前缀，属于「消歧优先于可读性」的取舍。
 - **测试注意**：`internal/usage::TestRecordAndDaily` 为日期相关历史测试（硬编码 2026-12-01 超出 `Daily(7)` 窗口），非安全改动引入。
@@ -41,7 +43,9 @@
 - **N-3 兴趣画像隐私**：`feed/score.go`、`feed/hotlist.go` 不再把记忆标题/摘要发云端（`recent_memories` 置空，仅用主题词）。
 - **N-13 备份一致性**：`internal/backup` 改用 `VACUUM INTO` 生成单事务快照再打包，替代「丢弃 checkpoint 结果 + 裸拷贝主库」。
 - **N-15 夜间互斥**：`App.runNightlyMode` 用 `nightlyMu.TryLock()` 串行化，防多入口并发重复节点/重复烧钱。
-- **N-21**：`newestBackup` 同时识别 `.zip` 与 `.amcbackup`，避免启用加密备份后“每日一份”判定失效。
+- **N-21**：`newestBackup` 同时识别 `.zip` 与 `.amcbackup`，避免启用加密备份后"每日一份"判定失效。
+  注意该分支当前不会触发：`backup.CreateAutoEncrypted` **没有任何调用点**，自动备份仍是明文版
+  `CreateAuto`（`app.go` 里唯一调用）。接线需要产品决定备份口令存哪（不能复用本机 DPAPI key）。
 - **N-22**：CI 增加 `go test -race ./...` 竞态门禁。
 - **N-30**：Vosk 模型下载加 200MB 上限。
 - **N-32**：热榜抓取加 `validatePublicURL` + 重定向校验（与 feed 一致）。
@@ -80,5 +84,7 @@ N-14 恢复流程锁探测、N-16 LLM 每日费用硬上限（需产品定阈值
 
 - Go 依赖：`github.com/andybalholm/brotli v1.2.7`、`github.com/klauspost/compress v1.20.2`（已避开 GO-2026-6888 / GO-2026-6865）。
 - 标准库：`govulncheck` 显示修复在 **go1.27.5**（1.27.0 有 14 项 net/http、crypto/tls、encoding/json 等 CVE），CI 与 release 均固定 `1.27.5`。
-- 门禁：CI 跑 `go vet`、`go test`、`govulncheck`、`pip-audit`、`npm audit`（前端）、`npm run e2e`。
+- 门禁：`ci.yml` 跑 `go vet`、`go test`、`go test -race`、`govulncheck`、`pip-audit` 与 `e2e`。
+  **没有 `npm audit`**（前端依赖漏洞无门禁）。**`release-build.yml`（`push: tags: v*`）不跑任何
+  测试或审计步骤**，打 tag 会绕过上面全部闸门直接发版。
 - 构建期第三方产物：Vosk 模型与 4 个 DLL 均固定 SHA256 并逐条核对（`.github/vosk-dlls.sha256`、`.github/requirements-vosk.txt`）。
