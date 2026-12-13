@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"amc/internal/config"
+	"amc/internal/logging"
 	"amc/internal/securefs"
 )
 
@@ -148,10 +150,18 @@ var schemaStatements = []string{
 
 // Connect 打开数据库、设置 pragma 并执行幂等初始化。
 func Connect(path string) (*sql.DB, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	securefs.LockDownDir(filepath.Dir(path))
+	// 只加固应用自己的目录。MEMORY_DB 可以指向任意位置（用户把库放在 Documents、
+	// 甚至放在某个同步盘里），那时 LockDownDir 会把那个无关目录的继承权限整个拆掉，
+	// 顺带把用户已有的其他文件也一起收紧——破坏性远大于收益，所以这里只记警告。
+	if securefs.IsUnder(config.RootDir(), dir) {
+		securefs.LockDownDir(dir)
+	} else {
+		logging.Warn("数据库不在应用目录内（%s），跳过目录权限收紧；请自行确认该目录的访问控制", dir)
+	}
 	// busy_timeout / foreign_keys 必须对每个连接生效，写在 DSN 里。
 	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 	db, err := sql.Open(sqlDriverName, sqlcipherDSN(path, dsn))
@@ -458,9 +468,20 @@ func migrateV10ToV11(db *sql.DB) error {
 }
 
 func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {
-	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	exists, err := columnExists(db, table, column)
 	if err != nil {
 		return err
+	}
+	if exists {
+		return nil
+	}
+	return addColumn(db, table, column, ddl)
+}
+
+func columnExists(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return false, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -469,16 +490,26 @@ func addColumnIfMissing(db *sql.DB, table, column, ddl string) error {
 		var notnull, pk int
 		var dflt sql.NullString
 		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
-			return err
+			return false, err
 		}
 		if name == column {
-			return nil
+			return true, nil
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return err
+	return false, rows.Err()
+}
+
+// addColumn 执行 ALTER TABLE … ADD COLUMN，并容忍「列已经在了」。
+//
+// 「查 PRAGMA → ALTER」之间存在 TOCTOU：CLI 与 GUI 同时启动、或两个进程各开一次库
+// 时，两边都会看到「列不存在」然后都去 ALTER，后者必然报 "duplicate column name"。
+// 那是幂等迁移里唯一会真的并发撞车的一步，把它当成成功即可（列已经在了，
+// 结果与我们的意图完全一致）；其余错误照常上抛，不能一并吞掉。
+func addColumn(db *sql.DB, table, column, ddl string) error {
+	_, err := db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + ddl)
+	if err != nil && strings.Contains(strings.ToLower(err.Error()), "duplicate column name") {
+		return nil
 	}
-	_, err = db.Exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + ddl)
 	return err
 }
 

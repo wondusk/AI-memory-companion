@@ -14,6 +14,7 @@ import (
 
 	"amc/internal/graph"
 	"amc/internal/llm"
+	"amc/internal/logging"
 	"amc/internal/privacy"
 	"amc/internal/review"
 )
@@ -220,12 +221,12 @@ func generateWithLLM(client *llm.Client, nodes []DueNode) (map[int64]generatedCa
 	cards := make([]map[string]any, 0, len(nodes))
 	for _, n := range nodes {
 		cards = append(cards, map[string]any{
-			"node_id":              n.NodeID,
-			"node_type":            n.Type,
-			"suggested_card_type":  CardTypeFor(n.Step),
-			"title":                n.Title,
-			"content":              n.Content,
-			"step":                 n.Step,
+			"node_id":             n.NodeID,
+			"node_type":           n.Type,
+			"suggested_card_type": CardTypeFor(n.Step),
+			"title":               n.Title,
+			"content":             n.Content,
+			"step":                n.Step,
 		})
 	}
 	body, _ := json.MarshalIndent(map[string]any{"cards": cards}, "", "  ")
@@ -411,23 +412,52 @@ func GetTodayQueue(db *sql.DB, client *llm.Client, today time.Time, limit int, u
 	}
 	generated := map[int64]generatedCard{}
 	if client != nil && len(missing) > 0 {
-		generated, _ = generateWithLLM(client, missing)
+		var genErr error
+		generated, genErr = generateWithLLM(client, missing)
+		if genErr != nil {
+			// N-17：过去这里是 `generated, _ = …`，云端失败被完全吞掉——用户只会看到
+			// 一张本地模板卡，既不知道出题失败过，也无从排查（API key 失效、欠费、
+			// 超时都长这样）。
+			logging.Warn("桌宠补卡：云端出题失败，改用本地模板：%v", genErr)
+			generated = map[int64]generatedCard{}
+		}
 		// N-17：把本次新生成的卡片写回 daily_card，避免每次进桌宠都重跑一轮出题。
+		//
+		// 写入必须是一个事务：原来逐条 `DELETE` + `INSERT` 且两个错误都丢掉，
+		// 失败时会留下「删了没插」的空档——那张卡下次进桌宠又要重新出题，
+		// 而 content_hash 已经对不上，缓存等于半永久失效。
 		dateStr := today.Format("2006-01-02")
 		nowStr := time.Now().Format(time.RFC3339)
-		for _, node := range missing {
-			gen, ok := generated[node.NodeID]
-			var cardType, question, answer, source string
-			if ok {
-				cardType, question, answer, source = gen.cardType, gen.question, gen.answer, "llm"
-			} else {
-				cardType, question, answer = fallbackCard(node)
-				source = "local"
+		tx, txErr := db.Begin()
+		if txErr != nil {
+			logging.Warn("桌宠补卡：写入缓存失败（%v），本次仍从内存返回卡片", txErr)
+		} else {
+			writeErr := func() error {
+				for _, node := range missing {
+					gen, ok := generated[node.NodeID]
+					var cardType, question, answer, source string
+					if ok {
+						cardType, question, answer, source = gen.cardType, gen.question, gen.answer, "llm"
+					} else {
+						cardType, question, answer = fallbackCard(node)
+						source = "local"
+					}
+					if _, err := tx.Exec("DELETE FROM daily_card WHERE review_date=? AND node_id=?", dateStr, node.NodeID); err != nil {
+						return fmt.Errorf("删除旧卡（node %d）: %w", node.NodeID, err)
+					}
+					if _, err := tx.Exec(`INSERT INTO daily_card(review_date, node_id, card_type, question, answer, step, content_hash, source, created_at)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+						dateStr, node.NodeID, cardType, question, answer, node.Step, contentHash(node), source, nowStr); err != nil {
+						return fmt.Errorf("写入新卡（node %d）: %w", node.NodeID, err)
+					}
+				}
+				return tx.Commit()
+			}()
+			if writeErr != nil {
+				_ = tx.Rollback()
+				// 缓存写不进去不影响本次展示：卡片已经算出来了，照常返回给用户。
+				logging.Warn("桌宠补卡：写入缓存失败，已回滚（%v）；本次仍从内存返回卡片", writeErr)
 			}
-			_, _ = db.Exec("DELETE FROM daily_card WHERE review_date=? AND node_id=?", dateStr, node.NodeID)
-			_, _ = db.Exec(`INSERT INTO daily_card(review_date, node_id, card_type, question, answer, step, content_hash, source, created_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-				dateStr, node.NodeID, cardType, question, answer, node.Step, contentHash(node), source, nowStr)
 		}
 	}
 	cards := make([]Card, 0, len(due))

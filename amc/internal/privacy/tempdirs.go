@@ -57,7 +57,11 @@ func CleanStaleDumpsIn(dir string, prefixes ...string) int {
 		}
 		pid, perr := strconv.Atoi(pidPart)
 		if dash > 0 && perr == nil && pid > 0 {
-			if processAlive(uint32(pid)) {
+			info, ierr := e.Info()
+			if ierr != nil {
+				continue // 读不到时间就不删，宁可多留一天
+			}
+			if processOwnsDump(uint32(pid), info.ModTime()) {
 				continue
 			}
 		} else {
@@ -73,11 +77,25 @@ func CleanStaleDumpsIn(dir string, prefixes ...string) int {
 	return removed
 }
 
-func processAlive(pid uint32) bool {
+// processOwnsDump 判断 pid 对应的进程是否**就是**创建这个转储目录的那个进程。
+//
+// 只看「进程还在不在」是不够的：Windows 的 PID 会被复用。一个早已崩溃的实例留下
+// amc-qqdump-1234-…，之后任何进程拿到 1234 这个 PID，这份明文数据库副本就会被
+// 永久保留——旧实现正是这样把残留明文留在了磁盘上。
+//
+// 判定规则：进程存活 **且** 进程的创建时间不晚于目录的修改时间。目录是在进程启动
+// 之后由它创建的，所以「进程创建时间 > 目录时间」只可能意味着 PID 已被别的进程复用。
+// 取不到进程时间（权限不足等）时一律保守保留，宁可多留一天也不误删正在使用的目录。
+func processOwnsDump(pid uint32, dirMod time.Time) bool {
 	h, err := windows.OpenProcess(procQueryLimited, false, pid)
-	if err == nil {
-		_ = windows.CloseHandle(h)
+	if err != nil {
+		// 进程已退出 → 可以删；只是没权限打开（多半是系统进程）→ 保守保留。
+		return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	}
+	defer windows.CloseHandle(h)
+	var creation, exit, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err != nil {
 		return true
 	}
-	return errors.Is(err, windows.ERROR_ACCESS_DENIED)
+	return creation.Nanoseconds() <= dirMod.UnixNano()
 }

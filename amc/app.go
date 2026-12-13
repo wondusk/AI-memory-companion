@@ -87,6 +87,10 @@ type App struct {
 	reminderSeen   map[string]string
 	db             *sql.DB
 	connectDB      func(string) (*sql.DB, error)
+	// createBackup / replaceDB 是恢复流程的两个可注入点，测试用它确定性地
+	// 制造「恢复前备份失败」和「替换数据库失败」，产品代码里是 backup.Create / os.Rename。
+	createBackup func(*sql.DB, string, string) (backup.Result, error)
+	replaceDB    func(oldPath, newPath string) error
 	client         *llm.Client
 	chat           *memory.ChatAgent
 	ocrEngine      *ocr.Engine
@@ -164,6 +168,8 @@ func NewApp() *App {
 	return &App{
 		ctxReady:      make(chan struct{}),
 		connectDB:     store.Connect,
+		createBackup:  backup.Create,
+		replaceDB:     os.Rename,
 		embedder:      embed.NewManager(),
 		captureStatus: CaptureStatus{Backend: "local"},
 		shutdown:      make(chan struct{}),
@@ -3153,12 +3159,22 @@ func (a *App) restoreFromBackup(path, passphrase string) (RestoreResult, error) 
 	backupPath := ""
 	warning := ""
 	if db != nil {
-		if res, err := backup.Create(db, config.RootDir(), config.DBPath()); err == nil {
-			backupPath = res.Path
-		} else {
-			warning = "恢复前自动备份失败：" + err.Error()
-			logging.Warn("恢复前自动备份失败：%v", err)
+		create := a.createBackup
+		if create == nil {
+			create = backup.Create
 		}
+		res, err := create(db, config.RootDir(), config.DBPath())
+		if err != nil {
+			// 恢复前备份失败必须**中止**，而不是带着警告继续：旧库马上会被整个替换掉，
+			// 没有备份就等于没有退路。界面过去只在替换完成之后才显示 warning，
+			// 用户看到那句提示时数据已经没了。
+			logging.Error("恢复前自动备份失败，已中止恢复：%v", err)
+			return RestoreResult{}, fmt.Errorf("恢复前自动备份失败，已中止（%v）；数据库未被改动", err)
+		}
+		backupPath = res.Path
+	} else {
+		warning = "当前没有已打开的数据库，未做恢复前备份"
+		logging.Warn("恢复前没有已打开的数据库，跳过自动备份")
 	}
 	a.StopCapture()
 	a.StopAudio()
@@ -3185,7 +3201,15 @@ func (a *App) restoreFromBackup(path, passphrase string) (RestoreResult, error) 
 	a.db = nil
 	a.mu.Unlock()
 	if db != nil {
-		_ = db.Close()
+		// Close 失败不能忽略：连接池没关干净时文件仍被占用，接下来的重命名要么失败、
+		// 要么把还在写的旧库挪走。这里直接中止并把原库重新打开。
+		if err := db.Close(); err != nil {
+			logging.Error("恢复前关闭数据库失败：%v", err)
+			if initErr := a.initLocked(); initErr != nil {
+				logging.Error("恢复中止且重新打开原库失败：%v", initErr)
+			}
+			return RestoreResult{}, fmt.Errorf("恢复前关闭数据库失败（%v），已中止", err)
+		}
 	}
 	dbPath := config.DBPath()
 	releaseLock, lerr := lockDBExclusive(dbPath)
@@ -3196,16 +3220,80 @@ func (a *App) restoreFromBackup(path, passphrase string) (RestoreResult, error) 
 		return RestoreResult{}, fmt.Errorf("数据库仍被其它进程占用，无法安全恢复：%w", lerr)
 	}
 	defer releaseLock()
-	_ = os.Remove(dbPath + "-wal")
-	_ = os.Remove(dbPath + "-shm")
-	if err := os.Rename(tmp, dbPath); err != nil {
+
+	// 旧库的三件套（主库、-wal、-shm）先**挪走**而不是删除。
+	//
+	// 过去的实现直接 os.Remove(-wal)/os.Remove(-shm) 再 os.Rename(tmp, dbPath)：
+	// 一旦重命名失败（目标被占用、跨卷、权限……），用户就只剩下一个丢掉全部
+	// 未 checkpoint 事务的主库——恢复没成功，数据反而少了。挪走 + 失败回滚
+	// 才是可逆的；全部成功后再清理挪走的副本。
+	stamp := time.Now().Format("20060102-150405")
+	type movedFile struct{ from, to string }
+	var moved []movedFile
+	moveAside := func(suffix string) error {
+		src := dbPath + suffix
+		if _, err := os.Stat(src); err != nil {
+			return nil // 不存在就跳过（主库可能从未创建）
+		}
+		dst := src + ".restore-old-" + stamp
+		if err := os.Rename(src, dst); err != nil {
+			return err
+		}
+		moved = append(moved, movedFile{from: src, to: dst})
+		return nil
+	}
+	rollback := func() {
+		// 逆序挪回，保证 -shm/-wal 回到主库旁边。
+		for i := len(moved) - 1; i >= 0; i-- {
+			m := moved[i]
+			if err := os.Rename(m.to, m.from); err != nil {
+				logging.Error("回滚失败：无法把 %s 挪回 %s：%v", m.to, m.from, err)
+			}
+		}
+		moved = nil
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := moveAside(suffix); err != nil {
+			logging.Error("恢复失败：无法挪开旧库文件 %s：%v", dbPath+suffix, err)
+			rollback()
+			if initErr := a.initLocked(); initErr != nil {
+				logging.Error("恢复失败且重新打开原库失败：%v", initErr)
+			}
+			return RestoreResult{}, fmt.Errorf("替换数据库失败（无法挪开旧库）: %w", err)
+		}
+	}
+
+	replace := a.replaceDB
+	if replace == nil {
+		replace = os.Rename
+	}
+	if err := replace(tmp, dbPath); err != nil {
+		rollback()
 		if initErr := a.initLocked(); initErr != nil {
 			logging.Error("恢复失败且重新打开原库失败：%v", initErr)
 		}
 		return RestoreResult{}, fmt.Errorf("替换数据库失败: %w", err)
 	}
 	if err := a.initLocked(); err != nil {
-		return RestoreResult{}, fmt.Errorf("恢复后打开数据库失败: %w", err)
+		// 新库打不开（备份本身损坏、或与当前 schema 不兼容）：把旧库原样放回去，
+		// 应用继续用原来的数据，而不是留下一个谁也打不开的库。
+		logging.Error("恢复后打开数据库失败，回滚到原库：%v", err)
+		for _, suffix := range []string{"-wal", "-shm"} {
+			_ = os.Remove(dbPath + suffix)
+		}
+		_ = os.Remove(dbPath)
+		rollback()
+		if initErr := a.initLocked(); initErr != nil {
+			logging.Error("回滚后重新打开原库失败：%v", initErr)
+			return RestoreResult{}, fmt.Errorf("恢复失败（%v），且回滚后原库无法打开：%v", err, initErr)
+		}
+		return RestoreResult{}, fmt.Errorf("恢复失败（%v），已回滚到恢复前的数据库", err)
+	}
+	// 一切就绪，旧库副本才允许清理。
+	for _, m := range moved {
+		if err := os.Remove(m.to); err != nil {
+			logging.Warn("清理旧库副本 %s 失败（可手动删除）：%v", m.to, err)
+		}
 	}
 	a.invalidateVectorCache()
 	memory.InvalidateSearchCache()
