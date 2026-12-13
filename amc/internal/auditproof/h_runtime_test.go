@@ -196,3 +196,60 @@ func itoa(v int) string {
 	}
 	return string(b)
 }
+
+// execCmd 匹配 exec.Command( 调用点。
+var execCmd = regexp.MustCompile(`exec\.Command\(`)
+
+// TestChildProcessesUseSanitizedEnv 任何非测试文件里的 exec.Command 都必须在
+// 紧随其后（同一语句块内）设置 `Env = procenv.From(...)`。
+//
+// 背景：procenv 用白名单裁剪子进程环境，避免 API Key 被 OCR 引擎、llama-server、
+// PowerShell 之类的第三方进程读到（N-24）。这条规则过去只靠 SECURITY-NOTES.md 里
+// 的一句「全部 exec.Command 都设了 cmd.Env」——而实际漏了 taskkill 与 icacls 两个
+// 调用点。文档承诺与代码不一致时，审计者只能逐个文件去数。
+func TestChildProcessesUseSanitizedEnv(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bad []string
+	err = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			if info.Name() == "node_modules" || strings.HasPrefix(info.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		src := string(data)
+		for _, m := range execCmd.FindAllStringIndex(src, -1) {
+			// 取调用点之后的一小段：Env 赋值就在下一两行。
+			end := m[1] + 300
+			if end > len(src) {
+				end = len(src)
+			}
+			if strings.Contains(src[m[1]:end], "procenv.From(") {
+				continue
+			}
+			line := 1 + strings.Count(src[:m[0]], "\n")
+			bad = append(bad, path+":"+itoa(line))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bad) > 0 {
+		t.Errorf("发现 %d 处未净化环境的 exec.Command（应设 Env = procenv.From(os.Environ())）：\n%s",
+			len(bad), strings.Join(bad, "\n"))
+	}
+}

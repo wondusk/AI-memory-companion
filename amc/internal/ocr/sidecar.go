@@ -394,6 +394,9 @@ func (e *Engine) closeLocked() {
 	pid := e.cmd.Process.Pid
 	_ = e.cmd.Process.Kill()
 	kill := exec.Command("taskkill", "/PID", fmt.Sprint(pid), "/T", "/F")
+	// 与其它子进程一致地净化环境：taskkill 用不到 API Key，
+	// 但「所有子进程都不继承密钥」这条规则不留例外，否则下次新增调用点时又会漏。
+	kill.Env = procenv.From(os.Environ())
 	kill.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	_ = kill.Run()
 	_ = e.cmd.Wait()

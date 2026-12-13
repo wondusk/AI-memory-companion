@@ -253,6 +253,13 @@ func extractDatabaseFromZip(zipPath, dest string) error {
 	if entry == nil {
 		return fmt.Errorf("备份里没有 memory.db")
 	}
+	// 这里可以只信头部声明的 UncompressedSize64，是因为 Go 的 archive/zip 自己会强制
+	// 执行它：`checksumReader.Read` 在已读字节数超过声明值时直接返回 ErrFormat，
+	// 所以「把声明值伪造成很小、实际解出很多」的攻击拿不到超出声明值的字节。
+	//
+	// 但这个保证来自标准库而不是本函数：一旦有人把这里换成别的 zip 读取方式
+	// （或者标准库放宽了校验），这道检查就只剩「快速失败」的作用，挡不住炸弹。
+	// `extract_internal_test.go` 用伪造头部的包把这条依赖钉住。
 	if entry.UncompressedSize64 > 512<<20 {
 		return fmt.Errorf("备份内 memory.db 解压后过大，已拒绝（防解压炸弹）")
 	}

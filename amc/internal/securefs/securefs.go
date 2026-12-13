@@ -8,6 +8,7 @@ package securefs
 import (
 	"fmt"
 	"io/fs"
+	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"strings"
 
 	"amc/internal/logging"
+	"amc/internal/procenv"
 )
 
 // 内置主体的 SID：用 SID 而不是本地化显示名（中文系统里「Administrators」
@@ -97,8 +99,13 @@ func LockDownDir(dir string) {
 
 // icacls 执行一次 icacls；失败时把命令输出带上，方便定位（中文系统输出是 GBK，
 // 这里不转码，日志里看到乱码也能凭路径判断）。
+//
+// 环境变量按 procenv 白名单裁剪：icacls 是系统工具，用不到 API Key，
+// 「子进程不继承密钥」这条规则不留例外。
 func icacls(args ...string) error {
-	out, err := exec.Command("icacls", args...).CombinedOutput()
+	cmd := exec.Command("icacls", args...)
+	cmd.Env = procenv.From(os.Environ())
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("icacls %s：%v；%s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
 	}

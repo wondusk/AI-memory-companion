@@ -166,6 +166,34 @@ jobs:
           powershell -ExecutionPolicy Bypass -File amc/packaging/build-embedded.ps1 2>&1 | Tee-Object -FilePath build.log
           if ($LASTEXITCODE -ne 0) { throw "build-embedded failed" }
 
+      # 签名必须在打包**之前**做：portable zip 与 NSIS 安装包都直接收 build/bin/amc.exe。
+      # 过去只在最后对 amc/dist/*.exe（也就是 Setup 外壳）签名，于是 zip 里的 amc.exe
+      # 与安装后落盘的 amc.exe 全是未签名的——SmartScreen 照样拦截，而且「已签名的
+      # 安装程序」根本无法证明包内 exe 没被替换，签名的意义被削掉一大半。
+      - name: Sign app exe（可选：配置 SIGN_PFX_BASE64 / SIGN_PFX_PASSWORD）
+        if: env.SIGN_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP "sign.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+                      Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -Last 1
+          if (-not $signtool) { throw "signtool.exe not found (install Windows SDK)" }
+          $exe = "amc/build/bin/amc.exe"
+          & $signtool.FullName sign /fd SHA256 /f $pfx /p $env:SIGN_PFX_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $exe
+          if ($LASTEXITCODE -ne 0) { throw "sign failed: amc.exe" }
+          & $signtool.FullName verify /pa /all $exe
+          if ($LASTEXITCODE -ne 0) { throw "verify failed: amc.exe" }
+          Remove-Item $pfx -Force
+
+      # 未配置证书时不能静默跳过：这次发布的产物没有任何签名，用户与审计者都应当
+      # 在运行页面上直接看到，而不是以为「CI 跑绿了就是签过名的」。
+      - name: Warn when unsigned（未配置签名证书）
+        if: env.SIGN_PFX_BASE64 == ''
+        shell: pwsh
+        run: |
+          Write-Host "::warning::未配置 SIGN_PFX_BASE64/SIGN_PFX_PASSWORD：本次发布的 amc.exe 与安装程序均未签名，Windows SmartScreen 会拦截，且安装包的签名无法证明包内 exe 未被替换。"
+
       - name: Package portable zip
         shell: pwsh
         run: |
@@ -178,7 +206,7 @@ jobs:
           powershell -ExecutionPolicy Bypass -File amc/packaging/build-installer.ps1 -SkipBuild 2>&1 | Tee-Object -FilePath build.log -Append
           if ($LASTEXITCODE -ne 0) { throw "installer failed" }
 
-      - name: Sign installers（可选：配置 SIGN_PFX_BASE64 / SIGN_PFX_PASSWORD）
+      - name: Sign installer（可选：配置 SIGN_PFX_BASE64 / SIGN_PFX_PASSWORD）
         if: env.SIGN_PFX_BASE64 != ''
         shell: pwsh
         run: |
@@ -193,6 +221,9 @@ jobs:
             & $signtool.FullName verify /pa /all $_.FullName
             if ($LASTEXITCODE -ne 0) { throw "verify failed: $($_.Name)" }
           }
+          # 打包后的 amc.exe 必须仍然带签名（zip 与安装包都是从这里取的）。
+          & $signtool.FullName verify /pa /all amc/build/bin/amc.exe
+          if ($LASTEXITCODE -ne 0) { throw "verify failed: build/bin/amc.exe（打包后签名丢失）" }
           Remove-Item $pfx -Force
 
       - name: Show outputs
