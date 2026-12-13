@@ -303,8 +303,14 @@ func toOpenAIMessages(system string, msgs []ToolMessage) []oaMessage {
 }
 
 func (c *Client) oaPost(payload []byte, endpoint string) ([]byte, int, error) {
+	if err := c.checkBudget(); err != nil {
+		return nil, 0, err
+	}
 	var lastErr error
 	for attempt := 0; attempt <= c.Retries; attempt++ {
+		if err := c.checkBudget(); err != nil {
+			return nil, 0, err
+		}
 		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(payload))
 		if err != nil {
 			return nil, 0, err

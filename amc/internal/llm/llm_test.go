@@ -2,9 +2,16 @@ package llm
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
+
+	"amc/internal/config"
 )
 
 // TestSameOriginRedirect 锁住同源重定向策略：scheme、主机、端口三者都必须一致。
@@ -97,3 +104,63 @@ func TestReadResponseRejectsOversize(t *testing.T) {
 		t.Fatalf("正常响应不应报错: %v", err)
 	}
 }
+
+// TestClientBlocksWhenBudgetExceeded 每日上限命中时：一次请求都不发、也不重试。
+//
+// 这是 N-16 的核心——上限要挡住的是失控循环，所以超限后绝不能再发一次请求去试。
+func TestClientBlocksWhenBudgetExceeded(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"content": []map[string]any{{"type": "text", "text": "ok"}},
+			"usage":   map[string]any{"input_tokens": 10, "output_tokens": 5},
+		})
+	}))
+	defer srv.Close()
+
+	c := New(config.LLMConfig{APIKey: "k", BaseURL: srv.URL, Model: "m"})
+	c.Retries = 2
+	c.SetBudget(budgetStub{err: errors.New("今日云端 LLM 用量已达上限")})
+
+	if _, err := c.Complete("sys", "user", 16, nil); err == nil {
+		t.Fatal("超限必须返回错误")
+	} else if !strings.Contains(err.Error(), "已达上限") {
+		t.Fatalf("错误信息应说明原因：%v", err)
+	}
+	if hits != 0 {
+		t.Fatalf("超限时不得发出任何请求，实际 %d 次", hits)
+	}
+}
+
+func TestClientBudgetCheckedPerAttempt(t *testing.T) {
+	var hits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"boom"}`))
+	}))
+	defer srv.Close()
+
+	budget := &countingBudget{}
+	c := New(config.LLMConfig{APIKey: "k", BaseURL: srv.URL, Model: "m"})
+	c.Retries = 1
+	c.Backoff = time.Millisecond
+	c.SetBudget(budget)
+
+	if _, err := c.Complete("sys", "user", 16, nil); err == nil {
+		t.Fatal("500 应最终失败")
+	}
+	// 入口一次 + 每次尝试一次（Retries=1 → 2 次尝试）
+	if budget.calls < 2 {
+		t.Fatalf("每次尝试前都应重新检查上限，实际只检查了 %d 次", budget.calls)
+	}
+}
+
+type budgetStub struct{ err error }
+
+func (b budgetStub) Check() error { return b.err }
+
+type countingBudget struct{ calls int }
+
+func (b *countingBudget) Check() error { b.calls++; return nil }

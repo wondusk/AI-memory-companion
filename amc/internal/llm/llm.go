@@ -65,9 +65,18 @@ type Client struct {
 	Retries int
 	Backoff time.Duration
 
-	usage *usageCounters
-	task  string
-	sink  func(UsageEvent)
+	usage  *usageCounters
+	task   string
+	sink   func(UsageEvent)
+	budget Budget
+}
+
+// Budget 是每日 token 上限检查器；usage.Budget 与 usage.BudgetFunc 都实现了它。
+//
+// 用接口而不是让 llm 直接依赖 usage 包：llm 只管「调用前问一句」，记账与限额查询
+// 都在 usage 里，避免两个包互相 import。
+type Budget interface {
+	Check() error
 }
 
 // WithTask 返回共享计数与回调的副本，只改变记账任务名。
@@ -85,6 +94,26 @@ func (c *Client) SetUsageSink(fn func(UsageEvent)) {
 	if c != nil {
 		c.sink = fn
 	}
+}
+
+// SetBudget 设置每日用量上限检查器；nil 表示不限制。
+func (c *Client) SetBudget(b Budget) {
+	if c != nil {
+		c.budget = b
+	}
+}
+
+// checkBudget 在每次真正发请求之前调用：超限就直接失败，不发请求、不重试
+// （重试只会继续烧钱）。
+func (c *Client) checkBudget() error {
+	if c == nil || c.budget == nil {
+		return nil
+	}
+	if err := c.budget.Check(); err != nil {
+		logging.Warn("云端 LLM 调用被每日上限拦截：%v", err)
+		return &LLMError{Message: err.Error(), Cause: err}
+	}
+	return nil
 }
 
 // UsageStats 是本次进程生命周期内的累计用量。
@@ -179,6 +208,9 @@ type responseBody struct {
 
 // Complete 发起一次文本补全。
 func (c *Client) Complete(system, user string, maxTokens int, thinking map[string]any) (string, error) {
+	if err := c.checkBudget(); err != nil {
+		return "", err
+	}
 	if maxTokens <= 0 {
 		maxTokens = c.Config.MaxTokens
 	}
@@ -204,6 +236,9 @@ func (c *Client) Complete(system, user string, maxTokens int, thinking map[strin
 
 	var lastErr error
 	for attempt := 0; attempt <= c.Retries; attempt++ {
+		if err := c.checkBudget(); err != nil {
+			return "", err
+		}
 		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(payload))
 		if err != nil {
 			return "", err
@@ -475,6 +510,9 @@ type toolResponseBody struct {
 // CallTools 发起一轮原生 tools 对话。
 // HTTP 400 视为网关不支持 tools，返回 ErrToolsUnsupported 供调用方回退。
 func (c *Client) CallTools(system string, messages []ToolMessage, tools []Tool, maxTokens int) (*ToolResponse, error) {
+	if err := c.checkBudget(); err != nil {
+		return nil, err
+	}
 	if maxTokens <= 0 {
 		maxTokens = c.Config.MaxTokens
 	}
@@ -499,6 +537,9 @@ func (c *Client) CallTools(system string, messages []ToolMessage, tools []Tool, 
 	endpoint := messagesEndpoint(c.Config.BaseURL)
 	var lastErr error
 	for attempt := 0; attempt <= c.Retries; attempt++ {
+		if err := c.checkBudget(); err != nil {
+			return nil, err
+		}
 		req, err := http.NewRequest("POST", endpoint, bytes.NewReader(payload))
 		if err != nil {
 			return nil, err

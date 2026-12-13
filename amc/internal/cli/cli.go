@@ -209,6 +209,7 @@ func connect() (*sql.DB, *llm.Client, error) {
 				Input: ev.Input, Output: ev.Output, Calls: ev.Calls,
 			})
 		})
+		client.SetBudget(&usagepkg.Budget{DB: db, Limit: usagepkg.LimitFromEnv()})
 	}
 	return db, client, nil
 }

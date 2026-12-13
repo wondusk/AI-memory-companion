@@ -669,6 +669,13 @@ func (a *App) rebuildLLM() {
 	cfg.Timeout = config.AgentTimeout
 	client := llm.New(cfg)
 	client.SetUsageSink(a.recordLLMUsage)
+	// 每日 token 硬上限：db 要在调用时再取（恢复/重开库会换句柄），所以用闭包。
+	client.SetBudget(usage.BudgetFunc(func() error {
+		a.mu.Lock()
+		db := a.db
+		a.mu.Unlock()
+		return (&usage.Budget{DB: db, Limit: usage.LimitFromEnv()}).Check()
+	}))
 	a.client = client
 	a.chat = memory.NewChatAgent(a.db, client.WithTask("chat"))
 	a.chat.SetEmbeddings(a.queryVector, a.loadVectors)

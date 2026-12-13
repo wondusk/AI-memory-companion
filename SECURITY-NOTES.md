@@ -60,7 +60,7 @@
 - **N-34**：手写导出字体名白名单清洗，防 `</style>`/CSS 注入。
 
 ### 仍待（按用户要求暂缓）
-- **N-16 LLM 每日费用硬上限**：需产品定义阈值（建议 `AMC_DAILY_TOKEN_LIMIT`），本轮按指示暂缓。
+- **N-16 LLM 每日费用硬上限**：当时按指示暂缓；**已在第十五轮落地**（见下）。
 
 ## 第五轮（P1 收尾：N-14/17/19/33）
 - **N-14 恢复锁探测**：替换库前 `PRAGMA wal_checkpoint(TRUNCATE)` 检查 `busy`，占用则中止，避免丢弃其它进程未落盘事务。
@@ -74,14 +74,14 @@
 - **N-26（补全）**：`updater` 与 `webdav` 的全部 HTTP client 增加 `CheckRedirect`（跨主机拒绝 + 重定向上限）；updater 调用改传 `nil` 以启用受控默认 client（此前传入的裸 client 会绕过校验）。
 - **N-15（跨进程）**：新增 `app_lock` 表，`nightly.Run` 用数据库行做互斥，覆盖 GUI/托盘/CLI 多进程；锁带 30 分钟 TTL 回收陈旧锁。
 - **N-33（补全）**：`StartAudio` / `CheckOCR` / `ImportChatFile` 也加敏感路径拦截（窄名单：`.ssh/.aws/.gnupg/.git` 与 `.env/secret.bin/id_rsa` 等）。
-- 仍待：**N-16 费用上限**（按用户要求暂缓）。
+- 仍待：**N-16 费用上限**（当时按用户要求暂缓，已在第十五轮落地）。
 
 ## 第七轮（N-22 / N-27 / N-28 收口）
 
 - **N-22（未落地）**：项目含 `golang.org/x/sys/windows` 且无平台构建标签，**ubuntu runner 无法编译**（实测日志：`build constraints exclude all Go files`），故移除该 `go-race` job。`-race` 建议在自建 Windows + MinGW 环境运行，CI 暂不纳入。
 - **N-27**：`MarkdownView.vue` 的 DOMPurify 增加 `ALLOWED_URI_REGEXP`（仅 http(s)/mailto/tel/锚点），配合 `index.html` 的 CSP `img-src 'self' data:`。
 - **N-28**：`wechatdb` zstd 解压输出超过 8MB 直接丢弃（在 MaxMemory/MaxWindow 之外再加输出上限）。
-- 仍未收口：**N-16** 费用上限（按约定暂缓）。
+- 仍未收口：**N-16** 费用上限（当时按约定暂缓，已在第十五轮落地）。
 
 ## 第八轮（N-19 / N-14 收口）
 
@@ -237,6 +237,22 @@
   四条反向验证均已复现（去掉加密 → 明文断言失败；去掉去重 → 行数 2；绕过 phmap → 门禁报行号）。
 - **残留风险**：备份/换机器恢复后，旧占位符**无法还原真实值**（正文保持脱敏，但同一真实值
   之后会分配新编号，与历史记忆对不上）。这是「宁可脱敏到底」的有意取舍。
+
+## 第十五轮（N-16：LLM 每日 token 硬上限）
+
+- **问题**：云端调用没有任何总量约束。重试风暴、提示注入诱导的反复调用、调度器并发重复跑，
+  都可能一天烧掉几十美元，而用户只能在事后看用量报表。
+- **实现**：`internal/usage/budget.go` 新增 `Budget`（按 `llm_usage` 当天 input+output 之和判定，
+  默认上限 `2,000,000` tokens，`AMC_DAILY_TOKEN_LIMIT` 可调、设 `0` 关闭）。
+  `llm.Client` 增加 `SetBudget` 与 `checkBudget`，在 **入口 + 每次重试尝试前**检查——
+  超限直接失败，**一个请求都不发、也不重试**（重试只会继续烧钱）。
+  Anthropic 与 OpenAI 两条风格路径都覆盖（`oaPost` 是后者的唯一出口）。
+  `app.rebuildLLM` 与 CLI 均已接线。
+- **口径与取舍**：在途并发调用不计入，可能小幅超出上限——硬上限要挡的是失控循环，
+  不是精确记账；读取用量失败时**放行并告警**（DB 短暂占用不该让整机停摆）。
+- 门禁：`internal/usage` 5 个用例（超限拒绝 / 未超放行 / 只算当天 / 关闭与 nil / 环境变量解析），
+  `internal/llm` 2 个用例（超限时**零请求**；每次尝试前都重新检查）。
+  反向验证：让 `checkBudget` 恒返回 nil → 两个 llm 用例同时失败。
 
 ## 依赖与工具链
 
