@@ -60,21 +60,6 @@ jobs:
           }
           Write-Host "version: $v"
 
-  go-race:
-    name: Go race (amc/)
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: amc
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.27.5"
-          cache-dependency-path: amc/go.sum
-      - name: go test -race
-        run: go test -race ./...
-
   frontend:
     name: Frontend build (amc/frontend)
     runs-on: windows-latest

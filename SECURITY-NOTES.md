@@ -70,7 +70,7 @@
 
 ## 第七轮（N-22 / N-27 / N-28 收口）
 
-- **N-22**：`-race` 从 windows runner 移到独立 `ubuntu-latest` 的 `go-race` job，避免 Windows 缺 C 工具链导致门禁红。
+- **N-22（未落地）**：项目含 `golang.org/x/sys/windows` 且无平台构建标签，**ubuntu runner 无法编译**（实测日志：`build constraints exclude all Go files`），故移除该 `go-race` job。`-race` 建议在自建 Windows + MinGW 环境运行，CI 暂不纳入。
 - **N-27**：`MarkdownView.vue` 的 DOMPurify 增加 `ALLOWED_URI_REGEXP`（仅 http(s)/mailto/tel/锚点），配合 `index.html` 的 CSP `img-src 'self' data:`。
 - **N-28**：`wechatdb` zstd 解压输出超过 8MB 直接丢弃（在 MaxMemory/MaxWindow 之外再加输出上限）。
 - 仍未收口：**N-16** 费用上限（按约定暂缓）。
