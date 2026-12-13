@@ -1293,7 +1293,14 @@ func (a *App) IngestText(text, dateStr string, names []string) (IngestResponse, 
 	}
 	known := append([]string{}, names...)
 	known = append(known, persons...)
-	masked, newMap := maskAndSave(a.db, text, known, existing)
+	// 手动输入与屏幕采集口径一致：先整行丢弃密码/密钥/卡号，再做占位符脱敏。
+	// 否则 “password: xxx” 这类行会以明文进入 segment.text_masked，随后被夜间整合
+	// 作为 SegmentPayload.Text 发往云端 LLM，违背“云端只收脱敏文本”的承诺。
+	filtered, dropped := privacy.DropSensitiveLines(text)
+	if dropped > 0 {
+		logging.Info("手动输入已丢弃 %d 行疑似密码/密钥/卡号内容", dropped)
+	}
+	masked, newMap := maskAndSave(a.db, filtered, known, existing)
 
 	ts := time.Now().Format("2006-01-02T15:04:05")
 	if !strings.HasPrefix(ts, date.Format("2006-01-02")) {

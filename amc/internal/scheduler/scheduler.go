@@ -538,8 +538,9 @@ func SetNodeImportance(db *sql.DB, nodeID int64, importance float64, today time.
 
 // DeleteNode 删除节点；边、复习记录和卡片由外键级联删除。
 func DeleteNode(db *sql.DB, nodeID int64) (bool, error) {
-	var nodeType string
-	err := db.QueryRow("SELECT type FROM node WHERE id=?", nodeID).Scan(&nodeType)
+	var nodeType, title, content, summary string
+	err := db.QueryRow("SELECT type, title, content, summary FROM node WHERE id=?", nodeID).
+		Scan(&nodeType, &title, &content, &summary)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -600,8 +601,39 @@ func DeleteNode(db *sql.DB, nodeID int64) (bool, error) {
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
+	pruneUnusedPlaceholders(db, privacy.Placeholders(title+"\n"+content+"\n"+summary))
 	return true, nil
 }
+
+// pruneUnusedPlaceholders 删除节点后清理不再被任何 node/segment/daily_summary
+// 引用的 placeholder_map 映射，避免真实姓名/手机/邮箱以明文永久残留（N-13/§3.4）。
+//
+// 只在占位符文本全库都不再出现时才删：同一真实值可能仍被其它记忆引用，
+// 那类映射必须保留，否则后续脱敏会把它重新分配成别的占位符，破坏回溯一致性。
+func pruneUnusedPlaceholders(db *sql.DB, candidates []string) {
+	if len(candidates) == 0 {
+		return
+	}
+	for _, ph := range candidates {
+		var refs int
+		if err := db.QueryRow(
+			`SELECT
+			   (SELECT COUNT(*) FROM node         WHERE title LIKE ? OR content LIKE ? OR summary LIKE ?) +
+			   (SELECT COUNT(*) FROM segment      WHERE text_masked LIKE ?) +
+			   (SELECT COUNT(*) FROM daily_summary WHERE summary LIKE ? OR topics LIKE ?)`,
+			likeArg(ph), likeArg(ph), likeArg(ph), likeArg(ph), likeArg(ph), likeArg(ph),
+		).Scan(&refs); err != nil {
+			continue
+		}
+		if refs > 0 {
+			continue
+		}
+		_, _ = db.Exec("DELETE FROM placeholder_map WHERE placeholder=?", ph)
+	}
+}
+
+// likeArg 把占位符转成 LIKE 的通配模式；占位符只含 [ ] 与汉字/数字，无 % _ 需转义。
+func likeArg(ph string) string { return "%" + ph + "%" }
 
 func toInt(v any) (int64, bool) {
 	switch x := v.(type) {

@@ -71,6 +71,21 @@ const PlaceholderRule = `
 - 如果需要指代某个人或某项信息，直接沿用原文里的占位符，不要新建编号。
 `
 
+// Placeholders 返回文本里出现的所有占位符（去重）。供删除节点时判断哪些
+// placeholder_map 映射已无任何节点/片段引用，从而安全清理真实值。
+func Placeholders(text string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, m := range placeholderRe.FindAllString(text, -1) {
+		if _, ok := seen[m]; ok {
+			continue
+		}
+		seen[m] = struct{}{}
+		out = append(out, m)
+	}
+	return out
+}
+
 func nextPlaceholder(kind string, taken map[string]struct{}) string {
 	label := kindLabels[kind]
 	if label == "" {

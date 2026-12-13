@@ -303,7 +303,13 @@ func cmdIngest(args []string) error {
 	}
 	known := append([]string{}, names...)
 	known = append(known, persons...)
-	masked, newMap := privacy.Mask(content, known, existing)
+	// 与屏幕采集、手动输入同口径：先整行丢弃密码/密钥/卡号，再做占位符脱敏，
+	// 避免明文口令经 segment.text_masked 被夜间整合发往云端 LLM。
+	filtered, dropped := privacy.DropSensitiveLines(content)
+	if dropped > 0 {
+		fmt.Printf("已丢弃 %d 行疑似密码/密钥/卡号内容\n", dropped)
+	}
+	masked, newMap := privacy.Mask(filtered, known, existing)
 	if err := saveMap(db, newMap); err != nil {
 		return err
 	}

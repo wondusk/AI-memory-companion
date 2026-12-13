@@ -5,9 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+env:
+  VOSK_MODEL_SHA256: "3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba"
+
 jobs:
   wails:
-    name: Wails build (amc/)
+    name: Wails build + GUI smoke (amc/)
     runs-on: windows-latest
     defaults:
       run:
@@ -23,24 +26,82 @@ jobs:
           node-version: "20"
           cache: npm
           cache-dependency-path: amc/frontend/package-lock.json
-      - name: Build frontend
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: goto-bus-stop/setup-zig@v2
+        with:
+          version: "0.13.0"
+
+      - name: Build frontend（从源码构建，禁止复用过期的 dist）
         working-directory: amc/frontend
         run: |
           npm ci
           npm run build
+          if (-not (Test-Path dist/index.html)) { throw "frontend build output missing" }
+        shell: pwsh
+
+      # N-4 回归门禁：仓库里的 dist 只有 .gitkeep，若构建没真正产出 index.html，
+      # go:embed all:frontend/dist 会把空目录嵌进 exe → 空白界面且不报错。
+      - name: Assert frontend bundle is real
+        shell: pwsh
+        working-directory: amc
+        run: |
+          $idx = Get-Item frontend/dist/index.html -ErrorAction SilentlyContinue
+          if (-not $idx) { throw "frontend/dist/index.html missing" }
+          if ($idx.Length -lt 200) { throw "frontend/dist/index.html too small ($($idx.Length) B)" }
+          $assets = Get-ChildItem frontend/dist/assets -ErrorAction SilentlyContinue
+          if (-not $assets -or $assets.Count -lt 1) { throw "frontend/dist/assets empty" }
+
+      - name: Fetch Vosk runtime DLLs（哈希固定）
+        shell: pwsh
+        run: |
+          python -m pip install --quiet --require-hashes -r ../.github/requirements-vosk.txt
+          $dir = python -c "import vosk, os; print(os.path.dirname(vosk.__file__))"
+          New-Item -ItemType Directory -Force third_party/vosk | Out-Null
+          Copy-Item "$dir\*.dll" third_party/vosk -Force
+          Get-Content ../.github/vosk-dlls.sha256 | ForEach-Object {
+            $line = $_.Trim()
+            if (-not $line -or $line.StartsWith('#')) { return }
+            $parts = $line -split '\s+', 2
+            $want = $parts[0]; $name = $parts[1]
+            $got = (Get-FileHash "third_party/vosk/$name" -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $want) { throw "vosk dll sha256 mismatch: $name ($got != $want)" }
+          }
+
+      - name: Fetch Vosk model（固定 SHA256）
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force models | Out-Null
+          Invoke-WebRequest -Uri "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip" -OutFile "$env:RUNNER_TEMP\vosk-model.zip"
+          $got = (Get-FileHash "$env:RUNNER_TEMP\vosk-model.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:VOSK_MODEL_SHA256) { throw "vosk model sha256 mismatch: $got" }
+          Expand-Archive "$env:RUNNER_TEMP\vosk-model.zip" -DestinationPath models -Force
+          if (-not (Test-Path "models/vosk-model-small-cn-0.22/am/final.mdl")) { throw "model missing" }
+
       - name: Install Wails CLI
         shell: pwsh
         run: |
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
-          echo "$(go env GOPATH)/bin" >> $env:GITHUB_PATH
-      - name: wails build
-        run: wails build -s
+          "$(go env GOPATH)\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      # 用发布件形态（内嵌模型 + Vosk 运行时、-H windowsgui）构建，保证冒烟验证的就是
+      # 用户实际拿到的那个 exe，而不是一个缺模型、子系统可能退化的开发构建。
+      - name: Build embedded GUI（发布件形态）
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File packaging/build-embedded.ps1
+          if (-not (Test-Path build/bin/amc.exe)) { throw "missing build/bin/amc.exe" }
+
       - name: Check generated bindings are current
         run: git diff --exit-code --ignore-space-at-eol -- frontend/wailsjs
+
       - name: Build console CLI for offline verification
         run: go build -o .tools/amc-verify.exe ./cmd/amc
-      - name: Offline functional verification
+
+      # N-5：把真实 GUI exe 交给 verify-offline，覆盖子系统=windowsgui、
+      # 首启自解压模型 + 加载 Vosk 运行时、单 exe CLI 分流。
+      - name: Offline functional verification（含真实 GUI 冒烟）
         env:
           PYTHONUTF8: "1"
-        run: python packaging/verify-offline.py --exe .tools/amc-verify.exe --gui-exe ""
-
+        run: python packaging/verify-offline.py --exe .tools/amc-verify.exe --gui-exe "build/bin/amc.exe"
