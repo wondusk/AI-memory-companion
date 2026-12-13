@@ -35,7 +35,9 @@
 
 - **M-2/M-1 的信任模型**：本地引擎包没有上游签名可验，`SHA256SUMS` 只能防「传错了/被换过」，防不了「用户主动装了个恶意引擎」。已用原生确认框 + 记录 `exe_sha256` 把风险显式化，最终仍需产品决定是否只允许官方源。
 - **更新签名**：代码已支持 WinVerifyTrust，但仓库里**还没有发布证书**，`AMC_REQUIRE_SIGNATURE` 默认关闭（否则现有未签名版本无法自动更新）。配置 `SIGN_PFX_BASE64` 走完一个签名版本后，建议把默认值改为强制。
-- **M-2 数据库加密**：见下方「第一轮」——仍是明文 SQLite + `icacls` 收紧；SQLCipher 变体需要 CGO 工具链构建。
+- **M-2 数据库加密**：默认构建仍是明文 SQLite + `icacls` 收紧；`-tags sqlcipher` 变体需要
+  CGO 工具链构建。加密构建的 DSN 口径见下方「第十一轮」——**它过去从未被编译过**，
+  写错参数名会静默失效，所以 CI 现在对它单独设门禁。
 - **中文 NER**：`orgAddrRe` 是前后缀启发式，误报极严重（「我的手机号」「订单号」「微信号」
   「车牌号」「招商银行」「超市」「马路」「思路」都会被命中），漏报也多。**已从 `privacy.Mask`
   （记忆正文）移除**，只保留在 `ScrubPII`（日志，过度脱敏无害）。完整覆盖仍需离线中文 NER 模型。
@@ -143,6 +145,27 @@
   数据库副本永久留在 `%TEMP%`。
 - **发布签名顺序**：见 M-4——签名移到打包之前，`portable zip` 与安装包里的 `amc.exe` 才是
   签过名的（过去只签了 Setup 外壳，包内 exe 未签名，安装包签名无法证明包内 exe 未被替换）。
+
+## 第十一轮（加密构建的 DSN 口径）
+
+`-tags sqlcipher` 这条构建路径此前**从未被任何 CI 编译过**，于是两个「看起来没问题」的缺陷
+一直躺在代码里：
+
+- **`Connect` 的 pragma 写法对加密驱动无效**：`store.Connect` 把
+  `_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)`（modernc 写法）写死在 DSN 里，
+  而 go-sqlcipher 是 mattn/go-sqlite3 的分支，只认 `_foreign_keys` / `_busy_timeout`。
+  加密构建因此**外键关闭**（`edge`/`review_log` 的 `ON DELETE CASCADE` 失效，删节点留孤儿行）
+  且**没有 busy_timeout**（并发访问直接 `database is locked`）。现在按驱动拆成
+  `driver_default.go` / `driver_sqlcipher.go` 各自的 `dsnPragmas()`。
+- **`_pragma_kdf_iter=256000` 是无效参数**：驱动 DSN 解析里没有这一项，写了被静默忽略，
+  留下「KDF 已加固」的假象。已删除；SQLCipher 4 默认即 256000 次 PBKDF2，行为不变。
+  （教训：写成驱动不认识的参数不会报错，只会悄悄不生效——两个缺陷都是靠**实跑**才发现的。）
+- **无密钥时静默退化明文**：用户按「加密构建」编译却忘了设 `AMC_DB_KEY`，得到的是明文库，
+  而他以为做了静态加密。现在每次连接都 `logging.Warn`。
+- 门禁：`ci.yml` 的 go job 增加 `go vet -tags sqlcipher ./internal/store/` 与
+  `go test -tags sqlcipher ./internal/store/`；用例在 `internal/store/dsn_sqlcipher_test.go`
+  （FK 必须为 1、busy_timeout 必须 >0、文件头不得是 `SQLite format 3`、无密钥必须告警）。
+  只编 `store` 包是为了不让 CGO 编译 sqlite3.c 拖慢整条 CI。
 
 ## 依赖与工具链
 

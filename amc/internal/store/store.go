@@ -163,7 +163,9 @@ func Connect(path string) (*sql.DB, error) {
 		logging.Warn("数据库不在应用目录内（%s），跳过目录权限收紧；请自行确认该目录的访问控制", dir)
 	}
 	// busy_timeout / foreign_keys 必须对每个连接生效，写在 DSN 里。
-	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	// 具体写法由驱动决定（modernc 用 `_pragma=xxx(n)`，go-sqlcipher 用 `_foreign_keys=1`），
+	// 见各 driver_*.go 的 dsnPragmas——写成对方不认识的参数会被**静默忽略**。
+	dsn := "file:" + filepath.ToSlash(path) + "?" + dsnPragmas()
 	db, err := sql.Open(sqlDriverName, sqlcipherDSN(path, dsn))
 	if err != nil {
 		return nil, err

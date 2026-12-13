@@ -47,6 +47,14 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test ./...
+      # 加密构建（SQLCipher，需 CGO）过去从未被编译过，结果 `Connect` 里 modernc 写法的
+      # pragma（`_pragma=foreign_keys(1)`）在 go-sqlcipher 上被静默忽略——外键没开、
+      # busy_timeout 没设，密钥参数写错也会安静地退化成明文库。这里只编 store 包并跑它的
+      # 加密用例，避免拖慢整个 CI（CGO 编译 sqlite3.c 需要一两分钟）。
+      - name: go vet -tags sqlcipher（加密构建门禁）
+        run: go vet -tags sqlcipher ./internal/store/
+      - name: go test -tags sqlcipher（加密构建门禁）
+        run: go test -tags sqlcipher ./internal/store/
       - name: govulncheck（依赖与标准库漏洞门禁）
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
       - name: Check THIRD_PARTY_NOTICES covers direct deps（许可证清单一致性）
