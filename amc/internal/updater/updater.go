@@ -15,7 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"amc/internal/logging"
 )
+
+// requireSignature 判断是否强制要求安装包带有效 Authenticode 签名。
+func requireSignature() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("AMC_REQUIRE_SIGNATURE")), "1")
+}
 
 // 默认从官方仓库读取 Release；可用 AMC_UPDATE_REPO 覆盖（例如 fork 自测）。
 const DefaultRepo = "wondusk/AI-memory-companion"
@@ -192,6 +199,22 @@ func Download(ctx context.Context, client *http.Client, assetURL, version, destD
 	if err := verifyExecutable(tmp); err != nil {
 		os.Remove(tmp)
 		return "", err
+	}
+	// Authenticode：digest 只能证明「内容与 GitHub 上的一致」，签名才能证明
+	// 「发布者是我们」。默认在签名无效时只告警（老版本仍未签名），
+	// 设置 AMC_REQUIRE_SIGNATURE=1 后强制要求签名。
+	signed, sigErr := VerifySignature(tmp)
+	if sigErr != nil || !signed {
+		if requireSignature() {
+			os.Remove(tmp)
+			if sigErr != nil {
+				return "", fmt.Errorf("安装包签名校验失败，已拒绝自动更新：%w", sigErr)
+			}
+			return "", fmt.Errorf("安装包没有有效的 Authenticode 签名，已拒绝自动更新（AMC_REQUIRE_SIGNATURE=1）")
+		}
+		logging.Warn("更新包未通过 Authenticode 校验（%v），当前策略仅告警", sigErr)
+	} else {
+		logging.Info("更新包 Authenticode 签名有效：%s", filepath.Base(tmp))
 	}
 	want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(expectedDigest)), "sha256:")
 	if want == "" {

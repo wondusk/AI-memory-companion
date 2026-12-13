@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import hashlib
 import importlib.util
 import os
 import shutil
@@ -27,6 +28,9 @@ VOSK_URL = (
     "https://alphacephei.com/vosk/models/"
     "vosk-model-small-cn-0.22.zip"
 )
+# 与 amc/internal/assets.VoskModelSHA256 一致：官方模型包的固定摘要。
+# 没有它，一条被投毒的下载（或中间人）就能把任意模型塞进 models/。
+VOSK_MODEL_SHA256 = "3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba"
 VOSK_MODEL_DIR = ROOT_DIR / "models" / VOSK_MODEL_NAME
 MODELS_DIR = ROOT_DIR / "models"
 ENV_PATH = ROOT_DIR / ".env"
@@ -229,6 +233,32 @@ def looks_like_vosk_model(path: Path) -> bool:
     return (path / "am").is_dir() and (path / "conf").is_dir()
 
 
+def _sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _verify_vosk_zip(zip_path: Path) -> bool:
+    """核对模型包摘要。
+
+    这里用「固定哈希」而不是「看起来像模型就行」：模型文件会被 vosk 直接加载，
+    一条被投毒的下载（镜像站、中间人、被改过的本地包）不该被静默接受。
+    """
+    try:
+        got = _sha256_of(zip_path)
+    except OSError as exc:
+        print(f"[WARN] 读取模型包失败：{exc}")
+        return False
+    if got.lower() != VOSK_MODEL_SHA256:
+        print(f"[WARN] Vosk 模型包校验失败：期望 {VOSK_MODEL_SHA256}，实际 {got}")
+        print("[WARN] 已拒绝安装该模型包（防供应链投毒）")
+        return False
+    return True
+
+
 def _extract_vosk_zip(zip_path: Path) -> bool:
     target_root = MODELS_DIR
     target_root.mkdir(parents=True, exist_ok=True)
@@ -237,7 +267,11 @@ def _extract_vosk_zip(zip_path: Path) -> bool:
             resolved_root = target_root.resolve()
             for member in archive.infolist():
                 destination = (target_root / member.filename).resolve()
-                if not str(destination).startswith(str(resolved_root)):
+                # 前缀字符串比较会放过「models-evil/...」这类同前缀兄弟目录；
+                # 必须按路径层级判断是否真的在 models/ 之内。
+                try:
+                    destination.relative_to(resolved_root)
+                except ValueError:
                     raise ValueError(f"压缩包包含越界路径：{member.filename}")
             archive.extractall(target_root)
     except (OSError, zipfile.BadZipFile, ValueError) as exc:
@@ -304,6 +338,8 @@ def _download_vosk() -> bool:
             print(f"  {VOSK_URL}")
             print(f"  保存到 {zip_path}")
             return False
+    if not _verify_vosk_zip(zip_path):
+        return False
     return _extract_vosk_zip(zip_path)
 
 

@@ -10,14 +10,19 @@ import (
 )
 
 var (
-	idCardRe = regexp.MustCompile(`\d{17}[\dXx]`)
-	bankRe   = regexp.MustCompile(`\d{16,19}`)
-	phoneRe  = regexp.MustCompile(`1[3-9]\d{9}`)
-	emailRe  = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	bank19Re = regexp.MustCompile(`\d{19}`)
+	idCardRe   = regexp.MustCompile(`\d{17}[\dXx]`)
+	bankRe     = regexp.MustCompile(`\d{16,19}`)
+	phoneRe    = regexp.MustCompile(`1[3-9]\d{9}`)
+	emailRe    = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	bank19Re   = regexp.MustCompile(`\d{19}`)
 	passportRe = regexp.MustCompile(`\b[EGD]\d{8}\b`)
 	ipv4Re     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
 	orgAddrRe  = regexp.MustCompile(`\p{Han}{2,}(?:省|市|区|县|镇|乡|路|街|号|大道|小区|公司|集团|大学|学院|医院|银行|酒店|大厦)`)
+
+	// IBAN：2 位国家 + 2 位校验 + 11~30 位字母数字，允许空格/横线分组。
+	ibanRe = regexp.MustCompile(`\b[A-Z]{2}\d{2}(?:[ \-]?[A-Z0-9]){11,30}\b`)
+	// 文本中自带的占位符形状：不可信字面量，必须与本次分配的占位符隔离。
+	placeholderRe = regexp.MustCompile(`\[(人物|手机|邮箱|身份证|未知)\d+\]`)
 
 	// 采集文本规整用的两条正则提到包级，避免每次 OCR 结果都重复编译。
 	collapseSpaceRe = regexp.MustCompile(`[ \t]+`)
@@ -77,119 +82,103 @@ func itoa(n int) string {
 }
 
 // ScrubPII 把日志/错误文本里的手机号、邮箱、证件号与卡号替换为标签。
+//
+// 与 Mask 共用同一套数字扫描逻辑，因此「138 1234 5678」「6222-0212-3456-7890」
+// 这类分段写法同样会被处理；另外补上密钥/JWT 规则（原先只有采集行丢弃会拦）。
 func ScrubPII(text string) string {
 	if text == "" {
 		return text
 	}
+	text = secretRe.ReplaceAllString(text, "[secret]")
 	text = emailRe.ReplaceAllString(text, "[email]")
+	text = ibanRe.ReplaceAllString(text, "[card]")
+	text = scrubDigitRuns(text)
 	text = passportRe.ReplaceAllString(text, "[id]")
 	text = ipv4Re.ReplaceAllString(text, "[ip]")
 	text = orgAddrRe.ReplaceAllString(text, "[地点]")
-	text = bank19Re.ReplaceAllString(text, "[card]")
-	text = idCardRe.ReplaceAllString(text, "[id]")
-	text = bankRe.ReplaceAllString(text, "[card]")
-	text = phoneRe.ReplaceAllString(text, "[phone]")
 	return text
 }
 
-// Mask 返回 (脱敏文本, 本次新增的 占位符→真实值)。
-// existing 保证同一实体始终映射到同一占位符。
-func Mask(text string, knownNames []string, existing map[string]string) (string, map[string]string) {
-	if existing == nil {
-		existing = map[string]string{}
-	}
-	realToPlaceholder := make(map[string]string, len(existing))
-	taken := make(map[string]struct{}, len(existing))
-	for ph, real := range existing {
-		realToPlaceholder[real] = ph
-		taken[ph] = struct{}{}
-	}
-	found := map[string]string{}
-
-	placeholder := func(kind, real string) string {
-		if ph, ok := realToPlaceholder[real]; ok {
-			return ph
-		}
-		ph := nextPlaceholder(kind, taken)
-		realToPlaceholder[real] = ph
-		taken[ph] = struct{}{}
-		found[ph] = real
-		return ph
-	}
-
-	names := make([]string, 0, len(knownNames))
-	seen := map[string]struct{}{}
-	for _, n := range knownNames {
-		if n == "" {
-			continue
-		}
-		if _, ok := seen[n]; ok {
-			continue
-		}
-		seen[n] = struct{}{}
-		names = append(names, n)
-	}
-	sort.SliceStable(names, func(i, j int) bool {
-		return len([]rune(names[i])) > len([]rune(names[j]))
-	})
-	for _, name := range names {
-		text = strings.ReplaceAll(text, name, placeholder("person", name))
-	}
-
-	text = replaceWithBoundary(text, idCardRe, func(m string) string {
-		return placeholder("id_card", m)
-	})
-	text = emailRe.ReplaceAllStringFunc(text, func(m string) string {
-		return placeholder("email", m)
-	})
-	// 账号类高敏感内容直接丢弃，不留占位符
-	text = replaceWithBoundary(text, bankRe, func(string) string { return "" })
-	text = replaceWithBoundary(text, phoneRe, func(m string) string {
-		return placeholder("phone", m)
-	})
-	// 补充：护照号与 IPv4 也做占位符化（无中文 NER，姓名/地址仍需 knownNames 或后续模型）。
-	text = replaceWithBoundary(text, passportRe, func(m string) string {
-		return placeholder("id_card", m)
-	})
-	text = replaceWithBoundary(text, ipv4Re, func(m string) string {
-		return placeholder("phone", m)
-	})
-	// 机构/地址启发式脱敏（非 NER，仅前后缀规则，可能有误报/漏报）。
-	text = orgAddrRe.ReplaceAllStringFunc(text, func(m string) string {
-		return placeholder("unknown", m)
-	})
-	return text, found
-}
-
-// replaceWithBoundary 模拟 Python 的 (?<!\d)...(?!\d)：仅替换前后不紧邻数字的匹配。
-func replaceWithBoundary(text string, re *regexp.Regexp, fn func(string) string) string {
-	matches := re.FindAllStringIndex(text, -1)
-	if len(matches) == 0 {
-		return text
-	}
+// scrubDigitRuns 按「数字连续段」识别手机号/身份证/银行卡并打标签。
+func scrubDigitRuns(text string) string {
 	var b strings.Builder
-	last := 0
-	for _, loc := range matches {
-		start, end := loc[0], loc[1]
-		if start > 0 && isDigitByte(text[start-1]) {
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if !isDigitByte(text[i]) {
+			b.WriteByte(text[i])
+			i++
 			continue
 		}
-		if end < len(text) && isDigitByte(text[end]) {
-			continue
+		end, digits := digitRun(text, i)
+		kind, tail := classifyDigitRun(digits)
+		if kind == "id_card" && tail {
+			if end < len(text) && (text[end] == 'X' || text[end] == 'x') {
+				end++
+			} else {
+				kind = "bank"
+			}
 		}
-		if start < last {
-			continue
+		switch kind {
+		case "phone":
+			b.WriteString("[phone]")
+		case "id_card":
+			b.WriteString("[id]")
+		case "bank":
+			b.WriteString("[card]")
+		default:
+			b.WriteString(text[i:end])
 		}
-		b.WriteString(text[last:start])
-		b.WriteString(fn(text[start:end]))
-		last = end
+		i = end
 	}
-	b.WriteString(text[last:])
 	return b.String()
 }
 
-func isDigitByte(c byte) bool { return c >= '0' && c <= '9' }
+// digitRun 从 start 开始扫描「数字 + 分隔符」段，返回结束下标与纯数字字节。
+func digitRun(text string, start int) (int, []byte) {
+	digits := make([]byte, 0, 20)
+	j := start
+	for j < len(text) {
+		c := text[j]
+		if isDigitByte(c) {
+			digits = append(digits, c)
+			j++
+			continue
+		}
+		if isDigitSeparator(c) && j+1 < len(text) && isDigitByte(text[j+1]) {
+			j++
+			continue
+		}
+		break
+	}
+	return j, digits
+}
 
+// classifyDigitRun 判断数字串的敏感类型；tail=true 表示需要再看后面是否跟 X/x
+// 才能确定（17 位 + X = 18 位身份证，否则按银行卡处理）。
+func classifyDigitRun(digits []byte) (kind string, tail bool) {
+	n := len(digits)
+	switch {
+	case n == 11 && isCNMobile(digits):
+		return "phone", false
+	case n == 13 && digits[0] == '8' && digits[1] == '6' && isCNMobile(digits[2:]):
+		// +86 前缀的手机号
+		return "phone", false
+	case n == 15 || n == 18:
+		return "id_card", false
+	case n == 17:
+		return "id_card", true
+	case n >= 13 && n <= 19:
+		return "bank", false
+	}
+	return "", false
+}
+
+// isCNMobile 判断 11 位纯数字是否为大陆手机号。
+func isCNMobile(d []byte) bool {
+	return len(d) == 11 && d[0] == '1' && d[1] >= '3' && d[1] <= '9'
+}
+
+// sensitiveRes 是「整行丢弃」与「日志替换」共用的高敏特征。
 var sensitiveRes = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)(password|passwd|pwd|密码|口令)`),
 	regexp.MustCompile(`\bsk-[A-Za-z0-9_\-]{16,}\b`),
@@ -198,6 +187,10 @@ var sensitiveRes = []*regexp.Regexp{
 	regexp.MustCompile(`\beyJ[A-Za-z0-9_\-]{10,}(\.[A-Za-z0-9_\-]{10,}){2}\b`),
 	regexp.MustCompile(`BEGIN [A-Z ]*PRIVATE KEY`),
 }
+
+// secretRe 是要素级替换用的密钥/令牌规则（比 sensitiveRes 少掉「password 关键词」，
+// 关键词只用于整行判定，避免把正常句子里的 “密码” 二字也打码）。
+var secretRe = regexp.MustCompile(`(?i)(\b(sk|rk|pk)-[A-Za-z0-9_\-]{16,}\b|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{20,}\b|\beyJ[A-Za-z0-9_\-]{10,}(?:\.[A-Za-z0-9_\-]{10,}){2}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----)`)
 
 var (
 	cardLikeRe  = regexp.MustCompile(`(?:\d[ \-]?){13,19}`)
@@ -254,6 +247,166 @@ func hasBoundedMatch(text string, re *regexp.Regexp, boundary func(byte) bool) b
 		return true
 	}
 	return false
+}
+
+// Mask 返回 (脱敏文本, 本次新增的 占位符→真实值)。
+// existing 保证同一实体始终映射到同一占位符。
+func Mask(text string, knownNames []string, existing map[string]string) (string, map[string]string) {
+	if existing == nil {
+		existing = map[string]string{}
+	}
+	realToPlaceholder := make(map[string]string, len(existing))
+	taken := make(map[string]struct{}, len(existing))
+	for ph, real := range existing {
+		realToPlaceholder[real] = ph
+		taken[ph] = struct{}{}
+	}
+	found := map[string]string{}
+
+	placeholder := func(kind, real string) string {
+		if ph, ok := realToPlaceholder[real]; ok {
+			return ph
+		}
+		ph := nextPlaceholder(kind, taken)
+		realToPlaceholder[real] = ph
+		taken[ph] = struct{}{}
+		found[ph] = real
+		return ph
+	}
+
+	// 文本自带的占位符形状不可信：没有真实值支撑的（existing 里没有的）一律改成
+	// [L人物1] 这样的字面量形态，避免被本次分配的同名占位符「借用」成真实身份。
+	text = escapeLiteralPlaceholders(text, taken)
+
+	names := make([]string, 0, len(knownNames))
+	seen := map[string]struct{}{}
+	for _, n := range knownNames {
+		if n == "" {
+			continue
+		}
+		if _, ok := seen[n]; ok {
+			continue
+		}
+		seen[n] = struct{}{}
+		names = append(names, n)
+	}
+	sort.SliceStable(names, func(i, j int) bool {
+		return len([]rune(names[i])) > len([]rune(names[j]))
+	})
+	for _, name := range names {
+		text = strings.ReplaceAll(text, name, placeholder("person", name))
+	}
+
+	text = emailRe.ReplaceAllStringFunc(text, func(m string) string {
+		return placeholder("email", m)
+	})
+	// IBAN 先于数字段处理，否则分组后的数字会被误判成卡号。
+	text = ibanRe.ReplaceAllStringFunc(text, func(m string) string {
+		return placeholder("unknown", m)
+	})
+	// 数字段：身份证 / 银行卡 / 手机号（含空格、横线、不换行空格分组）。
+	text = maskDigitRuns(text, placeholder)
+	// 补充：护照号与 IPv4 也做占位符化（无中文 NER，姓名/地址仍需 knownNames 或后续模型）。
+	text = replaceWithBoundary(text, passportRe, func(m string) string {
+		return placeholder("id_card", m)
+	})
+	text = replaceWithBoundary(text, ipv4Re, func(m string) string {
+		return placeholder("phone", m)
+	})
+	// 机构/地址启发式脱敏（非 NER，仅前后缀规则，可能有误报/漏报）。
+	text = orgAddrRe.ReplaceAllStringFunc(text, func(m string) string {
+		return placeholder("unknown", m)
+	})
+	return text, found
+}
+
+// maskDigitRuns 按数字连续段识别证件/卡号/手机号：
+//   - 11 位且以 1[3-9] 开头 → 手机号占位符
+//   - 15 位 / 18 位 / 17 位+X → 身份证占位符
+//   - 13~19 位其余 → 银行卡，整段丢弃（不留占位符）
+//
+// 分隔符（空格、横线、制表、不换行空格）在判定时被忽略，原始写法保留在 raw 里。
+func maskDigitRuns(text string, placeholder func(kind, real string) string) string {
+	var b strings.Builder
+	b.Grow(len(text))
+	for i := 0; i < len(text); {
+		if !isDigitByte(text[i]) {
+			b.WriteByte(text[i])
+			i++
+			continue
+		}
+		end, digits := digitRun(text, i)
+		kind, tail := classifyDigitRun(digits)
+		if kind == "id_card" && tail {
+			if end < len(text) && (text[end] == 'X' || text[end] == 'x') {
+				end++
+			} else {
+				kind = "bank"
+			}
+		}
+		switch kind {
+		case "phone", "id_card":
+			b.WriteString(placeholder(kind, text[i:end]))
+		case "bank":
+			// 卡号：直接丢弃，不留占位符
+		default:
+			b.WriteString(text[i:end])
+		}
+		i = end
+	}
+	return b.String()
+}
+
+// escapeLiteralPlaceholders 把「没有真实值支撑」的占位符字面量改成 [L人物1]；
+// existing 里存在的占位符保持原样（合法的二次编辑/回灌场景），但同样登记进 taken，
+// 保证本次不会分配出同名占位符。
+func escapeLiteralPlaceholders(text string, taken map[string]struct{}) string {
+	if !strings.Contains(text, "[") {
+		return text
+	}
+	return placeholderRe.ReplaceAllStringFunc(text, func(m string) string {
+		if _, ok := taken[m]; ok {
+			return m
+		}
+		return "[L" + m[1:]
+	})
+}
+
+func isDigitByte(c byte) bool { return c >= '0' && c <= '9' }
+
+func isDigitSeparator(c byte) bool {
+	switch c {
+	case ' ', '-', '\t':
+		return true
+	}
+	return false
+}
+
+// replaceWithBoundary 模拟 Python 的 (?<!\d)...(?!\d)：仅替换前后不紧邻数字的匹配。
+func replaceWithBoundary(text string, re *regexp.Regexp, fn func(string) string) string {
+	matches := re.FindAllStringIndex(text, -1)
+	if len(matches) == 0 {
+		return text
+	}
+	var b strings.Builder
+	last := 0
+	for _, loc := range matches {
+		start, end := loc[0], loc[1]
+		if start > 0 && isDigitByte(text[start-1]) {
+			continue
+		}
+		if end < len(text) && isDigitByte(text[end]) {
+			continue
+		}
+		if start < last {
+			continue
+		}
+		b.WriteString(text[last:start])
+		b.WriteString(fn(text[start:end]))
+		last = end
+	}
+	b.WriteString(text[last:])
+	return b.String()
 }
 
 // NormalizeCapturedText 去掉中文识别结果里字符之间多余的空格。

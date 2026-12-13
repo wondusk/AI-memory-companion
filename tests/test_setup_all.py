@@ -1,4 +1,5 @@
 from backend.setup_all import (
+    _verify_vosk_zip,
     _write_env_key,
     env_has_key,
     find_umi_engines,
@@ -42,3 +43,31 @@ def test_vosk_model_structure_detection(tmp_path):
 
     assert looks_like_vosk_model(model) is True
     assert looks_like_vosk_model(tmp_path / "missing") is False
+
+
+def test_vosk_zip_rejects_wrong_hash(tmp_path):
+    """模型包必须固定哈希：一条被投毒的下载不能被静默接受。"""
+    fake = tmp_path / "vosk.zip"
+    fake.write_bytes(b"not the official model")
+    assert _verify_vosk_zip(fake) is False
+
+
+def test_extract_rejects_prefix_sibling_escape(tmp_path, monkeypatch):
+    """`models-evil/` 这类同前缀兄弟目录不算「在 models/ 之内」。"""
+    import zipfile
+
+    from backend import setup_all
+
+    models = tmp_path / "models"
+    models.mkdir()
+    monkeypatch.setattr(setup_all, "MODELS_DIR", models)
+    monkeypatch.setattr(
+        setup_all, "VOSK_MODEL_DIR", models / "vosk-model-small-cn-0.22"
+    )
+
+    evil = tmp_path / "evil.zip"
+    with zipfile.ZipFile(evil, "w") as archive:
+        archive.writestr("../models-evil/evil.txt", "pwned")
+
+    assert setup_all._extract_vosk_zip(evil) is False
+    assert not (tmp_path / "models-evil").exists()

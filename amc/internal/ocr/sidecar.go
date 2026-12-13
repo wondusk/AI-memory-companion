@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"amc/internal/config"
@@ -69,9 +70,18 @@ func EnginesDir() string {
 }
 
 // ResolveEngineDir 定位引擎目录。
+//
+// 安全：override 只允许「应用自己的引擎目录」或「部署方用 LOCAL_OCR_<ENGINE>_DIR
+// 显式配置的目录」。否则渲染层（或任何 IPC 调用方）传一个自己的目录进来，就能让
+// 应用去执行任意同名 exe——那是一条从「有个可写目录」到「进程内持久化」的升级链。
 func ResolveEngineDir(engine, override string) (string, string, error) {
 	root := EnginesDir()
 	if override != "" {
+		if !allowedEngineOverride(engine, override) {
+			return "", override, &Error{
+				"拒绝在应用引擎目录之外执行 OCR 引擎：" + override +
+					"（请在设置里安装引擎，或用 LOCAL_OCR_<ENGINE>_DIR 显式配置）"}
+		}
 		if engine == "auto" {
 			for _, name := range []string{"paddle", "rapid"} {
 				if exeExists(name, override) {
@@ -121,6 +131,45 @@ func ResolveAuto() (engine, dir string, err error) {
 // rootDir 与 config.RootDir 保持一致（AMC_HOME > 项目目录 > exe 目录）。
 func rootDir() string {
 	return config.RootDir()
+}
+
+// engineCandidates 把 engine 展开成可能的具体引擎名（auto → paddle/rapid）。
+func engineCandidates(engine string) []string {
+	switch engine {
+	case "", "auto":
+		return []string{"paddle", "rapid"}
+	}
+	return []string{engine}
+}
+
+// allowedEngineOverride 判断 override 目录是否可信。
+func allowedEngineOverride(engine, dir string) bool {
+	want := cleanAbs(dir)
+	root := cleanAbs(EnginesDir())
+	if rel, err := filepath.Rel(root, want); err == nil && rel != "." && rel != ".." &&
+		!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+		return true
+	}
+	for _, name := range engineCandidates(engine) {
+		env := os.Getenv("LOCAL_OCR_" + strings.ToUpper(name) + "_DIR")
+		if env != "" && cleanAbs(env) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanAbs 统一成绝对路径（Windows 下大小写不敏感，统一小写比较）。
+func cleanAbs(p string) string {
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		abs = p
+	}
+	abs = filepath.Clean(abs)
+	if runtime.GOOS == "windows" {
+		abs = strings.ToLower(abs)
+	}
+	return abs
 }
 
 func exeExists(engine, dir string) bool {

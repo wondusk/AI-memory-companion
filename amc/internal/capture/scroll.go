@@ -32,11 +32,15 @@ const (
 )
 
 var (
-	user32Scroll     = windows.NewLazySystemDLL("user32.dll")
-	procSetCursorPos = user32Scroll.NewProc("SetCursorPos")
-	procSendInput    = user32Scroll.NewProc("SendInput")
-	procGetCursorPos = user32Scroll.NewProc("GetCursorPos")
+	user32Scroll          = windows.NewLazySystemDLL("user32.dll")
+	procSetCursorPos      = user32Scroll.NewProc("SetCursorPos")
+	procSendInput         = user32Scroll.NewProc("SendInput")
+	procGetCursorPos      = user32Scroll.NewProc("GetCursorPos")
+	procGetForegroundWnd  = user32Scroll.NewProc("GetForegroundWindow")
 )
+
+// errForegroundChanged 表示目标窗口已不在前台：绝不能继续注入滚轮事件。
+var errForegroundChanged = errors.New("目标窗口已不在前台，已停止滚动（避免把输入事件投给其它程序）")
 
 // mouseInput 用于 SendInput，结构与 MOUSEINPUT 对齐。
 type mouseInput struct {
@@ -125,9 +129,19 @@ func (c *scrollCursor) restore() {
 
 // sendWheel 在屏幕坐标 (x,y) 附近产生一次滚轮事件。
 // delta<0 向上滚动（翻历史），delta>0 向下滚动。每格 wheelDelta=120。
-func sendWheel(x, y int32, delta int) error {
+//
+// 安全：SendInput 是全局输入注入，落点取决于「当前前台窗口 + 光标位置」。
+// 目标窗口一旦失去前台（用户切窗口、弹窗抢焦点、窗口被关掉），滚轮就会滚到
+// 别的程序里（浏览器、编辑器、终端）。所以每次注入前都确认前台仍是目标窗口。
+func sendWheel(hwnd uintptr, x, y int32, delta int) error {
 	if delta == 0 {
 		return nil
+	}
+	if hwnd != 0 && procGetForegroundWnd != nil {
+		fg, _, _ := procGetForegroundWnd.Call()
+		if uintptr(fg) != hwnd {
+			return errForegroundChanged
+		}
 	}
 	// 先把鼠标移到目标坐标，确保滚轮落在聊天区命中窗口。
 	if procSetCursorPos != nil {
@@ -296,7 +310,7 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 		}
 
 		// 6) 滚动一步（向上 = 翻历史）
-		if err := sendWheel(int32(cx), int32(cy), -step); err != nil {
+		if err := sendWheel(info.HWND, int32(cx), int32(cy), -step); err != nil {
 			break
 		}
 		if err := sleepContext(ctx, stepDelay); err != nil {
@@ -320,7 +334,7 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 			if err := ctx.Err(); err != nil {
 				return result, err
 			}
-			if err := sendWheel(int32(cx), int32(cy), step); err != nil {
+			if err := sendWheel(info.HWND, int32(cx), int32(cy), step); err != nil {
 				break
 			}
 			if err := sleepContext(ctx, 80*time.Millisecond); err != nil {

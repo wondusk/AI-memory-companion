@@ -19,8 +19,11 @@ jobs:
     name: Build exe + portable zip + NSIS installer
     runs-on: windows-latest
     env:
-      # frontend/dist 已提交，跳过 npm 构建，减少 CI 波动
-      AMC_SKIP_FRONTEND: "1"
+      # 前端必须在 CI 里从源码构建：仓库里的 frontend/dist 只有 .gitkeep，
+      # 复用「已提交的 dist」会让发布件与审计过的源码对不上。
+      AMC_SKIP_FRONTEND: "0"
+      # 官方 Vosk 模型包 SHA256（与 amc/internal/assets VoskModelSHA256 一致）
+      VOSK_MODEL_SHA256: "3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba"
     steps:
       - uses: actions/checkout@v4
 
@@ -42,7 +45,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27.5"
           cache-dependency-path: amc/go.sum
 
       - uses: actions/setup-node@v4
@@ -57,20 +60,39 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Fetch Vosk runtime DLLs
+      - name: Fetch Vosk runtime DLLs（哈希固定）
         shell: pwsh
         run: |
-          python -m pip install --quiet "vosk==0.3.45"
+          python -m pip install --quiet --require-hashes -r .github/requirements-vosk.txt
           $dir = python -c "import vosk, os; print(os.path.dirname(vosk.__file__))"
           New-Item -ItemType Directory -Force amc/third_party/vosk | Out-Null
           Copy-Item "$dir\*.dll" amc/third_party/vosk -Force
+          # 逐条核对 DLL 哈希：这些 DLL 会进 exe 并在进程内加载
+          Get-Content .github/vosk-dlls.sha256 | ForEach-Object {
+            $line = $_.Trim()
+            if (-not $line -or $line.StartsWith('#')) { return }
+            $parts = $line -split '\s+', 2
+            $want = $parts[0]; $name = $parts[1]
+            $got = (Get-FileHash "amc/third_party/vosk/$name" -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $want) { throw "vosk dll sha256 mismatch: $name ($got != $want)" }
+          }
           Get-ChildItem amc/third_party/vosk | Select-Object Name, Length
 
-      - name: Fetch Vosk model
+      - name: Build frontend（从源码构建，禁止复用仓库里的 dist）
+        shell: pwsh
+        working-directory: amc/frontend
+        run: |
+          npm ci
+          npm run build
+          if (-not (Test-Path dist/index.html)) { throw "frontend build output missing" }
+
+      - name: Fetch Vosk model（固定 SHA256，防构建期投毒）
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force amc/models | Out-Null
           Invoke-WebRequest -Uri "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip" -OutFile "vosk-model.zip"
+          $got = (Get-FileHash vosk-model.zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $env:VOSK_MODEL_SHA256) { throw "vosk model sha256 mismatch: $got" }
           Expand-Archive "vosk-model.zip" -DestinationPath amc/models -Force
           if (-not (Test-Path "amc/models/vosk-model-small-cn-0.22/am/final.mdl")) { throw "model missing" }
 
@@ -144,3 +166,4 @@ jobs:
           $files = Get-ChildItem amc/dist/*.zip, amc/dist/*.exe
           gh release upload $tag $files --clobber
           gh release view $tag --json assets --jq '.assets[] | "\(.name)  \(.size)  \(.state)"'
+

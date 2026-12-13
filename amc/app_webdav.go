@@ -177,9 +177,9 @@ func (a *App) RestoreFromWebDAV(fileURL, passphrase string) (RestoreResult, erro
 	if strings.TrimSpace(fileURL) == "" {
 		return RestoreResult{}, fmt.Errorf("未指定要恢复的备份文件")
 	}
-	// 安全：恢复下载地址必须位于已保存的 WebDAV 地址之下，防 SSRF 拉到任意主机。
-	if base := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"); base != "" && !strings.HasPrefix(fileURL, base) {
-		return RestoreResult{}, fmt.Errorf("恢复地址必须位于已保存的 WebDAV 地址之下（防 SSRF）")
+	// 安全：恢复下载地址必须与已保存的 WebDAV 同主机同端口，且落在其目录之下。
+	if err := backup.ValidateFileURL(cfg.BaseURL, fileURL); err != nil {
+		return RestoreResult{}, err
 	}
 	name := fileURL
 	if i := strings.LastIndexAny(name, "/\\"); i >= 0 {
