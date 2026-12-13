@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"amc/internal/config"
+	"amc/internal/procenv"
 	"sync"
 	"syscall"
 	"time"
@@ -245,6 +246,7 @@ func (e *Engine) Start() error {
 	}
 	exe, args := commandFor(e.EngineName, e.Dir, e.Threads, e.Mkldnn)
 	cmd := exec.Command(exe, args...)
+	cmd.Env = procenv.From(os.Environ())
 	cmd.Dir = e.Dir
 	cmd.Stderr = io.Discard
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}

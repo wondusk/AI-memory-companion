@@ -131,7 +131,7 @@ func ScoreBatch(client *llm.Client, profile InterestProfile, items []Item) (map[
 	}
 	body, err := json.MarshalIndent(map[string]any{
 		"interest": map[string]any{
-			"recent_memories": profile.Titles,
+			"recent_memories": []string{}, // N-3 隐私：不再把记忆标题/摘要发送到云端，仅用主题词
 			"recent_topics":   profile.Topics,
 			"care_topics":     profile.InterestWords,
 			"avoid_topics":    profile.BlockedWords,

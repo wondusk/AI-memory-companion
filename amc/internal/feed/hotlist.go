@@ -321,7 +321,18 @@ func fetchHot(ctx context.Context, s hotSource) ([]HotItem, error) {
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Accept-Language", "zh-CN,zh-Hans;q=0.9")
 	req.Header.Set("Referer", s.Referer)
-	client := &http.Client{Timeout: 15 * time.Second}
+	if err := validatePublicURL(req.URL); err != nil {
+		return nil, err
+	}
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return fmt.Errorf("重定向过多")
+			}
+			return validatePublicURL(r.URL)
+		},
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -670,8 +681,8 @@ func ScoreHot(client *llm.Client, in HotScoreInput, items []HotScoreItem) (map[s
 	profile := in.Profile
 	body, err := json.MarshalIndent(map[string]any{
 		"interest": map[string]any{
-			"recent_memories": profile.Titles,
-			"recent_topics":   profile.Topics,
+		"recent_memories": []string{}, // N-3 隐私：不再上云记忆标题/摘要
+		"recent_topics":   profile.Topics,
 			"care_topics":     append(profile.InterestWords, in.InterestWords...),
 			"avoid_topics":    append(profile.BlockedWords, in.BlockedWords...),
 		},

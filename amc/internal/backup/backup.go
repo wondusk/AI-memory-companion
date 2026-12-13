@@ -71,15 +71,21 @@ func create(db *sql.DB, root, dbPath, prefix string) (Result, error) {
 	if db == nil {
 		return Result{}, fmt.Errorf("数据库未打开")
 	}
-	// 尽量把 WAL 里的内容落到主库文件；失败也不影响后续复制
-	_, _ = db.Exec("PRAGMA wal_checkpoint(TRUNCATE)")
-
 	dir := filepath.Join(root, "data", "backups")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return Result{}, err
 	}
 	name := prefix + time.Now().Format("20060102-150405") + ".zip"
 	path := filepath.Join(dir, name)
+
+	// N-13：用 VACUUM INTO 生成单事务一致性快照（含 WAL 中最新事务），
+	// 取代「checkpoint 结果丢弃 + 裸拷贝主库」——避免备份少事务或撕裂。
+	snap := filepath.Join(os.TempDir(), fmt.Sprintf("amc-backsnap-%d.db", time.Now().UnixNano()))
+	_ = os.Remove(snap)
+	if _, err := db.Exec("VACUUM INTO ?", snap); err != nil {
+		return Result{}, fmt.Errorf("生成备份快照失败：%w", err)
+	}
+	defer os.Remove(snap)
 
 	f, err := os.Create(path)
 	if err != nil {
@@ -120,7 +126,7 @@ func create(db *sql.DB, root, dbPath, prefix string) (Result, error) {
 		return closeErr
 	}
 
-	if err := add(dbPath, "memory.db", true); err != nil {
+	if err := add(snap, "memory.db", true); err != nil {
 		cleanup()
 		return Result{}, err
 	}
