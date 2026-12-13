@@ -1364,9 +1364,32 @@ func (a *App) PickDocument() (string, error) {
 }
 
 // ImportDocument 导入文档。
+// isSensitiveImportPath 拦截显而易见的密钥/系统敏感文件，降低 webview 被注入后
+// 把本地任意敏感文件读入并发往云端的风险（N-33，宽松黑名单，不影响正常文档导入）。
+func isSensitiveImportPath(p string) bool {
+	ap, err := filepath.Abs(p)
+	if err != nil {
+		return true
+	}
+	low := strings.ToLower(ap)
+	for _, seg := range []string{`\.ssh\`, `\.aws\`, `\.gnupg\`, `\appdata\`, `\windows\`, `\program files`, `\.git\`} {
+		if strings.Contains(low, seg) {
+			return true
+		}
+	}
+	switch strings.ToLower(filepath.Base(ap)) {
+	case ".env", "secret.bin", "id_rsa", "id_ed25519", "credentials", ".credentials", "env.bak.bin":
+		return true
+	}
+	return false
+}
+
 func (a *App) ImportDocument(path, dateStr string, deferIt, force bool) (importdoc.Report, error) {
 	if err := a.ensureDB(); err != nil {
 		return importdoc.Report{}, err
+	}
+	if isSensitiveImportPath(path) {
+		return importdoc.Report{}, fmt.Errorf("出于安全，拒绝导入该路径（疑似密钥/系统敏感文件）")
 	}
 	client := a.llmClient()
 	if client == nil {
@@ -2996,6 +3019,17 @@ func (a *App) restoreFromBackup(path, passphrase string) (RestoreResult, error) 
 	a.StopAudio()
 	if a.embedder != nil {
 		a.embedder.Stop()
+	}
+	// N-14：恢复前确认数据库空闲（wal_checkpoint busy≠0 表示仍有其它连接/进程在写），
+	// 有占用则中止，避免静默丢弃其它进程尚未落盘的事务。
+	if db != nil {
+		var busy, wlog, ckpt int
+		if err := db.QueryRow("PRAGMA wal_checkpoint(TRUNCATE)").Scan(&busy, &wlog, &ckpt); err != nil {
+			return RestoreResult{}, fmt.Errorf("恢复前无法确认数据库空闲（%v），已中止", err)
+		}
+		if busy != 0 {
+			return RestoreResult{}, fmt.Errorf("数据库仍被其它连接/进程占用（busy=%d），请先关闭其它实例后再恢复", busy)
+		}
 	}
 
 	// 关闭、替换、重开必须是一个初始化临界区；否则其他请求可能在替换途中重开旧库。
