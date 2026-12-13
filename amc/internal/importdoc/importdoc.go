@@ -86,6 +86,17 @@ func ExtractSections(path string) (string, []document.SectionInput, error) {
 }
 
 // extractPDFSections 逐页提取并保留 [[p.N]] 页码标签。
+// safeExtract 在解析不可信文档时兜底 recover，避免第三方解析库 panic 拖垮整个进程。
+func safeExtract(path string) (t string, s []document.SectionInput, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			t, s, err = "", nil, fmt.Errorf("文档解析崩溃（已拦截）：%v", r)
+		}
+	}()
+	t, s, err = ExtractSections(path)
+	return
+}
+
 func extractPDFSections(path, title string) (string, []document.SectionInput, error) {
 	f, reader, err := pdf.Open(path)
 	if err != nil {
@@ -197,7 +208,7 @@ type Options struct {
 
 // Import 执行导入。
 func Import(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
-	title, sections, err := ExtractSections(opt.Path)
+	title, sections, err := safeExtract(opt.Path)
 	if err != nil {
 		return Report{}, err
 	}
@@ -338,7 +349,7 @@ func saveEntityMap(db *sql.DB, mapping map[string]string) error {
 }
 // ImportLegacy 旧路径：4000 字切块，逐块调用 legacy 两步整合。
 func ImportLegacy(db *sql.DB, client *llm.Client, opt Options) (Report, error) {
-	title, sections, err := ExtractSections(opt.Path)
+	title, sections, err := safeExtract(opt.Path)
 	if err != nil {
 		return Report{}, err
 	}

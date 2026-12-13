@@ -20,6 +20,7 @@ import (
 
 	"amc/internal/config"
 	"amc/internal/logging"
+	"amc/internal/procenv"
 )
 
 // ErrNotReady 表示运行时或模型尚未安装。
@@ -243,6 +244,7 @@ func (m *Manager) ensureServer(ctx context.Context) (string, error) {
 		"--no-webui",
 	}
 	cmd = exec.Command(exe, args...)
+	cmd.Env = procenv.From(os.Environ())
 	cmd.Dir = RuntimeDir()
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	if logFile != nil {

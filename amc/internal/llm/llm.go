@@ -114,8 +114,21 @@ func New(cfg config.LLMConfig) *Client {
 		timeout = 30 * time.Second
 	}
 	return &Client{
-		Config:  cfg,
-		HTTP:    &http.Client{Timeout: timeout},
+		Config: cfg,
+		HTTP: &http.Client{
+			Timeout: timeout,
+			// 防 API Key 泄露：拒绝跨主机重定向（默认只剥离 Authorization/Cookie，
+			// 自定义的 x-api-key 会被原样转发到重定向目标）。
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return fmt.Errorf("重定向次数过多")
+				}
+				if len(via) > 0 && req.URL.Hostname() != via[0].URL.Hostname() {
+					return fmt.Errorf("拒绝跨主机重定向（防止 API Key 被转发）")
+				}
+				return nil
+			},
+		},
 		Retries: 2,
 		Backoff: 1500 * time.Millisecond,
 		usage:   &usageCounters{},

@@ -36,6 +36,14 @@
 - **`[L人物N]` 的可见性**：文本自带的占位符现在会带 `L` 前缀，属于「消歧优先于可读性」的取舍。
 - **测试注意**：`internal/usage::TestRecordAndDaily` 为日期相关历史测试（硬编码 2026-12-01 超出 `Daily(7)` 窗口），非安全改动引入。
 
+## 第三轮（本轮补修）
+
+- **N-24 子进程环境净化**：新增 `internal/procenv`，OCR 引擎 / llama-server / PowerShell 子进程用 `cmd.Env` 剔除 `ANTHROPIC_AUTH_TOKEN`、`*_API_KEY` 等敏感变量，避免第三方进程读到明文 key。
+- **N-26 LLM 重定向**：`llm.Client` 增加 `CheckRedirect`，拒绝跨主机重定向，防止 `x-api-key` 被 302 转发到攻击者域。
+- **N-27 CSP**：`frontend/index.html` 增加 `Content-Security-Policy`（`img-src 'self' data:`），阻止记忆/文档内的远程图片外连泄露在线状态；脚本/样式保留 `'unsafe-inline'` 以兼容 Wails。
+- **N-28 zstd 上限**：`wechatdb/query.go` 为解码器设置 `WithDecoderMaxMemory/MaxWindow` 并检查非 nil，防压缩炸弹与 nil panic。
+- **N-29 解析 recover**：`importdoc.safeExtract` 对不可信文档解析加 `recover` 兜底，避免第三方 PDF 库 panic 拖垮进程。
+
 ## 第一轮（commit 5cc3a55）：原有加固
 
 - H-1 微信/QQ 摘要：发往云端前经 `App.redactForCloud` 脱敏。

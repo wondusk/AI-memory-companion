@@ -40,13 +40,19 @@ type Session struct {
 	Unread   int    `json:"unread"`
 }
 
-var zstdReader, _ = zstd.NewReader(nil, zstd.WithDecoderConcurrency(1))
+var zstdReader, _ = zstd.NewReader(nil,
+	zstd.WithDecoderConcurrency(1),
+	zstd.WithDecoderMaxMemory(64<<20),
+	zstd.WithDecoderMaxWindow(64<<20),
+)
 
 // decodeContent 先尝试 zstd 解压（消息正文常被压缩），失败按 UTF-8 直读。
 func decodeContent(raw []byte) string {
 	if len(raw) >= 4 && raw[0] == 0x28 && raw[1] == 0xb5 && raw[2] == 0x2f && raw[3] == 0xfd {
-		if dec, err := zstdReader.DecodeAll(raw, nil); err == nil {
-			return string(dec)
+		if zstdReader != nil {
+			if dec, err := zstdReader.DecodeAll(raw, nil); err == nil {
+				return string(dec)
+			}
 		}
 	}
 	return string(raw)

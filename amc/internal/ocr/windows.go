@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"amc/internal/procenv"
 )
 
 //go:embed windows_ocr.ps1
@@ -110,6 +112,7 @@ $e = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 if ($null -eq $e) { exit 1 } else { "ok" }`)
 	script.Close()
 	cmd := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path)
+	cmd.Env = procenv.From(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	out, err := cmd.Output()
 	return err == nil && strings.Contains(string(out), "ok")
