@@ -585,6 +585,11 @@ func (r *Reader) captureInfo(info WindowInfo) (string, *IngestResult) {
 		width, height = ScreenSize()
 		x, y = 0, 0
 	}
+	// 整屏采集会把桌面像素一起截进来（桌面窗口被显式排除在遮挡判定之外）。
+	// 只有屏幕被非桌面、不透明的窗口完整铺满时才允许截整屏，否则跳过并说明原因。
+	if r.FullScreen && DesktopVisibleInRect(x, y, width, height) {
+		return "desktop-visible: 整屏采集会截到桌面像素，已跳过（请把窗口铺满屏幕或关闭整屏采集）", nil
+	}
 	// 截的是屏幕像素：叠在前台窗口之上（或落在截取区域里的其它窗口）会一起被 OCR 入库，
 	// 所以排除规则必须对「区域里实际可见的窗口」生效，而不只是前台窗口本身。
 	if reason := excludedOverlapReason(x, y, width, height, r.Exclusions, info.HWND, r.ownProcess()); reason != "" {

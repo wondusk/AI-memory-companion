@@ -20,7 +20,14 @@ func win(hwnd uintptr, l, t, r, b int32, title, process, class string) visibleWi
 		Title:   title,
 		Process: process,
 		Class:   class,
+		Opaque:  true, // 默认不透明：与旧实现的遮挡口径一致
 	}
+}
+
+// transp 把窗口标记成透明（录屏框、悬浮球这类置顶层叠窗口）。
+func transp(w visibleWindow) visibleWindow {
+	w.Opaque = false
+	return w
 }
 
 // TestOverlappingExcludedDetectsVisibleExcludedWindow 被排除的窗口落在截取区域内、
@@ -169,5 +176,85 @@ func TestScanVisibleWindowsOnLiveDesktop(t *testing.T) {
 	rules := ExclusionRules{TitleKeywords: []string{"__amc_no_such_title__"}, Processes: []string{"__amc_no_such_process__"}}
 	if why := excludedOverlapReason(0, 0, 1920, 1080, rules, 0, ""); why != "" {
 		t.Fatalf("不可能命中的规则却拦下了：%s", why)
+	}
+}
+
+// TestTransparentWindowDoesNotOcclude 透明置顶窗口不能当遮挡者：
+// 录屏框/悬浮球下面压着的密码管理器弹窗仍然会被截到，必须拦下。
+func TestTransparentWindowDoesNotOcclude(t *testing.T) {
+	target := rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080}
+	overlay := transp(win(3, 0, 0, 1920, 1080, "录屏框", "recorder.exe", "Recorder"))
+	keepass := win(2, 100, 100, 400, 300, "KeePass", "keepass.exe", "KeePass")
+	windows := []visibleWindow{overlay, keepass}
+	if why := overlappingExcluded(windows, target, rulesForTest(), 0, ""); why == "" {
+		t.Fatal("透明窗口之下的被排除窗口必须拦下")
+	}
+	// 对照：同一组窗口，遮挡者不透明时才算遮住。
+	opaque := []visibleWindow{win(3, 0, 0, 1920, 1080, "录屏框", "recorder.exe", "Recorder"), keepass}
+	if why := overlappingExcluded(opaque, target, rulesForTest(), 0, ""); why != "" {
+		t.Fatalf("不透明窗口整块遮住时不应拦下，却得到：%s", why)
+	}
+}
+
+// TestCoveredByUnion 并集覆盖判定：两个窗口拼起来能盖满算覆盖，留缝算未覆盖。
+func TestCoveredByUnion(t *testing.T) {
+	target := rect{Left: 0, Top: 0, Right: 100, Bottom: 100}
+	tiled := []rect{{Left: 0, Top: 0, Right: 100, Bottom: 50}, {Left: 0, Top: 50, Right: 100, Bottom: 100}}
+	if !coveredByUnion(target, tiled) {
+		t.Fatal("两块矩形拼满目标区域时应判定为已覆盖")
+	}
+	gap := []rect{{Left: 0, Top: 0, Right: 100, Bottom: 50}, {Left: 0, Top: 60, Right: 100, Bottom: 100}}
+	if coveredByUnion(target, gap) {
+		t.Fatal("留有缝隙时不应判定为已覆盖")
+	}
+	if coveredByUnion(target, nil) {
+		t.Fatal("没有任何矩形时不应判定为已覆盖")
+	}
+	if coveredByUnion(target, []rect{{Left: 200, Top: 200, Right: 300, Bottom: 300}}) {
+		t.Fatal("目标区域之外的矩形不应参与覆盖")
+	}
+	// 超出目标的矩形要先裁剪再参与判定，不能把覆盖范围算到目标外面去。
+	if coveredByUnion(target, []rect{{Left: -500, Top: -500, Right: 50, Bottom: 50}}) {
+		t.Fatal("只盖住四分之一时不应判定为已覆盖")
+	}
+}
+
+// TestDesktopVisible 整屏采集的桌面判定：桌面窗口不算遮挡者，任务栏算。
+func TestDesktopVisible(t *testing.T) {
+	target := rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080}
+	// 只有一个最大化窗口 + 任务栏：桌面完全被盖住。
+	covered := []visibleWindow{
+		win(1, 0, 0, 1920, 1040, "浏览器", "chrome.exe", "Chrome_WidgetWin_1"),
+		win(2, 0, 1040, 1920, 1080, "任务栏", "explorer.exe", "Shell_TrayWnd"),
+		win(3, 0, 0, 1920, 1080, "Program Manager", "explorer.exe", "Progman"),
+	}
+	if desktopVisible(covered, target) {
+		t.Fatal("屏幕被窗口铺满时不应判定为露出桌面")
+	}
+	// 窗口没有铺满：桌面像素会进截图。
+	partial := []visibleWindow{
+		win(1, 100, 100, 900, 600, "浏览器", "chrome.exe", "Chrome_WidgetWin_1"),
+		win(2, 0, 0, 1920, 1080, "Program Manager", "explorer.exe", "Progman"),
+	}
+	if !desktopVisible(partial, target) {
+		t.Fatal("窗口未铺满屏幕时必须判定为露出桌面")
+	}
+	// 透明置顶窗口不能把桌面「盖住」。
+	transparent := []visibleWindow{
+		transp(win(1, 0, 0, 1920, 1080, "悬浮球", "float.exe", "Float")),
+	}
+	if !desktopVisible(transparent, target) {
+		t.Fatal("透明窗口不应算作遮住桌面")
+	}
+}
+
+// TestFullScreenPathChecksDesktop 门禁：整屏采集路径必须调用桌面露出检查。
+func TestFullScreenPathChecksDesktop(t *testing.T) {
+	data, err := os.ReadFile("screen.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "r.FullScreen && DesktopVisibleInRect(") {
+		t.Fatal("screen.go 未调用 DesktopVisibleInRect(：整屏采集会把桌面像素写进记忆库")
 	}
 }
