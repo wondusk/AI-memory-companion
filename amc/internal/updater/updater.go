@@ -24,6 +24,57 @@ func requireSignature() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("AMC_REQUIRE_SIGNATURE")), "1")
 }
 
+// signaturePolicy 描述一次下载的签名要求。
+type signaturePolicy struct {
+	// RequireSigned 为真时，没有有效 Authenticode 签名的安装包一律拒绝。
+	RequireSigned bool
+	// Publisher 非空时，签名主体必须包含该子串（不区分大小写）——发布者 pinning。
+	Publisher string
+}
+
+// currentSignaturePolicy 给出签名策略：
+//   - AMC_REQUIRE_SIGNATURE=1 → 强制要求签名（显式开关）；
+//   - AMC_UPDATE_PUBLISHER 非空 → 强制要求签名且主体必须匹配；
+//   - 当前运行的 exe 已通过 Authenticode 校验 → 强制要求更新包也签名（**防降级**：
+//     攻击者把已签名版本换成未签名版本，是替换二进制剩下的唯一一条路）；
+//   - 其余情况（历史未签名安装）→ 只告警，保持可更新，不把现有用户锁死。
+func currentSignaturePolicy(runningSigned bool) signaturePolicy {
+	p := signaturePolicy{
+		RequireSigned: requireSignature() || runningSigned,
+		Publisher:     strings.TrimSpace(os.Getenv("AMC_UPDATE_PUBLISHER")),
+	}
+	if p.Publisher != "" {
+		p.RequireSigned = true
+	}
+	return p
+}
+
+// runningExeSigned 判断当前运行的可执行文件是否带有效签名（测试可替换）。
+var runningExeSigned = func() bool {
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	signed, err := VerifySignature(exe)
+	if err != nil {
+		logging.Warn("当前可执行文件签名校验失败（%v），按未签名处理", err)
+		return false
+	}
+	return signed
+}
+
+// reason 说明为什么强制要求签名（写进拒绝更新的错误信息，便于用户判断）。
+func (p signaturePolicy) reason() string {
+	switch {
+	case p.Publisher != "":
+		return "已配置 AMC_UPDATE_PUBLISHER=" + p.Publisher
+	case requireSignature():
+		return "AMC_REQUIRE_SIGNATURE=1"
+	default:
+		return "当前安装已签名，拒绝降级到未签名版本"
+	}
+}
+
 // 默认从官方仓库读取 Release；可用 AMC_UPDATE_REPO 覆盖（例如 fork 自测）。
 const DefaultRepo = "wondusk/AI-memory-companion"
 
@@ -217,19 +268,32 @@ func Download(ctx context.Context, client *http.Client, assetURL, version, destD
 		return "", err
 	}
 	// Authenticode：digest 只能证明「内容与 GitHub 上的一致」，签名才能证明
-	// 「发布者是我们」。默认在签名无效时只告警（老版本仍未签名），
-	// 设置 AMC_REQUIRE_SIGNATURE=1 后强制要求签名。
+	// 「发布者是我们」。是否强制由 currentSignaturePolicy 决定：
+	// 显式开关 / 当前 exe 已签名（防降级）/ 配置了发布者 pinning 时强制，
+	// 历史未签名安装保持只告警。
+	policy := currentSignaturePolicy(runningExeSigned())
 	signed, sigErr := VerifySignature(tmp)
 	if sigErr != nil || !signed {
-		if requireSignature() {
+		if policy.RequireSigned {
 			os.Remove(tmp)
 			if sigErr != nil {
 				return "", fmt.Errorf("安装包签名校验失败，已拒绝自动更新：%w", sigErr)
 			}
-			return "", fmt.Errorf("安装包没有有效的 Authenticode 签名，已拒绝自动更新（AMC_REQUIRE_SIGNATURE=1）")
+			return "", fmt.Errorf("安装包没有有效的 Authenticode 签名，已拒绝自动更新（策略：%s）", policy.reason())
 		}
 		logging.Warn("更新包未通过 Authenticode 校验（%v），当前策略仅告警", sigErr)
 	} else {
+		if policy.Publisher != "" {
+			subject, serr := SignerSubject(tmp)
+			if serr != nil {
+				os.Remove(tmp)
+				return "", fmt.Errorf("读取更新包签名主体失败，已拒绝自动更新：%w", serr)
+			}
+			if !strings.Contains(strings.ToLower(subject), strings.ToLower(policy.Publisher)) {
+				os.Remove(tmp)
+				return "", fmt.Errorf("更新包签名主体 %q 与要求的发布者 %q 不符，已拒绝自动更新", subject, policy.Publisher)
+			}
+		}
 		logging.Info("更新包 Authenticode 签名有效：%s", filepath.Base(tmp))
 	}
 	want := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(expectedDigest)), "sha256:")

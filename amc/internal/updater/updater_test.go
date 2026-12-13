@@ -79,6 +79,8 @@ func TestCheckReturnsNilWhenUpToDate(t *testing.T) {
 }
 
 func TestDownloadWritesVerifiedFile(t *testing.T) {
+	t.Setenv("AMC_REQUIRE_SIGNATURE", "")
+	t.Setenv("AMC_UPDATE_PUBLISHER", "")
 	payload := append([]byte("MZ"), make([]byte, 2<<20)...)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(payload)
@@ -110,6 +112,8 @@ func TestDownloadWritesVerifiedFile(t *testing.T) {
 }
 
 func TestDownloadVerifiesDigest(t *testing.T) {
+	t.Setenv("AMC_REQUIRE_SIGNATURE", "")
+	t.Setenv("AMC_UPDATE_PUBLISHER", "")
 	payload := append([]byte("MZ"), make([]byte, 2<<20)...)
 	sum := sha256.Sum256(payload)
 	digest := "sha256:" + hex.EncodeToString(sum[:])
@@ -139,5 +143,104 @@ func TestDownloadVerifiesDigest(t *testing.T) {
 func TestDownloadRejectsForeignHost(t *testing.T) {
 	if _, err := Download(context.Background(), nil, "https://evil.example.com/app.exe", "0.4.0", t.TempDir(), ""); err == nil {
 		t.Fatalf("应拒绝非 GitHub 域名")
+	}
+}
+
+// TestSignaturePolicy 签名策略口径：显式开关、当前 exe 已签名（防降级）、
+// 发布者 pinning 三条都会强制要求签名；历史未签名安装保持只告警。
+func TestSignaturePolicy(t *testing.T) {
+	t.Setenv("AMC_REQUIRE_SIGNATURE", "")
+	t.Setenv("AMC_UPDATE_PUBLISHER", "")
+	if p := currentSignaturePolicy(false); p.RequireSigned || p.Publisher != "" {
+		t.Fatalf("未签名安装 + 无开关时应只告警：%+v", p)
+	}
+	if p := currentSignaturePolicy(true); !p.RequireSigned {
+		t.Fatal("当前 exe 已签名时必须强制要求更新包签名（防降级）")
+	}
+	t.Setenv("AMC_REQUIRE_SIGNATURE", "1")
+	if p := currentSignaturePolicy(false); !p.RequireSigned {
+		t.Fatal("AMC_REQUIRE_SIGNATURE=1 时必须强制要求签名")
+	}
+	t.Setenv("AMC_REQUIRE_SIGNATURE", "")
+	t.Setenv("AMC_UPDATE_PUBLISHER", "Acme Corp")
+	p := currentSignaturePolicy(false)
+	if !p.RequireSigned || p.Publisher != "Acme Corp" {
+		t.Fatalf("配置发布者 pinning 后必须强制签名并带上主体：%+v", p)
+	}
+	if p.reason() == "" {
+		t.Fatal("拒绝原因不应为空")
+	}
+}
+
+// TestDownloadRejectsUnsignedWhenRunningSigned 当前安装已签名时，未签名的更新包必须拒绝
+// （攻击者把已签名版本换成未签名版本，是替换二进制剩下的唯一一条路）。
+func TestDownloadRejectsUnsignedWhenRunningSigned(t *testing.T) {
+	t.Setenv("AMC_REQUIRE_SIGNATURE", "")
+	t.Setenv("AMC_UPDATE_PUBLISHER", "")
+	old := runningExeSigned
+	runningExeSigned = func() bool { return true }
+	defer func() { runningExeSigned = old }()
+
+	payload := append([]byte("MZ"), make([]byte, 1<<20)...)
+	sum := sha256.Sum256(payload)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	oldHosts := allowedHosts
+	allowedHosts = append(append([]string{}, oldHosts...), "127.0.0.1")
+	oldHTTPS := requireHTTPS
+	requireHTTPS = false
+	defer func() {
+		allowedHosts = oldHosts
+		requireHTTPS = oldHTTPS
+	}()
+
+	if _, err := Download(context.Background(), server.Client(), server.URL+"/asset.exe",
+		"0.4.0", t.TempDir(), "sha256:"+hex.EncodeToString(sum[:])); err == nil {
+		t.Fatal("当前安装已签名时，未签名更新包必须被拒绝")
+	}
+}
+
+// TestDownloadRejectsWhenPublisherPinned 配置 AMC_UPDATE_PUBLISHER 后，
+// 签名主体对不上（或干脆没签名）一律拒绝。
+func TestDownloadRejectsWhenPublisherPinned(t *testing.T) {
+	t.Setenv("AMC_REQUIRE_SIGNATURE", "")
+	t.Setenv("AMC_UPDATE_PUBLISHER", "Definitely-Not-Us")
+	old := runningExeSigned
+	runningExeSigned = func() bool { return false }
+	defer func() { runningExeSigned = old }()
+
+	payload := append([]byte("MZ"), make([]byte, 1<<20)...)
+	sum := sha256.Sum256(payload)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer server.Close()
+
+	oldHosts := allowedHosts
+	allowedHosts = append(append([]string{}, oldHosts...), "127.0.0.1")
+	oldHTTPS := requireHTTPS
+	requireHTTPS = false
+	defer func() {
+		allowedHosts = oldHosts
+		requireHTTPS = oldHTTPS
+	}()
+
+	if _, err := Download(context.Background(), server.Client(), server.URL+"/asset.exe",
+		"0.4.0", t.TempDir(), "sha256:"+hex.EncodeToString(sum[:])); err == nil {
+		t.Fatal("配置发布者 pinning 后，未签名更新包必须被拒绝")
+	}
+}
+
+// TestSignerSubjectRejectsUnsignedFile 未签名文件必须返回错误（失败即拒绝）。
+func TestSignerSubjectRejectsUnsignedFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "unsigned.exe")
+	if err := os.WriteFile(path, append([]byte("MZ"), make([]byte, 4096)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if subject, err := SignerSubject(path); err == nil {
+		t.Fatalf("未签名文件不应返回签名主体，却得到 %q", subject)
 	}
 }
