@@ -132,7 +132,8 @@ func (a *App) ChatScanPreview(maxPages int, minScore float64) (ChatScanResult, e
 		return ChatScanResult{}, fmt.Errorf("当前前台是本应用；请切到微信/QQ 的聊天窗口后再试")
 	}
 
-	scan := &capture.ScrollScan{Ctx: ctx, OCREngine: engine, MinChars: 6}
+	scan := &capture.ScrollScan{Ctx: ctx, OCREngine: engine, MinChars: 6,
+		Exclusions: capture.LoadExclusions("", nil, nil)}
 	scan.Callback = func(page int, _ string, _ bool) {
 		a.mu.Lock()
 		a.chatScanPage = page

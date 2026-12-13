@@ -184,6 +184,36 @@
   `stillOwnedByLiveProcess`（进程创建时间在测试里造不出来，只能喂时间戳），
   覆盖「长会话保留 / PID 复用删除 / 进程已退出删除」三个分支。
 
+## 第十三轮（截屏区域 vs 排除规则：M-7）
+
+- **M-7 排除规则只管前台窗口**：截屏采的是**屏幕像素**，不是「前台窗口的像素」。
+  旧实现只在 `IsExcluded(info)` 里判前台窗口本身——密码管理器弹窗、验证码通知、
+  另一个置顶聊天窗只要叠在前台窗口之上，就会一起被截、一起 OCR、一起进记忆库；
+  `Reader.FullScreen` 更直接，把截取区域换成整屏，规则覆盖范围从「一个窗口」变成
+  「桌面上的一切」，而排除名单对此完全无效。
+- **修复**：新增 `internal/capture/overlap.go`。截取前按 Z 序枚举可见顶层窗口
+  （`GetTopWindow` + `GetWindow(GW_HWNDNEXT)`，**不用 `EnumWindows`+`NewCallback`**——
+  Go 的回调槽固定且不回收，每秒级采集会把槽耗尽后 panic），凡是落在截取区域内、
+  且未被更高层窗口**整块**遮住的窗口，都按同一套排除规则再判一遍，命中就不截。
+  `Reader.captureInfo`（普通与 FullScreen 两条路径）与 `ScrollScan.ScrollForWindow`
+  都已接入；滚动抓取**每页都重新检查**，中途弹出的窗口同样拦下。
+  `ScrollScan` 新增 `Exclusions` / `OwnProcess` 字段，`app_chat.go` 与 CLI 两个调用点已接线。
+- **遮挡判定**只认「单个更高层窗口整块覆盖」，被多个窗口拼起来盖住算「未遮住」，
+  宁可多拦一次；只遮住一部分也算可见。
+- **桌面/任务栏窗口不参与判定**（`Progman` / `WorkerW` / `Shell_TrayWnd`）：
+  默认规则里有 `program manager`，而桌面窗口几乎总是可见且铺满屏幕，不跳过的话
+  FullScreen 采集会被桌面永久挡掉。
+- 门禁：`overlap_test.go`（可见 / 被遮住 / 部分遮住 / 不相交 / 自身进程 / 前台窗口 /
+  桌面窗口 / 空规则 + 几何判定 + 真实桌面枚举冒烟 + 「两条截屏路径都必须调用
+  `excludedOverlapReason(`」的源码扫描）。三条反向验证均已复现旧行为下测试失败。
+- **残留风险**：
+  1. 把任何可见窗口都当不透明处理——**透明置顶窗口**（录屏框、悬浮球）之下若压着被排除
+     的窗口，本检查会漏掉。
+  2. FullScreen 模式下**桌面与任务栏像素仍会被截**（这是该模式的存在意义，桌面窗口被
+     显式跳过）；不希望桌面内容入库的用户不应开启 FullScreen。
+  3. 每次采集多一次窗口枚举（几十个窗口、每个一次 `QueryFullProcessImageName`），
+     开销在毫秒级，但未做基准测试。
+
 ## 依赖与工具链
 
 - Go 依赖：`github.com/andybalholm/brotli v1.2.7`、`github.com/klauspost/compress v1.20.2`（已避开 GO-2026-6888 / GO-2026-6865）。

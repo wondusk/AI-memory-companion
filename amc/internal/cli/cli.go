@@ -695,7 +695,8 @@ func cmdChatCap(args []string) error {
 	if info == nil {
 		return fmt.Errorf("没有可读取的前台窗口，请先把微信/QQ 聊天窗口切到前台")
 	}
-	scan := &capture.ScrollScan{OCREngine: engine, MinChars: 6}
+	scan := &capture.ScrollScan{OCREngine: engine, MinChars: 6,
+		Exclusions: capture.LoadExclusions("", nil, nil)}
 	res, err := scan.ScrollForWindow(*info, capture.ScrollOptions{MaxPages: *maxPages, DryRun: true, RestoreBottom: true, ContentLeftRatio: 0.3, LastFrames: 2})
 	if err != nil {
 		return err

@@ -576,6 +576,11 @@ func (r *Reader) ownProcess() string {
 	if r.OwnProcess != "" {
 		return r.OwnProcess
 	}
+	return selfProcess()
+}
+
+// selfProcess 返回当前可执行文件名（取不到时为空串）。
+func selfProcess() string {
 	exe, err := os.Executable()
 	if err != nil {
 		return ""
@@ -607,6 +612,11 @@ func (r *Reader) captureInfo(info WindowInfo) (string, *IngestResult) {
 	if r.FullScreen {
 		width, height = ScreenSize()
 		x, y = 0, 0
+	}
+	// 截的是屏幕像素：叠在前台窗口之上（或落在截取区域里的其它窗口）会一起被 OCR 入库，
+	// 所以排除规则必须对「区域里实际可见的窗口」生效，而不只是前台窗口本身。
+	if reason := excludedOverlapReason(x, y, width, height, r.Exclusions, info.HWND, r.ownProcess()); reason != "" {
+		return "excluded-overlap: " + reason, nil
 	}
 	pngBytes, err := CaptureRect(x, y, width, height)
 	if err != nil {

@@ -32,11 +32,11 @@ const (
 )
 
 var (
-	user32Scroll          = windows.NewLazySystemDLL("user32.dll")
-	procSetCursorPos      = user32Scroll.NewProc("SetCursorPos")
-	procSendInput         = user32Scroll.NewProc("SendInput")
-	procGetCursorPos      = user32Scroll.NewProc("GetCursorPos")
-	procGetForegroundWnd  = user32Scroll.NewProc("GetForegroundWindow")
+	user32Scroll         = windows.NewLazySystemDLL("user32.dll")
+	procSetCursorPos     = user32Scroll.NewProc("SetCursorPos")
+	procSendInput        = user32Scroll.NewProc("SendInput")
+	procGetCursorPos     = user32Scroll.NewProc("GetCursorPos")
+	procGetForegroundWnd = user32Scroll.NewProc("GetForegroundWindow")
 )
 
 // errForegroundChanged 表示目标窗口已不在前台：绝不能继续注入滚轮事件。
@@ -90,6 +90,11 @@ type ScrollScan struct {
 	}
 	// MinChars 去噪阈值：识别文本少于该长度时不纳入计数。
 	MinChars int
+	// Exclusions 排除规则：截取区域内若有被排除的窗口可见（弹窗、置顶聊天窗等），
+	// 不截也不 OCR——滚动抓取采的是屏幕像素，叠在上面的窗口会一起进库。
+	Exclusions ExclusionRules
+	// OwnProcess 自身进程名（可空，默认取当前可执行文件），用于忽略应用自己的窗口。
+	OwnProcess string
 	// Callback 可选，每页 OCR 完成后触发，用于展示进度；nil 表示不回调。
 	Callback func(page int, text string, finished bool)
 }
@@ -235,6 +240,16 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 	shotY := info.Y + int(float64(info.Height)*0.08)
 	shotH := info.Height - (shotY - info.Y)
 
+	own := s.OwnProcess
+	if own == "" {
+		own = selfProcess()
+	}
+	// 每一页都重新检查：滚动过程中随时可能弹出密码框/验证码通知，
+	// 只在开头查一次等于把后半程的窗口都放行。
+	if why := excludedOverlapReason(shotX, shotY, shotW, shotH, s.Exclusions, info.HWND, own); why != "" {
+		return nil, fmt.Errorf("采集区域内有被排除的窗口可见：%s", why)
+	}
+
 	result := &ScrollResult{}
 	prevSig := uint64(0)
 	noChange := 0
@@ -244,6 +259,10 @@ func (s *ScrollScan) ScrollForWindow(info WindowInfo, opt ScrollOptions) (*Scrol
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return result, err
+		}
+		if why := excludedOverlapReason(shotX, shotY, shotW, shotH, s.Exclusions, info.HWND, own); why != "" {
+			// 中途出现被排除的窗口：已抓到的页照常返回，但不再继续截。
+			break
 		}
 		// 1) 截图（只截内容区，排除左栏会话列表噪声）
 		png, err := CaptureRect(shotX, shotY, shotW, shotH)
