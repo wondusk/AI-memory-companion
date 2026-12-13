@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ledongthuc/pdf"
+	"github.com/jh125486/pdf"
 
 	"amc/internal/document"
 	"amc/internal/graph"
@@ -26,6 +26,10 @@ import (
 
 // MaxSectionChars 单段字符预算。
 const MaxSectionChars = 20000
+
+// maxDocTextBytes 是「解压/解析后文本」的硬上限：输入文件 ≤64MB 并不能阻止
+// 小压缩包膨胀出 GB 级文本。
+const maxDocTextBytes = 32 << 20
 
 // Report 导入结果。
 type Report struct {
@@ -43,6 +47,9 @@ type Report struct {
 
 // ExtractSections 从文件提取文本段。
 func ExtractSections(path string) (string, []document.SectionInput, error) {
+	if info, e := os.Stat(path); e == nil && info.Size() > 64<<20 {
+		return "", nil, fmt.Errorf("文件超过 64MB，已拒绝解析（防解析器资源耗尽）")
+	}
 	ext := strings.ToLower(filepath.Ext(path))
 	title := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	if ext == ".pdf" {
@@ -87,6 +94,7 @@ func extractPDFSections(path, title string) (string, []document.SectionInput, er
 	defer f.Close()
 
 	var sections []document.SectionInput
+	extracted := 0
 	for i := 1; i <= reader.NumPage(); i++ {
 		page := reader.Page(i)
 		text, err := page.GetPlainText(nil)
@@ -96,6 +104,10 @@ func extractPDFSections(path, title string) (string, []document.SectionInput, er
 		text = strings.TrimSpace(text)
 		if text == "" {
 			continue
+		}
+		extracted += len(text)
+		if extracted > maxDocTextBytes {
+			return "", nil, fmt.Errorf("PDF 文本超过 %d MB，已中止解析（防内存耗尽）", maxDocTextBytes>>20)
 		}
 		chunks := textutil.SplitText(text, MaxSectionChars)
 		for j, chunk := range chunks {
@@ -128,6 +140,11 @@ func extractDOCX(path string) (string, error) {
 	if doc == nil {
 		return "", fmt.Errorf("DOCX 缺少 word/document.xml")
 	}
+	// 压缩包炸弹：文件本身可能只有几十 KB，解压后却是 GB 级文本。
+	// 64MB 的输入上限只管「压缩后」，这里必须再管「解压后」。
+	if doc.UncompressedSize64 > uint64(maxDocTextBytes) {
+		return "", fmt.Errorf("DOCX 正文解压后超过 %d MB，已拒绝（防解压炸弹）", maxDocTextBytes>>20)
+	}
 	rc, err := doc.Open()
 	if err != nil {
 		return "", err
@@ -151,6 +168,9 @@ func extractDOCX(path string) (string, error) {
 			}
 		case xml.CharData:
 			if inText {
+				if buf.Len()+len(t) > maxDocTextBytes {
+					return "", fmt.Errorf("DOCX 正文超过 %d MB，已中止解析（防内存耗尽）", maxDocTextBytes>>20)
+				}
 				buf.Write([]byte(t))
 			}
 		case xml.EndElement:

@@ -259,7 +259,7 @@ func (a *App) WeChatAnalyze(talker string, limit int, minScore float64, useAI bo
 		res.Warning = "未配置 API key：已完成本地筛选；配置模型后可生成会话摘要"
 		return res, nil
 	}
-	transcript := buildTranscript(msgs, name, 6000)
+	transcript := a.redactForCloud(buildTranscript(msgs, name, 6000))
 	if transcript == "" {
 		res.Warning = "该会话没有可摘要的文本消息"
 		return res, nil

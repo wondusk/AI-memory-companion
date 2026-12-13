@@ -17,6 +17,9 @@ import (
 	"time"
 )
 
+// maxWebDAVDownload 是单个远端备份的下载上限（防被恶意服务器灌满磁盘）。
+const maxWebDAVDownload = 1 << 30
+
 // WebDAVConfig 是 WebDAV 目标配置。
 type WebDAVConfig struct {
 	// BaseURL 是 WebDAV 根地址，例如 https://dav.example.com/remote.php/dav/files/me/amc
@@ -30,6 +33,66 @@ type WebDAVResult struct {
 	URL    string `json:"url"`    // 最终文件 URL
 	Bytes  int64  `json:"bytes"`  // 上传字节数
 	Remote string `json:"remote"` // 远端相对路径
+}
+
+// ValidateFileURL 校验「恢复用的远端地址」确实落在已保存的 WebDAV 目录之下。
+//
+// 不能只做字符串前缀比较：base 为 https://dav.example.com 时，
+// https://dav.example.com.attacker.tld/x.zip 同样「以 base 开头」，但主机完全不同，
+// 请求会带着 Basic Auth 打到攻击者服务器。这里比较 Hostname + 端口 + 路径前缀。
+func ValidateFileURL(baseURL, fileURL string) error {
+	base, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || base.Hostname() == "" {
+		return fmt.Errorf("WebDAV 地址无效")
+	}
+	target, err := url.Parse(strings.TrimSpace(fileURL))
+	if err != nil || target.Hostname() == "" {
+		return fmt.Errorf("恢复地址无效")
+	}
+	if err := requireHTTPS(target); err != nil {
+		return err
+	}
+	if !strings.EqualFold(base.Hostname(), target.Hostname()) {
+		return fmt.Errorf("恢复地址的主机（%s）与已保存的 WebDAV 主机（%s）不一致，已拒绝（防 SSRF/凭据外发）",
+			target.Hostname(), base.Hostname())
+	}
+	if basePort, targetPort := portOf(base), portOf(target); basePort != targetPort {
+		return fmt.Errorf("恢复地址的端口与已保存的 WebDAV 端口不一致，已拒绝")
+	}
+	basePath := strings.TrimRight(path.Clean(base.EscapedPath()), "/")
+	targetPath := path.Clean(target.EscapedPath())
+	if basePath != "" && basePath != "/" && !strings.HasPrefix(targetPath, basePath+"/") {
+		return fmt.Errorf("恢复地址不在已保存的 WebDAV 目录下，已拒绝")
+	}
+	return nil
+}
+
+func portOf(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if strings.EqualFold(u.Scheme, "https") {
+		return "443"
+	}
+	return "80"
+}
+
+// requireHTTPS 只允许 https；回环/本机地址（本地自测、自建 NAS）与
+// AMC_ALLOW_INSECURE_WEBDAV=1 例外。
+func requireHTTPS(u *url.URL) error {
+	if u.Scheme == "https" {
+		return nil
+	}
+	if u.Scheme == "http" {
+		if strings.EqualFold(strings.TrimSpace(os.Getenv("AMC_ALLOW_INSECURE_WEBDAV")), "1") {
+			return nil
+		}
+		host := strings.Trim(u.Hostname(), "[]")
+		if strings.EqualFold(host, "localhost") || host == "127.0.0.1" || host == "::1" {
+			return nil
+		}
+	}
+	return fmt.Errorf("WebDAV 必须使用 https://（明文 http 会让 Basic Auth 凭据与备份内容暴露在链路上）")
 }
 
 // UploadWebDAV 把本地 zip 以 PUT 方式上传到 WebDAV，必要时逐级 MKCOL 建目录。
@@ -54,6 +117,9 @@ func UploadWebDAV(ctx context.Context, cfg WebDAVConfig, localPath string) (WebD
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return WebDAVResult{}, fmt.Errorf("WebDAV 地址必须以 http:// 或 https:// 开头")
+	}
+	if err := requireHTTPS(u); err != nil {
+		return WebDAVResult{}, err
 	}
 
 	cli := &http.Client{Timeout: 60 * time.Second}
@@ -160,6 +226,9 @@ func ListWebDAV(ctx context.Context, cfg WebDAVConfig) ([]RemoteFile, error) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("WebDAV 地址必须以 http:// 或 https:// 开头")
 	}
+	if err := requireHTTPS(u); err != nil {
+		return nil, err
+	}
 	cli := &http.Client{Timeout: 60 * time.Second}
 	body := `<?xml version="1.0" encoding="utf-8"?>
 <d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/><d:resourcetype/></d:prop></d:propfind>`
@@ -217,10 +286,17 @@ func parsePropfind(data []byte, base *url.URL) []RemoteFile {
 		if sm := propfindSizeRe.FindStringSubmatch(block); sm != nil {
 			size, _ = strconv.ParseInt(sm[1], 10, 64)
 		}
-		// 绝对 href 直接可用；相对 href 以 base 解析。
+		// 绝对 href 只有在同主机时才可用；否则丢弃（防被篡改的列表把恢复请求带到别处）。
 		fileURL := href
-		if pu, err := url.Parse(href); err == nil && !pu.IsAbs() {
-			fileURL = base.ResolveReference(pu).String()
+		if pu, err := url.Parse(href); err == nil {
+			if pu.IsAbs() {
+				if !strings.EqualFold(pu.Hostname(), base.Hostname()) {
+					continue
+				}
+				fileURL = pu.String()
+			} else {
+				fileURL = base.ResolveReference(pu).String()
+			}
 		}
 		files = append(files, RemoteFile{Name: name, URL: fileURL, Size: size, Href: href, Encrypted: strings.HasSuffix(lower, EncryptedExt)})
 	}
@@ -232,6 +308,9 @@ func parsePropfind(data []byte, base *url.URL) []RemoteFile {
 func DownloadWebDAV(ctx context.Context, cfg WebDAVConfig, fileURL, dest string) (int64, error) {
 	if fileURL == "" {
 		return 0, fmt.Errorf("远端文件地址为空")
+	}
+	if err := ValidateFileURL(cfg.BaseURL, fileURL); err != nil {
+		return 0, err
 	}
 	cli := &http.Client{Timeout: 5 * time.Minute}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fileURL, nil)
@@ -255,11 +334,15 @@ func DownloadWebDAV(ctx context.Context, cfg WebDAVConfig, fileURL, dest string)
 	if err != nil {
 		return 0, err
 	}
-	n, copyErr := io.Copy(out, resp.Body)
+	n, copyErr := io.Copy(out, io.LimitReader(resp.Body, maxWebDAVDownload+1))
 	closeErr := out.Close()
 	if copyErr != nil {
 		_ = os.Remove(dest)
 		return 0, copyErr
+	}
+	if n > maxWebDAVDownload {
+		_ = os.Remove(dest)
+		return 0, fmt.Errorf("远端备份超过 %d MB，已中止下载", maxWebDAVDownload>>20)
 	}
 	if closeErr != nil {
 		_ = os.Remove(dest)

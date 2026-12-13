@@ -48,6 +48,15 @@ func InstallEngine(engine, from string) (InstallReport, error) {
 	if !exeExists(engine, from) {
 		return InstallReport{}, &Error{fmt.Sprintf("源目录里没有 %s 引擎可执行文件: %s", engine, from)}
 	}
+	if err := verifyManifest(from); err != nil {
+		return InstallReport{}, err
+	}
+	// 先算总大小，超限直接拒绝，避免「拷到一半把磁盘写满」。
+	if size, err := treeSize(from); err != nil {
+		return InstallReport{}, err
+	} else if size > maxExtractBytes {
+		return InstallReport{}, &Error{"源目录超过安装体积上限，已拒绝（防磁盘写满）"}
+	}
 	dest := filepath.Join(enginesRoot(), engine)
 	if err := os.RemoveAll(dest); err != nil {
 		return InstallReport{}, err
@@ -76,6 +85,21 @@ func InstallEngine(engine, from string) (InstallReport, error) {
 	return InstallReport{
 		Engine: engine, Source: from, Dest: dest, Exe: exe, Files: files, Bytes: bytes,
 	}, nil
+}
+
+// treeSize 统计目录下普通文件的总字节数。
+func treeSize(root string) (int64, error) {
+	var total int64
+	err := filepath.Walk(root, func(_ string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total, err
 }
 
 func copyTree(from, to string) (int, int64, error) {

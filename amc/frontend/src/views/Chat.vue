@@ -6,6 +6,7 @@ import AppIcon from '../components/AppIcon.vue'
 import PageHeader from '../components/PageHeader.vue'
 
 const notify = inject('notify')
+const confirm = inject('confirm')
 const navigate = inject('navigate', null)
 const focusNode = inject('focusNode', null)
 
@@ -94,6 +95,21 @@ function onKeydown(e) {
 async function applyProposal(message, index) {
   const proposal = message.proposals[index]
   if (!proposal || applying.value) return
+  // 删除是不可逆的（级联删边/复习记录/卡片），而且提议来自模型输出：
+  // 必须让用户看着「目标记忆的真实标题」再确认一次，而不是只点「应用」。
+  if (proposal.action === 'delete') {
+    const target = proposal.target_title || `#${proposal.node_id}`
+    const ok = await confirm({
+      title: '删除这条记忆？',
+      message: `将永久删除「${target}」（#${proposal.node_id}）。\n\n` +
+        `边、复习记录与卡片会一并删除，无法恢复。\n\n` +
+        `模型给的理由：${proposal.reason || '（无）'}\n\n` +
+        `请确认这条记忆确实应该删除——模型可能被记忆正文里的文字误导。`,
+      danger: true,
+      confirmText: '确认删除',
+    })
+    if (!ok) return
+  }
   applying.value = true
   try {
     await api.applyProposal(proposal)
@@ -101,6 +117,7 @@ async function applyProposal(message, index) {
     message.proposals.splice(index, 1)
   } catch (err) {
     notify(formatError(err), 'error')
+    message.proposals.splice(index, 1)
   } finally {
     applying.value = false
   }
@@ -165,7 +182,15 @@ onMounted(scrollBottom)
                 <span class="pill warn">{{ p.action === 'delete' ? '提议删除' : '提议修改' }} #{{ p.node_id }}</span>
                 <span class="small muted">{{ p.reason }}</span>
               </div>
-              <div v-if="p.title" class="small" style="margin-top:6px">标题：{{ p.title }}</div>
+              <div v-if="p.target_title" class="small" style="margin-top:6px">
+                目标记忆：<b>{{ p.target_title }}</b>
+                <span v-if="p.target_status && p.target_status !== 'active'" class="muted">（{{ p.target_status }}）</span>
+              </div>
+              <div v-if="p.target_summary" class="small muted" style="margin-top:2px">{{ p.target_summary }}</div>
+              <div class="small muted" style="margin-top:6px">
+                以下内容由模型生成，可能被记忆正文误导；请核对目标记忆后再决定。
+              </div>
+              <div v-if="p.title" class="small" style="margin-top:6px">新标题：{{ p.title }}</div>
               <div v-if="p.content" class="small muted" style="margin-top:4px">{{ p.content }}</div>
               <div class="row" style="margin-top:8px">
                 <button class="btn primary sm" :disabled="applying" @click="applyProposal(m, j)">应用</button>

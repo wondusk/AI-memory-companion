@@ -4,6 +4,8 @@ package assets
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,6 +22,10 @@ const VoskModelName = "vosk-model-small-cn-0.22"
 
 // VoskDownloadURL 是官方模型下载地址。
 const VoskDownloadURL = "https://alphacephei.com/vosk/models/vosk-model-small-cn-0.22.zip"
+
+// VoskModelSHA256 是官方模型包的 SHA256（alphacephei 发布，约 43898754 字节），
+// 用于校验下载完整性，防止镜像/中间人替换。
+const VoskModelSHA256 = "3af8b0e7e0f835ae9d414ce5df580237a3cfb08d586c9fbbb0f7ff29ad5b14ba"
 
 // modelMarker 是"解压完成"的标记文件。只有解压/下载的最后一个步骤才写它，
 // 因此"目录存在但 marker 不存在"一定是不完整的模型，不能当成可用。
@@ -140,6 +146,10 @@ func DownloadVoskModel(progress func(downloaded, total int64)) error {
 	}
 	if buf.Len() == 0 {
 		return fmt.Errorf("下载到的模型为空")
+	}
+	sum := sha256.Sum256(buf.Bytes())
+	if got := hex.EncodeToString(sum[:]); !strings.EqualFold(got, VoskModelSHA256) {
+		return fmt.Errorf("语音模型校验失败：SHA256 不匹配（期望 %s，实际 %s）", VoskModelSHA256, got)
 	}
 
 	modelsDir := filepath.Join(config.RootDir(), "models")

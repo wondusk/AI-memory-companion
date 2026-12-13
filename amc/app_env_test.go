@@ -60,8 +60,15 @@ func TestSaveAPIKeyKeepsModelAndBase(t *testing.T) {
 		t.Errorf("empty request must not drop encrypted key: tok=%q ok=%v err=%v", tok, ok, err)
 	}
 
-	// 显式改 model/base：应覆盖
-	if _, err := app.SaveAPIKey(SaveKeyRequest{Model: "deepseek-reasoner", BaseURL: "https://example.com/api/v1"}); err != nil {
+	// 换主机但没给 key：必须拒绝（否则旧 key 会被带去新主机）
+	if _, err := app.SaveAPIKey(SaveKeyRequest{BaseURL: "https://example.com/api/v1"}); err == nil {
+		t.Errorf("换主机未重新输入 key 时应拒绝")
+	}
+
+	// 显式改 model/base（同时给 key）：应覆盖
+	if _, err := app.SaveAPIKey(SaveKeyRequest{
+		Key: "sk-new-key", Model: "deepseek-reasoner", BaseURL: "https://example.com/api/v1",
+	}); err != nil {
 		t.Fatalf("SaveAPIKey model: %v", err)
 	}
 	got = readEnvForTest(t, dir)
@@ -69,7 +76,11 @@ func TestSaveAPIKeyKeepsModelAndBase(t *testing.T) {
 		!strings.Contains(got, "ANTHROPIC_BASE_URL=https://example.com/api/v1") {
 		t.Errorf("explicit override failed:\n%s", got)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".env.bak")); err != nil {
-		t.Errorf("expected .env.bak backup: %v", err)
+	// 安全：不得再落明文 .env.bak；备份改为 DPAPI 加密文件。
+	if _, err := os.Stat(filepath.Join(dir, ".env.bak")); err == nil {
+		t.Errorf("不应再产生明文 .env.bak（会把 API key 留在磁盘上）")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "data", "env.bak.bin")); err != nil {
+		t.Errorf("expected encrypted env backup: %v", err)
 	}
 }

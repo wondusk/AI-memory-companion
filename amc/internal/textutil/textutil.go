@@ -75,6 +75,10 @@ func Similarity(a, b string) float64 {
 }
 
 // SplitText 按段落把长文切成不超过 maxChars 的块，尽量在句末断开。
+//
+// 复杂度：单次 []rune 转换 + 索引切片，整体 O(n)。旧实现在循环里反复
+// len([]rune(paragraph)) / []rune(paragraph)[maxChars:]，对单段落长文是 O(n²)，
+// 一个几十 KB 的 DOCX 就能把 UI 卡住几分钟（导入路径的真实瓶颈）。
 func SplitText(text string, maxChars int) []string {
 	if maxChars <= 0 {
 		return nil
@@ -85,47 +89,96 @@ func SplitText(text string, maxChars int) []string {
 	if text == "" {
 		return nil
 	}
+	runes := []rune(text)
 	var chunks []string
-	var current string
+	current := make([]rune, 0, maxChars+1)
 	flush := func() {
-		if current != "" {
-			chunks = append(chunks, current)
-			current = ""
+		if len(current) > 0 {
+			chunks = append(chunks, string(current))
+			current = current[:0]
 		}
 	}
-	parts := paraRe.Split(text, -1)
-	for _, raw := range parts {
-		paragraph := strings.TrimSpace(raw)
-		for runeLen(paragraph) > maxChars {
-			cut := lastSentenceCut(paragraph, maxChars)
-			var piece string
+	for _, span := range paragraphSpans(runes) {
+		para := trimRunes(runes[span.start:span.end])
+		for len(para) > maxChars {
+			cut := lastSentenceCutRunes(para, maxChars)
+			var piece []rune
 			if cut < maxChars/3 {
-				piece = strings.TrimSpace(string([]rune(paragraph)[:maxChars]))
-				paragraph = strings.TrimSpace(string([]rune(paragraph)[maxChars:]))
+				piece = trimRunes(para[:maxChars])
+				para = para[maxChars:]
 			} else {
-				runes := []rune(paragraph)
-				piece = strings.TrimSpace(string(runes[:cut+1]))
-				paragraph = strings.TrimSpace(string(runes[cut+1:]))
+				piece = trimRunes(para[:cut+1])
+				para = para[cut+1:]
 			}
 			flush()
-			if piece != "" {
-				chunks = append(chunks, piece)
+			if len(piece) > 0 {
+				chunks = append(chunks, string(piece))
 			}
 		}
-		if paragraph == "" {
+		para = trimRunes(para)
+		if len(para) == 0 {
 			continue
 		}
-		if current == "" {
-			current = paragraph
-		} else if runeLen(current)+2+runeLen(paragraph) <= maxChars {
-			current += "\n\n" + paragraph
+		if len(current) == 0 {
+			current = append(current, para...)
+		} else if len(current)+2+len(para) <= maxChars {
+			current = append(current, '\n', '\n')
+			current = append(current, para...)
 		} else {
 			flush()
-			current = paragraph
+			current = append(current, para...)
 		}
 	}
 	flush()
 	return chunks
+}
+
+// span 是 rune 切片上的半开区间。
+type span struct{ start, end int }
+
+// paragraphSpans 找出以空行分隔的段落区间（等价于旧实现里的 \n\s*\n 切分）。
+func paragraphSpans(runes []rune) []span {
+	out := make([]span, 0, 8)
+	start := 0
+	for i := 0; i < len(runes); i++ {
+		if runes[i] != '\n' {
+			continue
+		}
+		j := i + 1
+		for j < len(runes) && isBlankRune(runes[j]) {
+			j++
+		}
+		if j >= len(runes) || runes[j] != '\n' {
+			continue
+		}
+		out = append(out, span{start, i})
+		k := j + 1
+		for k < len(runes) && isBlankRune(runes[k]) {
+			k++
+		}
+		start = k
+		i = k - 1
+	}
+	if start < len(runes) {
+		out = append(out, span{start, len(runes)})
+	}
+	return out
+}
+
+func isBlankRune(r rune) bool {
+	return r == ' ' || r == '\t' || r == '\r' || r == '\n'
+}
+
+// trimRunes 去掉首尾空白（返回原切片的子切片，不复制）。
+func trimRunes(runes []rune) []rune {
+	start, end := 0, len(runes)
+	for start < end && isBlankRune(runes[start]) {
+		start++
+	}
+	for end > start && isBlankRune(runes[end-1]) {
+		end--
+	}
+	return runes[start:end]
 }
 
 func runeLen(s string) int { return len([]rune(s)) }
@@ -141,8 +194,7 @@ func CleanString(v any) string {
 	return strings.TrimSpace(fmt.Sprint(v))
 }
 
-func lastSentenceCut(s string, limit int) int {
-	runes := []rune(s)
+func lastSentenceCutRunes(runes []rune, limit int) int {
 	end := limit
 	if end > len(runes) {
 		end = len(runes)

@@ -2,6 +2,24 @@
 
 ## 未发布
 
+### 安全与加固（红队复审后）
+
+- **隐私外发**：微信/QQ 会话摘要、ASR 转写纠错在发送云端前统一经 `privacy.Mask` 本地脱敏（`redactForCloud`），杜绝原文泄露（H-1/N-1）
+- **OCR 引擎部署**：自定义下载地址必须 https + 公网 + 显式 SHA256，禁止任意「下载即执行」与 SSRF（H-2）
+- **PDF 导入**：改用已修复 CVE-2026-56867 / GO-2026-6115 的 fork `github.com/jh125486/pdf`，并限制文件大小（D-2）
+- **API Key 保存**：launcher 用 Windows DPAPI 加密存 `data/secret.bin`，`.env` 不再落明文；backend 优先 DPAPI 读取（M-1）
+- **WebDAV**：强制 https，恢复下载限定同源主机（防 SSRF）（M-3）
+- **自动更新**：强制校验安装包 SHA256；安装路径非法字符校验（L-1/L-4）
+- **解压/导入**：备份与 DOCX 解压加大小上限，DOCX 拒绝 DTD/ENTITY（防 XXE / 解压炸弹）（Z-1/L-5）
+- **Feed 抓取**：连接期按已校验 IP 拨号，闭合 DNS-rebinding TOCTOU（F-1）
+- **微信解密临时目录**：启动清理陈旧副本 + `icacls` 收紧；数据库目录同样 `icacls` 收紧（D-1/W-1）
+- **语音模型**：下载校验官方 SHA256；脱敏正则增补护照号 / IPv4 / 机构地址（L-2/M-4）
+- **数据库加密**：`internal/store` 拆分为默认（modernc）与 `sqlcipher` 构建标签（整库加密驱动，需 CGO）
+
+### 修复
+
+- `internal/usage` 的 `TestRecordAndDaily` 改用当日日期，避免硬编码日期落到 `Daily(7)` 窗口外随时间必然失败
+
 ### 新增
 
 - **发布页动态获取最新版本**：GitHub Pages（`site/index.html`）不再写死版本号、包体积与下载链接，改由新增的

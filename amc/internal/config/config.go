@@ -4,6 +4,8 @@ package config
 import (
 	"bufio"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -109,6 +111,83 @@ func DBPath() string {
 	return filepath.Join(RootDir(), "data", "memory.db")
 }
 
+// ValidateBaseURL 校验 LLM 服务地址。默认只允许 https 且必须是公网/内网可达主机名；
+// 明文 http 仅对回环/私网地址放行（本地网关自测），或用 AMC_ALLOW_INSECURE_BASE_URL=1 显式豁免。
+//
+// 这一层是 API Key 外泄的主闸门：key 会跟着 BaseURL 走，缺少校验时改一个地址
+// 就能把已保存的 key 发到任意主机。
+func ValidateBaseURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("服务地址无效：%w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("服务地址必须使用 http(s)，当前为 %q", u.Scheme)
+	}
+	if u.User != nil {
+		return fmt.Errorf("服务地址不允许带用户名/口令（userinfo）")
+	}
+	if u.Hostname() == "" {
+		return fmt.Errorf("服务地址缺少主机名")
+	}
+	if u.Scheme == "http" {
+		allowInsecure := strings.EqualFold(strings.TrimSpace(os.Getenv("AMC_ALLOW_INSECURE_BASE_URL")), "1")
+		if !allowInsecure && !isLocalHost(u.Hostname()) {
+			return fmt.Errorf("服务地址必须使用 https（明文 http 会把 API Key 暴露在链路上；" +
+				"本地自测可设 AMC_ALLOW_INSECURE_BASE_URL=1）")
+		}
+	}
+	return nil
+}
+
+// isLocalHost 判断是否回环/本机私网地址（用于放行本地自建的兼容网关）。
+//
+// 注意不含链路本地（169.254/16、fe80::/10）：云元数据服务就在那里，
+// 不能因为「看起来像内网」就把它放进 BaseURL。
+func isLocalHost(host string) bool {
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback() || ip.IsPrivate()
+	}
+	return false
+}
+
+// HostOf 返回地址里的 host:port（用于错误提示与「换主机」判定）。
+func HostOf(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return strings.TrimSpace(raw)
+	}
+	if u.Host == "" {
+		return strings.TrimSpace(raw)
+	}
+	return u.Host
+}
+
+// SameBaseHost 判断两个地址是否指向同一主机（用于「换主机必须重新输入 Key」）。
+func SameBaseHost(a, b string) bool {
+	ha, hb := baseHost(a), baseHost(b)
+	if ha == "" || hb == "" {
+		return ha == hb
+	}
+	return strings.EqualFold(ha, hb)
+}
+
+func baseHost(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Host
+}
+
 // FromEnv 构造 LLM 配置。
 func FromEnv() (LLMConfig, error) {
 	key := os.Getenv("ANTHROPIC_AUTH_TOKEN")
@@ -123,6 +202,9 @@ func FromEnv() (LLMConfig, error) {
 	base := os.Getenv("ANTHROPIC_BASE_URL")
 	if base == "" {
 		base = DefaultBaseURL
+	}
+	if err := ValidateBaseURL(base); err != nil {
+		return LLMConfig{}, err
 	}
 	model := os.Getenv("DEEPSEEK_MODEL")
 	if model == "" {

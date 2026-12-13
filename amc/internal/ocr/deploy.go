@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -34,17 +36,82 @@ type DeployOptions struct {
 	Engine   string // rapid / paddle
 	URL      string // 为空时用默认发行包地址；可填镜像
 	Dir      string // 非空时从本地目录复制（Umi-OCR 插件目录）
+	SHA256   string // 自定义 URL 时必须提供期望 SHA256（安全校验）
 	Progress func(stage string, done, total int64)
 }
 
 // DeployReport 描述部署结果。
 type DeployReport struct {
-	Engine string `json:"engine"`
-	Source string `json:"source"`
-	Dest   string `json:"dest"`
-	Exe    string `json:"exe"`
-	Files  int    `json:"files"`
-	Bytes  int64  `json:"bytes"`
+	Engine    string `json:"engine"`
+	Source    string `json:"source"`
+	Dest      string `json:"dest"`
+	Exe       string `json:"exe"`
+	ExeSHA256 string `json:"exe_sha256"`
+	Files     int    `json:"files"`
+	Bytes     int64  `json:"bytes"`
+}
+
+// 解压资源上限：小压缩包 → GB 级解压是廉价 DoS，必须有硬上限。
+const (
+	maxExtractBytes   = 1 << 30 // 累计解压后字节
+	maxExtractFile    = 512 << 20
+	maxExtractEntries = 5000
+)
+
+// ManifestName 是可选完整性清单文件名（`<sha256>  <相对路径>`）。
+const ManifestName = "SHA256SUMS"
+
+// verifyManifest 若目录里带 SHA256SUMS，就逐条核对散列；没有清单时不阻断，
+// 只用于「加速镜像/第三方转存包」被篡改的检测。
+func verifyManifest(root string) error {
+	path := filepath.Join(root, ManifestName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	checked := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		want := strings.ToLower(fields[0])
+		name := strings.TrimPrefix(strings.Join(fields[1:], " "), "*")
+		target, ok := safeJoin(root, name)
+		if !ok {
+			return &Error{"引擎包完整性清单里出现非法路径：" + name}
+		}
+		got, err := fileSHA256(target)
+		if err != nil {
+			return &Error{"引擎包缺少清单里声明的文件：" + name}
+		}
+		if !strings.EqualFold(got, want) {
+			return &Error{"引擎包校验失败（" + name + "）：清单 " + want + "，实际 " + got}
+		}
+		checked++
+	}
+	if checked == 0 {
+		return &Error{"引擎包里的 " + ManifestName + " 没有任何有效条目"}
+	}
+	return nil
+}
+
+// fileSHA256 计算文件摘要。
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // Deploy 下载（或复制）并部署 OCR 引擎到 vendor/ocr_engines/<engine>。
@@ -68,6 +135,9 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 			if err != nil {
 				return DeployReport{}, err
 			}
+			if err := verifyManifest(root); err != nil {
+				return DeployReport{}, err
+			}
 			dest := filepath.Join(EnginesDir(), opt.Engine)
 			if err := os.RemoveAll(dest); err != nil {
 				return DeployReport{}, err
@@ -83,18 +153,20 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 			if exe == "" {
 				return DeployReport{}, &Error{"解压后没有找到 " + opt.Engine + " 引擎可执行文件"}
 			}
+			exeSHA, _ := fileSHA256(exe)
 			return DeployReport{
 				Engine: opt.Engine, Source: "archive:" + opt.Dir, Dest: dest,
-				Exe: exe, Files: files, Bytes: bytes,
+				Exe: exe, ExeSHA256: exeSHA, Files: files, Bytes: bytes,
 			}, nil
 		}
 		report, err := InstallEngine(opt.Engine, opt.Dir)
 		if err != nil {
 			return DeployReport{}, err
 		}
+		exeSHA, _ := fileSHA256(report.Exe)
 		return DeployReport{
 			Engine: report.Engine, Source: "dir:" + report.Source, Dest: report.Dest,
-			Exe: report.Exe, Files: report.Files, Bytes: report.Bytes,
+			Exe: report.Exe, ExeSHA256: exeSHA, Files: report.Files, Bytes: report.Bytes,
 		}, nil
 	}
 
@@ -104,6 +176,14 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 			source = RapidOCRURL
 		} else {
 			source = PaddleOCRURL
+		}
+	} else {
+		// 安全：自定义下载地址必须 https + 公网 + 同时提供期望 SHA256，杜绝"下载即执行"与 SSRF。
+		if strings.TrimSpace(opt.SHA256) == "" {
+			return DeployReport{}, &Error{"自定义下载地址必须同时提供 SHA256 校验值，已拒绝"}
+		}
+		if err := validateHTTPSPublic(source); err != nil {
+			return DeployReport{}, err
 		}
 	}
 
@@ -123,6 +203,8 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 		} else {
 			wantSHA = PaddleOCRSHA256
 		}
+	} else {
+		wantSHA = strings.TrimSpace(opt.SHA256)
 	}
 	for _, candidate := range downloadCandidates(source, opt.URL == "") {
 		if err := download(candidate, archive, opt.Progress); err != nil {
@@ -151,6 +233,9 @@ func Deploy(opt DeployOptions) (DeployReport, error) {
 	}
 	root, err := findEngineRoot(unpacked, opt.Engine)
 	if err != nil {
+		return DeployReport{}, err
+	}
+	if err := verifyManifest(root); err != nil {
 		return DeployReport{}, err
 	}
 
@@ -198,6 +283,48 @@ func verifySHA256(path, want string) error {
 		return fmt.Errorf("SHA256 不匹配：得到 %s", got)
 	}
 	return nil
+}
+
+// validateHTTPSPublic 要求 URL 必须 https，且主机解析到的 IP 不是私网/回环/链路本地/云元数据。
+func validateHTTPSPublic(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return &Error{"下载地址无效：" + err.Error()}
+	}
+	if u.Scheme != "https" {
+		return &Error{"自定义下载地址必须是 https"}
+	}
+	host := u.Hostname()
+	if host == "" {
+		return &Error{"下载地址缺少主机名"}
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil || len(ips) == 0 {
+		return &Error{"无法解析下载主机：" + host}
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return &Error{"拒绝访问私网/回环/链路本地/元数据地址：" + ip.String()}
+		}
+	}
+	return nil
+}
+
+// isBlockedIP 拦截回环、私网、链路本地、组播、CGNAT、特殊段地址。
+func isBlockedIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		if v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 { // 100.64/10 CGNAT
+			return true
+		}
+		if v4[0] == 192 && v4[1] == 0 && v4[2] == 0 { // 192.0.0.0/24
+			return true
+		}
+	}
+	return false
 }
 
 // downloadCandidates 返回候选地址：先试加速镜像，最后回落到原始地址。
@@ -394,6 +521,8 @@ func extract7z(archivePath, dest string) error {
 		return fmt.Errorf("打开 7z 失败：%w", err)
 	}
 	defer r.Close()
+	budget := int64(maxExtractBytes)
+	entries := 0
 	for _, f := range r.File {
 		target, ok := safeJoin(dest, f.Name)
 		if !ok {
@@ -404,6 +533,10 @@ func extract7z(archivePath, dest string) error {
 				return err
 			}
 			continue
+		}
+		entries++
+		if entries > maxExtractEntries {
+			return &Error{fmt.Sprintf("引擎包条目数超过上限（%d），已中止（防解压炸弹）", maxExtractEntries)}
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
@@ -417,7 +550,7 @@ func extract7z(archivePath, dest string) error {
 			rc.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, rc)
+		copyErr := copyWithBudget(out, rc, &budget)
 		rc.Close()
 		out.Close()
 		if copyErr != nil {
@@ -433,6 +566,8 @@ func extractZip(archivePath, dest string) error {
 		return fmt.Errorf("打开 zip 失败：%w", err)
 	}
 	defer r.Close()
+	budget := int64(maxExtractBytes)
+	entries := 0
 	for _, f := range r.File {
 		target, ok := safeJoin(dest, f.Name)
 		if !ok {
@@ -443,6 +578,14 @@ func extractZip(archivePath, dest string) error {
 				return err
 			}
 			continue
+		}
+		entries++
+		if entries > maxExtractEntries {
+			return &Error{fmt.Sprintf("引擎包条目数超过上限（%d），已中止（防解压炸弹）", maxExtractEntries)}
+		}
+		// 头部声明值也要挡一次：清单里写着 10GB 的条目没必要真的去解。
+		if f.UncompressedSize64 > maxExtractFile {
+			return &Error{"引擎包内单个文件解压后过大，已中止（防解压炸弹）"}
 		}
 		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return err
@@ -456,13 +599,31 @@ func extractZip(archivePath, dest string) error {
 			rc.Close()
 			return err
 		}
-		_, copyErr := io.Copy(out, rc)
+		copyErr := copyWithBudget(out, rc, &budget)
 		rc.Close()
 		out.Close()
 		if copyErr != nil {
 			return copyErr
 		}
 	}
+	return nil
+}
+
+// copyWithBudget 在解压时累计字节数，超过 maxExtractFile / maxExtractBytes 立即中止。
+// 不信任头部声明（UncompressedSize 可以造假），按实际写入量计。
+func copyWithBudget(dst io.Writer, src io.Reader, budget *int64) error {
+	limit := int64(maxExtractFile)
+	if *budget < limit {
+		limit = *budget
+	}
+	written, err := io.Copy(dst, io.LimitReader(src, limit+1))
+	if err != nil {
+		return err
+	}
+	if written > limit {
+		return &Error{"引擎包解压后体积超过上限，已中止（防解压炸弹）"}
+	}
+	*budget -= written
 	return nil
 }
 

@@ -1,0 +1,6 @@
+# Vosk 运行时 DLL 的固定哈希（来源：vosk-0.3.45-py3-none-win_amd64.whl）
+# 这些 DLL 会被打进 exe 并在进程内加载（-tags vosk），必须在构建期核对来源。
+201bf8a54ebb490f93ea4beb20740a483bf67036b90b5720f32d0c746a72d1e9  libgcc_s_seh-1.dll
+a1d96a848a567d7657e152cfe92e2fd62da412968cc11ec8bdb04bf20ebc5747  libstdc++-6.dll
+9331c2f6a32cf77141af27c9750e79532718f51bbc2e3cea3c60f14ca4251e4e  libvosk.dll
+92caeb8a4ea281c674003462a233f3b445b685b0a6f93eb11254feda2dda9cde  libwinpthread-1.dll

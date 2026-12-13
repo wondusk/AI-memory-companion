@@ -805,8 +805,13 @@ func (a *App) correctSpeech(text string) string {
 	out := text
 	if a.loadSettings().SpeechCorrect {
 		if client := a.llmClient(); client != nil && a.ctx != nil {
+			safeHist := make([]string, len(history))
+			for i, h := range history {
+				safeHist[i] = a.redactForCloud(h)
+			}
+			safeText := a.redactForCloud(text)
 			ctx, cancel := context.WithTimeout(a.ctx, 12*time.Second)
-			out = transcript.Guard(ctx, client.WithTask("asr_correct"), history, text, transcript.Options{})
+			out = transcript.Guard(ctx, client.WithTask("asr_correct"), safeHist, safeText, transcript.Options{})
 			cancel()
 		}
 	}
@@ -973,6 +978,7 @@ func (a *App) SaveAPIKey(req SaveKeyRequest) (bool, error) {
 			}
 		}
 	}
+	keyProvided := strings.TrimSpace(req.Key) != ""
 	if key == "" {
 		// 已有的 key 可能已经加密存在 DPAPI 里，而不是 .env
 		if tok, ok, _ := secret.Load(config.SecretPath()); ok {
@@ -991,14 +997,26 @@ func (a *App) SaveAPIKey(req SaveKeyRequest) (bool, error) {
 	if model == "" {
 		model = existing["DEEPSEEK_MODEL"]
 	}
+	prevBase := strings.TrimSpace(existing["ANTHROPIC_BASE_URL"])
 	if baseURL == "" {
-		baseURL = existing["ANTHROPIC_BASE_URL"]
+		baseURL = prevBase
+	}
+	// 安全：服务地址必须 https（或本地/显式豁免），且不允许 userinfo 等伪装形态。
+	if err := config.ValidateBaseURL(baseURL); err != nil {
+		return false, fmt.Errorf("服务地址 %q 不可用：%w", config.HostOf(baseURL), err)
+	}
+	// 安全：换主机时必须重新输入 key——否则一次改了地址就能把旧 key 带去新主机。
+	if !keyProvided && prevBase != "" && baseURL != "" && !config.SameBaseHost(prevBase, baseURL) {
+		return false, fmt.Errorf(
+			"服务地址的主机已从 %q 变更为 %q：换主机时必须重新输入 API Key（防止已保存的 key 被带去其它服务器）",
+			config.HostOf(prevBase), config.HostOf(baseURL))
 	}
 
 	// 优先把 key 加密存到 DPAPI；失败才回落到明文 .env
 	encrypted := secret.Save(config.SecretPath(), key) == nil
 	lines := append([]string{}, others...)
 	if !encrypted {
+		logging.Warn("DPAPI 不可用，API key 只能明文写入 .env（请检查系统环境）")
 		lines = append(lines, "ANTHROPIC_AUTH_TOKEN="+key)
 	}
 	if model != "" {
@@ -1008,9 +1026,9 @@ func (a *App) SaveAPIKey(req SaveKeyRequest) (bool, error) {
 		lines = append(lines, "ANTHROPIC_BASE_URL="+baseURL)
 	}
 
-	// 覆盖前留一份备份，误改可恢复
+	// 覆盖前留一份备份，误改可恢复；备份必须经 DPAPI 加密，不能落明文 .env.bak。
 	if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
-		_ = os.WriteFile(path+".bak", data, 0o600)
+		a.backupEnvEncrypted(data)
 	}
 	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		return false, err
@@ -1057,6 +1075,35 @@ func (a *App) keyStorage() keyStorageView {
 // GetKeyStorage 返回 key 的存储状态。
 func (a *App) GetKeyStorage() keyStorageView { return a.keyStorage() }
 
+// BackupEnvEncryptedPath 是 .env 的加密备份（DPAPI，当前用户作用域）。
+func backupEnvEncryptedPath() string {
+	return filepath.Join(config.RootDir(), "data", "env.bak.bin")
+}
+
+// backupEnvEncrypted 把旧 .env 内容加密备份，并清掉历史明文 .env.bak。
+// 明文备份等于在磁盘上又留一份 API key，加密存储就白做了。
+func (a *App) backupEnvEncrypted(old []byte) {
+	if len(old) == 0 {
+		return
+	}
+	if err := secret.Save(backupEnvEncryptedPath(), string(old)); err != nil {
+		logging.Warn("备份 .env 失败（已跳过，不影响本次保存）：%v", err)
+	}
+	removePlaintextEnvBackup()
+}
+
+// removePlaintextEnvBackup 删除历史版本留下的明文 .env.bak。
+func removePlaintextEnvBackup() {
+	for _, p := range []string{
+		filepath.Join(config.RootDir(), ".env.bak"),
+		filepath.Join(config.RootDir(), ".env.bak.old"),
+	} {
+		if err := os.Remove(p); err == nil {
+			logging.Info("已删除明文 .env 备份：%s", p)
+		}
+	}
+}
+
 // ProtectKeyStorage 把 .env 里的明文 key 迁移到 DPAPI 加密文件。
 func (a *App) ProtectKeyStorage() (keyStorageView, error) {
 	key := strings.TrimSpace(os.Getenv("ANTHROPIC_AUTH_TOKEN"))
@@ -1084,6 +1131,10 @@ func (a *App) ProtectKeyStorage() (keyStorageView, error) {
 		}
 	}
 	_ = os.Setenv("ANTHROPIC_AUTH_TOKEN", key)
+	// 迁移成功说明 key 已在 DPAPI 里；旧备份（明文 .env.bak 或含明文 token 的加密备份）
+	// 都是多余的攻击面，一并清掉。
+	removePlaintextEnvBackup()
+	_ = secret.Remove(backupEnvEncryptedPath())
 	logging.Info("API key 已迁移到 DPAPI 加密存储")
 	return a.keyStorage(), nil
 }
@@ -1391,9 +1442,26 @@ func (a *App) ResetChat() {
 }
 
 // ApplyProposal 应用记忆助手提出的修改/删除。
+//
+// 提议内容（标题/正文/理由）来自模型，属于不可信数据；这里再用本地库复核目标，
+// 只有「确实存在且处于 active」的节点才允许写入，避免把已删除/归档的节点当靶子。
 func (a *App) ApplyProposal(p memory.Proposal) (bool, error) {
 	if err := a.ensureDB(); err != nil {
 		return false, err
+	}
+	if p.NodeID <= 0 {
+		return false, fmt.Errorf("提议缺少有效的目标节点")
+	}
+	var status string
+	err := a.db.QueryRow(`SELECT status FROM node WHERE id=?`, p.NodeID).Scan(&status)
+	if err == sql.ErrNoRows {
+		return false, fmt.Errorf("目标记忆 #%d 不存在（可能已被删除），提议已失效", p.NodeID)
+	}
+	if err != nil {
+		return false, err
+	}
+	if status != "active" {
+		return false, fmt.Errorf("目标记忆 #%d 当前状态为 %s，不能修改", p.NodeID, status)
 	}
 	switch p.Action {
 	case "delete":
@@ -1865,6 +1933,11 @@ func (a *App) DownloadAndInstallUpdate() (string, error) {
 // 固定 sleep 在慢机器上会让安装器撞上仍在运行的 exe；这里轮询 PID 直到退出。
 func launchInstallerAndRestart(installer, exe string) error {
 	pid := os.Getpid()
+	for _, p := range []string{installer, exe} {
+		if strings.ContainsAny(p, "\"&|<>^%\r\n") {
+			return fmt.Errorf("安装路径包含非法字符，已拒绝（防命令注入）：%s", p)
+		}
+	}
 	scriptPath := filepath.Join(os.TempDir(), fmt.Sprintf("amc-update-%d.cmd", time.Now().UnixNano()))
 	// 最多等 120 秒；超时后仍尝试安装（安装器会提示占用）。
 	script := fmt.Sprintf(`@echo off
@@ -2188,6 +2261,45 @@ func maskText(text string, known []string, existing map[string]string) (string, 
 	return privacy.Mask(text, known, existing)
 }
 
+// knownPersons 读取占位符表中已登记的人物真名，供云端脱敏复用。
+func (a *App) knownPersons() []string {
+	if a.db == nil {
+		return nil
+	}
+	rows, err := a.db.Query("SELECT real_value FROM placeholder_map WHERE kind='person'")
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var v string
+		if rows.Scan(&v) == nil && v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// redactForCloud 在把文本发往云端 LLM 前统一做本地脱敏（证件/手机/卡/邮箱/姓名等）。
+// 与 IngestCapturedText 的入库脱敏口径一致：原始值绝不离开本机。
+//
+// 两道防线，缺一不可：
+//  1. DropSensitiveLines 整行丢弃密码/密钥/令牌/卡号（Mask 只能替换，不能整行丢弃，
+//     否则 “password: hunter2” 这类行会带着口令原样上云）；
+//  2. Mask 把可分段的手机号/证件/银行卡/IBAN/姓名替换成稳定占位符。
+func (a *App) redactForCloud(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return text
+	}
+	filtered, dropped := privacy.DropSensitiveLines(text)
+	if dropped > 0 {
+		logging.Info("发往云端前已丢弃 %d 行疑似密码/密钥/卡号内容", dropped)
+	}
+	masked, _ := privacy.Mask(filtered, a.knownPersons(), nil)
+	return masked
+}
+
 func kindOf(placeholder string) string { return privacy.KindOf(placeholder) }
 
 // GetLogs 返回运行日志的最后若干行。
@@ -2233,6 +2345,14 @@ func (a *App) OpenEngineDir() error {
 
 // DeployOCREngine 下载（或从本地目录复制）并部署 OCR 引擎，通过事件推送进度。
 func (a *App) DeployOCREngine(engine, url, dir string) (ocr.DeployReport, error) {
+	// 安全：从本地目录/压缩包安装 = 把一个本地文件提升为「之后采集屏幕时会被执行」
+	// 的引擎。这条路径必须由用户在**原生对话框**里确认，页面里的一次 IPC 调用
+	// 不能单独完成（渲染层失守时也就无法静默装一个可执行文件）。
+	if strings.TrimSpace(dir) != "" && strings.TrimSpace(url) == "" {
+		if err := a.confirmLocalEngineInstall(engine, dir); err != nil {
+			return ocr.DeployReport{}, err
+		}
+	}
 	report, err := ocr.Deploy(ocr.DeployOptions{
 		Engine: engine, URL: url, Dir: dir,
 		Progress: func(stage string, done, total int64) {
@@ -2244,7 +2364,32 @@ func (a *App) DeployOCREngine(engine, url, dir string) (ocr.DeployReport, error)
 			})
 		},
 	})
+	if err == nil {
+		logging.Info("OCR 引擎已部署：%s（exe=%s sha256=%s）", report.Engine, report.Exe, report.ExeSHA256)
+	}
 	return report, err
+}
+
+// confirmLocalEngineInstall 用原生对话框二次确认本地引擎安装。
+func (a *App) confirmLocalEngineInstall(engine, dir string) error {
+	if a.ctx == nil {
+		return fmt.Errorf("无界面环境不允许从本地目录安装 OCR 引擎")
+	}
+	result, err := runtime.MessageDialog(a.ctx, runtime.MessageDialogOptions{
+		Type:          runtime.QuestionDialog,
+		Title:         "确认安装 OCR 引擎",
+		Message:       fmt.Sprintf("即将把本地路径\n\n%s\n\n安装为 %s OCR 引擎，并在之后采集屏幕时运行其中的可执行文件。\n\n只在你确认这个路径来自可信来源时继续。", dir, engine),
+		Buttons:       []string{"安装", "取消"},
+		DefaultButton: "取消",
+		CancelButton:  "取消",
+	})
+	if err != nil {
+		return err
+	}
+	if result != "安装" {
+		return fmt.Errorf("已取消安装 OCR 引擎")
+	}
+	return nil
 }
 
 // TestLLM 用当前配置做一次最小调用，验证 key / 模型 / 网关是否可用。

@@ -1,0 +1,2 @@
+# 构建期用的第三方依赖，必须带哈希安装（--require-hashes）。
+vosk==0.3.45 --hash=sha256:6994ddc68556c7e5730c3b6f6bad13320e3519b13ce3ed2aa25a86724e7c10ac
