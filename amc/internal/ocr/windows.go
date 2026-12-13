@@ -73,6 +73,9 @@ func (e *WindowsEngine) RecognizePNG(png []byte) (string, error) {
 
 	cmd := exec.CommandContext(ctx, "powershell", "-NoProfile",
 		"-ExecutionPolicy", "Bypass", "-File", scriptPath, "-ImagePath", imgPath)
+	// 识别命令与上面的可用性探测一样要净化环境：脚本落在 %TEMP% 下，
+	// 而父进程环境里带着 API Key。
+	cmd.Env = procenv.From(os.Environ())
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout

@@ -3,6 +3,7 @@ package config
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -113,6 +114,7 @@ func DBPath() string {
 
 // ValidateBaseURL 校验 LLM 服务地址。默认只允许 https 且必须是公网/内网可达主机名；
 // 明文 http 仅对回环/私网地址放行（本地网关自测），或用 AMC_ALLOW_INSECURE_BASE_URL=1 显式豁免。
+// 链路本地（169.254/16、fe80::/10）无论 http 还是 https 一律拒绝，并做一次 DNS 解析复检。
 //
 // 这一层是 API Key 外泄的主闸门：key 会跟着 BaseURL 走，缺少校验时改一个地址
 // 就能把已保存的 key 发到任意主机。
@@ -134,11 +136,58 @@ func ValidateBaseURL(raw string) error {
 	if u.Hostname() == "" {
 		return fmt.Errorf("服务地址缺少主机名")
 	}
+	// 链路本地一律拒绝，http 和 https 都一样：云元数据服务（169.254.169.254）就在那个网段。
+	// 旧实现把这个检查放在 `if u.Scheme == "http"` 里面，于是 https://169.254.169.254 直接放行。
+	if err := rejectLinkLocal(u.Hostname()); err != nil {
+		return err
+	}
 	if u.Scheme == "http" {
 		allowInsecure := strings.EqualFold(strings.TrimSpace(os.Getenv("AMC_ALLOW_INSECURE_BASE_URL")), "1")
 		if !allowInsecure && !isLocalHost(u.Hostname()) {
 			return fmt.Errorf("服务地址必须使用 https（明文 http 会把 API Key 暴露在链路上；" +
 				"本地自测可设 AMC_ALLOW_INSECURE_BASE_URL=1）")
+		}
+	}
+	return nil
+}
+
+// parseHostIP 把主机名解析成 IP，去掉 IPv6 的方括号与 zone id（fe80::1%eth0）。
+// net.ParseIP 不接受 zone id，不去掉会漏判。
+func parseHostIP(host string) net.IP {
+	host = strings.Trim(host, "[]")
+	if i := strings.LastIndexByte(host, '%'); i > 0 {
+		host = host[:i]
+	}
+	return net.ParseIP(host)
+}
+
+// rejectLinkLocal 拒绝链路本地地址（169.254/16、fe80::/10）：先看字面量，再做一次 DNS 解析复检。
+//
+// 为什么必须解析：攻击者可以用一个解析到 169.254.169.254 的域名绕过字面量检查，
+// 而云元数据接口会把 IAM 临时凭据直接吐给调用方。
+//
+// 已知局限（不要高估它）：这是「校验时」检查，解析结果与实际连接之间存在时间窗口，
+// 恶意 DNS 可以做 rebinding。彻底闭合需要在 http.Transport 的 DialContext 里按已校验 IP
+// 拨号（feed 包的 safeDialContext 就是这样做的）。BaseURL 由用户手工配置、改动需要二次确认，
+// 这里的残余风险可接受。
+func rejectLinkLocal(host string) error {
+	if ip := parseHostIP(host); ip != nil {
+		if ip.IsLinkLocalUnicast() {
+			return fmt.Errorf("服务地址不能指向链路本地地址 %s（云元数据服务所在网段）", ip)
+		}
+		return nil // 字面量 IP 已检查过，无需再解析
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIP(ctx, "ip", host)
+	if err != nil {
+		// 解析失败不拦截：离线环境或内网 DNS 不可达时不应阻止用户配置。
+		// 代价是「校验时解析失败、连接时解析成功」的 rebinding 路径仍然存在。
+		return nil
+	}
+	for _, ip := range addrs {
+		if ip.IsLinkLocalUnicast() {
+			return fmt.Errorf("服务地址 %q 解析到链路本地地址 %s（云元数据服务所在网段），已拒绝", host, ip)
 		}
 	}
 	return nil
