@@ -22,6 +22,14 @@ from pathlib import Path
 try:  # 优先使用 defusedxml：禁用 DTD/实体扩展，防 XXE 与实体膨胀
     from defusedxml import ElementTree as ET
 except ImportError:  # 未安装时回退（下面还会显式拒绝 DOCTYPE/ENTITY）
+    # 回退不是等价方案：标准库 ElementTree 仍会处理实体引用，
+    # 只剩下面那道 `<!DOCTYPE` / `<!ENTITY` 字节检查兜底。requirements.txt 已把
+    # defusedxml 列为硬依赖，这里必须让"没装上"这件事被看见，而不是静默降级。
+    print(
+        "[WARN] 未安装 defusedxml，已回退到标准库 ElementTree（XXE 防护降级）；"
+        "请执行 pip install defusedxml",
+        file=sys.stderr,
+    )
     from xml.etree import ElementTree as ET
 
 from . import agentic_memory, document_store, scrub

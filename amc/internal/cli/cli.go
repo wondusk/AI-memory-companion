@@ -31,6 +31,7 @@ import (
 	"amc/internal/memory"
 	"amc/internal/nightly"
 	"amc/internal/ocr"
+	"amc/internal/pathguard"
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
 	"amc/internal/qqdb"
@@ -464,6 +465,11 @@ func cmdImport(args []string) error {
 	if len(rest) == 0 {
 		return fmt.Errorf("需要文档路径")
 	}
+	// 与 GUI 的 ImportDocument 保持同一口径：CLI 与 GUI 共用同一个库、同一个云端出口，
+	// 防护不该因为入口不同而不同（原先这两条守卫只定义在 package main，CLI 完全没检查）。
+	if pathguard.IsSensitiveImportPath(rest[0]) {
+		return fmt.Errorf("出于安全，拒绝导入该路径（疑似密钥/系统敏感文件）")
+	}
 	db, client, err := connect()
 	if err != nil {
 		return err
@@ -717,6 +723,10 @@ func cmdImportChat(args []string) error {
 	}
 	if len(rest) == 0 {
 		return fmt.Errorf("用法：amc importchat <file.txt|.html|.mht> [--min 0.3] [--write]")
+	}
+	// 与 GUI 的 ImportChatFile 保持同一口径（原先 CLI 入口没有敏感路径检查）。
+	if pathguard.IsSecretPath(rest[0]) {
+		return fmt.Errorf("出于安全，拒绝导入该路径（疑似敏感文件）")
 	}
 	res, err := chatimport.ParseFile(rest[0])
 	if err != nil {

@@ -106,3 +106,41 @@ func TestSplitTextKeepsSingleNewlineInParagraph(t *testing.T) {
 		t.Fatalf("单换行应原样保留，实际 %q", chunks[0])
 	}
 }
+
+// 全角空格（U+3000）与不换行空格（U+00A0）在中文文本里很常见。
+// 旧实现只认 ASCII 空白，trimRunes 会留下看不见的首尾空白，
+// 之后做相似度、去重、占位符匹配时会把「看起来一样」的两段判成不一样。
+func TestTrimRunesHandlesUnicodeSpace(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"　正文　", "正文"},     // 全角空格
+		{" 正文 ", "正文"},     // 不换行空格
+		{"　\n正文\n　", "正文"}, // 全角空格 + 换行
+		{"\t 正文 \t", "正文"},
+		{"正文", "正文"},
+		{"　　", ""},
+	}
+	for _, c := range cases {
+		got := string(trimRunes([]rune(c.in)))
+		if got != c.want {
+			t.Errorf("trimRunes(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// 全角空格属于「水平空白」：换行之间夹全角空格仍然是段落边界（与 paraRe 的
+// 「换行 + 空白 + 换行」口径一致），但段内的全角空格只是普通内容，不该切开段落。
+func TestParagraphSpansTreatsIdeographicSpaceAsHorizontal(t *testing.T) {
+	// 换行之间夹的是全角空格而非空白行 → 不是段落边界，整段应为一个 span。
+	in := []rune("第一段\n　\n第二段")
+	spans := paragraphSpans(in)
+	if len(spans) != 2 {
+		t.Fatalf("全角空格夹在换行之间仍应算段落边界（与 paraRe 的「换行+空白+换行」口径一致），实际 span 数 %d", len(spans))
+	}
+	// 全角空格只是普通内容：同一段里的全角空格不应切开段落。
+	same := []rune("第一段　中间　还是第一段")
+	if got := paragraphSpans(same); len(got) != 1 {
+		t.Fatalf("段内全角空格不应切开段落，实际 span 数 %d", len(got))
+	}
+}

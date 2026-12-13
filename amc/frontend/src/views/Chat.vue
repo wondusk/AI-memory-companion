@@ -95,29 +95,52 @@ function onKeydown(e) {
 async function applyProposal(message, index) {
   const proposal = message.proposals[index]
   if (!proposal || applying.value) return
-  // 删除是不可逆的（级联删边/复习记录/卡片），而且提议来自模型输出：
-  // 必须让用户看着「目标记忆的真实标题」再确认一次，而不是只点「应用」。
+  // 提议内容（标题/正文/理由）来自模型输出，属于不可信数据：必须让用户看着
+  // 「目标记忆的真实标题」和「将要写入的内容」再确认，而不是只点「应用」。
+  const target = proposal.target_title || `#${proposal.node_id}`
   if (proposal.action === 'delete') {
-    const target = proposal.target_title || `#${proposal.node_id}`
     const ok = await confirm({
       title: '删除这条记忆？',
-      message: `将永久删除「${target}」（#${proposal.node_id}）。\n\n` +
-        `边、复习记录与卡片会一并删除，无法恢复。\n\n` +
+      message: `将把「${target}」（#${proposal.node_id}）移入回收站。\n\n` +
+        `边、复习记录与卡片会一并移出，可在「回收站」恢复。\n\n` +
         `模型给的理由：${proposal.reason || '（无）'}\n\n` +
         `请确认这条记忆确实应该删除——模型可能被记忆正文里的文字误导。`,
       danger: true,
-      confirmText: '确认删除',
+      confirmText: '移入回收站',
+    })
+    if (!ok) return
+  } else if (proposal.action === 'update') {
+    // update 会直接覆盖标题/正文/摘要，同样不可回退（旧实现只对 delete 确认）。
+    const changed = []
+    if (proposal.title) changed.push(`标题 → ${proposal.title}`)
+    if (proposal.content) changed.push(`正文 → ${proposal.content}`)
+    if (proposal.summary) changed.push(`摘要 → ${proposal.summary}`)
+    if (proposal.importance != null) changed.push(`重要度 → ${proposal.importance}`)
+    const ok = await confirm({
+      title: '修改这条记忆？',
+      message: `将覆盖「${target}」（#${proposal.node_id}）的以下字段：\n\n` +
+        (changed.length ? changed.join('\n') : '（模型没有给出具体字段）') + `\n\n` +
+        `模型给的理由：${proposal.reason || '（无）'}\n\n` +
+        `原内容会被覆盖，请确认——模型可能被记忆正文里的文字误导。`,
+      confirmText: '确认修改',
     })
     if (!ok) return
   }
   applying.value = true
   try {
-    await api.applyProposal(proposal)
-    notify(proposal.action === 'delete' ? '已删除该记忆' : '已应用修改', 'ok')
+    const applied = await api.applyProposal(proposal)
+    // 后端可能「没报错但什么都没改」（例如目标是每日卡片、内容与现有记忆一致）。
+    // 这时不能提示成功并把提议删掉，否则用户以为改掉了。
+    if (applied === false) {
+      notify('后端没有应用这条提议（目标可能不可修改），请核对后再试', 'error')
+      return
+    }
+    notify(proposal.action === 'delete' ? '已移入回收站' : '已应用修改', 'ok')
     message.proposals.splice(index, 1)
   } catch (err) {
+    // 失败时必须保留提议：旧实现在 catch 里也 splice，网络抖动或后端拒绝
+    // 都会让这条提议凭空消失，用户既看不到原因也无法重试。
     notify(formatError(err), 'error')
-    message.proposals.splice(index, 1)
   } finally {
     applying.value = false
   }

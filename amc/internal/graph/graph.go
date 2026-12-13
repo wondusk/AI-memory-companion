@@ -328,6 +328,22 @@ func nodeHistorySnapshotTx(tx *sql.Tx, nodeID int64, action, at string) {
 		nodeID, action, payload, at)
 }
 
+// SnapshotNodeHistory 在覆盖/作废节点前记录快照，供撤销与审计。
+//
+// 为什么需要导出：nodeHistorySnapshotTx 只在 ApplyUpdates 的事务里被调用，
+// 也就是只有夜间整合这条路径会留快照。聊天里应用的 update/delete 走的是
+// app.ApplyProposal → memory.UpdateNode / ArchiveNode，完全不写 node_history，
+// 改错了没有任何回退依据。
+func SnapshotNodeHistory(db *sql.DB, nodeID int64, action string) {
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	nodeHistorySnapshotTx(tx, nodeID, action, nowString(""))
+	_ = tx.Commit()
+}
+
 func ApplyUpdates(db *sql.DB, opt ApplyOptions) (ConsolidationReport, error) {
 	if opt.Mode == "" {
 		opt.Mode = "legacy"

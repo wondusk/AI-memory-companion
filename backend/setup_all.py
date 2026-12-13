@@ -353,6 +353,11 @@ def ensure_vosk(
         if not zip_path.exists():
             print(f"[WARN] 指定的 Vosk zip 不存在：{zip_path}")
             return False
+        # 手动指定的包同样要过摘要。_verify_vosk_zip 的存在意义就是拦住
+        # 「被改过的本地包」，而这条分支此前直接解压，恰好绕过了它——
+        # 也就是说攻击者只要把投毒包放到用户会手动指定的位置，就能跳过唯一一道校验。
+        if not _verify_vosk_zip(zip_path):
+            return False
         return _extract_vosk_zip(zip_path)
     if not interactive:
         print("[WARN] Vosk 模型未安装")

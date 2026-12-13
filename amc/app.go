@@ -40,6 +40,7 @@ import (
 	"amc/internal/notification"
 	"amc/internal/notify"
 	"amc/internal/ocr"
+	"amc/internal/pathguard"
 	"amc/internal/pipeline"
 	"amc/internal/privacy"
 	"amc/internal/procenv"
@@ -753,7 +754,7 @@ func (a *App) StartAudio(modelPath, source string) (AudioStatus, error) {
 	if err := a.ensureDB(); err != nil {
 		return a.audioStatus, err
 	}
-	if strings.TrimSpace(modelPath) != "" && isSecretPath(modelPath) {
+	if strings.TrimSpace(modelPath) != "" && pathguard.IsSecretPath(modelPath) {
 		return a.audioStatus, fmt.Errorf("拒绝使用敏感路径作为模型目录")
 	}
 	if !asr.Available() {
@@ -1371,51 +1372,11 @@ func (a *App) PickDocument() (string, error) {
 }
 
 // ImportDocument 导入文档。
-// isSensitiveImportPath 拦截显而易见的密钥/系统敏感文件，降低 webview 被注入后
-// 把本地任意敏感文件读入并发往云端的风险（N-33，宽松黑名单，不影响正常文档导入）。
-func isSensitiveImportPath(p string) bool {
-	ap, err := filepath.Abs(p)
-	if err != nil {
-		return true
-	}
-	low := strings.ToLower(ap)
-	for _, seg := range []string{`\.ssh\`, `\.aws\`, `\.gnupg\`, `\appdata\`, `\windows\`, `\program files`, `\.git\`} {
-		if strings.Contains(low, seg) {
-			return true
-		}
-	}
-	switch strings.ToLower(filepath.Base(ap)) {
-	case ".env", "secret.bin", "id_rsa", "id_ed25519", "credentials", ".credentials", "env.bak.bin":
-		return true
-	}
-	return false
-}
-
-// isSecretPath 仅拦截明显的密钥/凭据文件（不含 AppData 等正常数据目录），
-// 用于 StartAudio/CheckOCR/ImportChatFile 等“用户本就会选任意路径”的入口（N-33）。
-func isSecretPath(p string) bool {
-	ap, err := filepath.Abs(p)
-	if err != nil {
-		return true
-	}
-	low := strings.ToLower(ap)
-	for _, seg := range []string{`\.ssh\`, `\.aws\`, `\.gnupg\`, `\.git\`} {
-		if strings.Contains(low, seg) {
-			return true
-		}
-	}
-	switch strings.ToLower(filepath.Base(ap)) {
-	case ".env", "secret.bin", "id_rsa", "id_ed25519", "credentials", ".credentials", "env.bak.bin":
-		return true
-	}
-	return false
-}
-
 func (a *App) ImportDocument(path, dateStr string, deferIt, force bool) (importdoc.Report, error) {
 	if err := a.ensureDB(); err != nil {
 		return importdoc.Report{}, err
 	}
-	if isSensitiveImportPath(path) {
+	if pathguard.IsSensitiveImportPath(path) {
 		return importdoc.Report{}, fmt.Errorf("出于安全，拒绝导入该路径（疑似密钥/系统敏感文件）")
 	}
 	client := a.llmClient()
@@ -1522,8 +1483,25 @@ func (a *App) ApplyProposal(p memory.Proposal) (bool, error) {
 	}
 	switch p.Action {
 	case "delete":
-		return memory.ArchiveNode(a.db, p.NodeID, time.Now())
+		// 先留快照：ArchiveNode 是软归档，但聊天路径此前不写 node_history，
+		// 改错了没有任何回退依据（夜间整合那条路径一直有）。
+		graph.SnapshotNodeHistory(a.db, p.NodeID, "proposal_delete")
+		ok, err := memory.ArchiveNode(a.db, p.NodeID, time.Now())
+		if err != nil {
+			return false, err
+		}
+		// ArchiveNode 对 day 节点返回 (false, nil)——不能当成功报上去，
+		// 否则前端会提示"已删除该记忆"而库里什么都没变。
+		// （已归档的节点在上面 status != 'active' 那道检查就被挡住了。）
+		if !ok {
+			return false, fmt.Errorf("目标记忆 #%d 是每日卡片（day 节点），不能删除，提议未生效", p.NodeID)
+		}
+		return true, nil
 	case "update":
+		if p.Title == "" && p.Content == "" && p.Summary == "" && p.Importance == nil {
+			return false, fmt.Errorf("提议没有给出任何要修改的字段，未生效")
+		}
+		graph.SnapshotNodeHistory(a.db, p.NodeID, "proposal_update")
 		opt := memory.UpdateOptions{Today: today()}
 		if p.Title != "" {
 			opt.Title = &p.Title
@@ -1537,8 +1515,16 @@ func (a *App) ApplyProposal(p memory.Proposal) (bool, error) {
 		if p.Importance != nil {
 			opt.Importance = p.Importance
 		}
-		_, err := memory.UpdateNode(a.db, p.NodeID, opt)
-		return err == nil, err
+		res, err := memory.UpdateNode(a.db, p.NodeID, opt)
+		if err != nil {
+			return false, err
+		}
+		// 模型给出的内容可能和库里一模一样：这时什么都没写进去，
+		// 同样不能报成功（旧实现直接 return err == nil）。
+		if !res.Changed {
+			return false, fmt.Errorf("提议的内容与现有记忆一致，没有可写入的修改")
+		}
+		return true, nil
 	default:
 		return false, fmt.Errorf("未知提议动作：%s", p.Action)
 	}
@@ -1809,7 +1795,7 @@ func (a *App) CheckOCR(engineName, dir string) (ocr.Info, error) {
 	if engineName == "windows" {
 		return ocr.Info{Engine: "windows", EngineDir: "Windows.Media.Ocr", CPUThreads: 1}, nil
 	}
-	if dir != "" && isSecretPath(dir) {
+	if dir != "" && pathguard.IsSecretPath(dir) {
 		return ocr.Info{}, fmt.Errorf("拒绝使用敏感路径作为引擎目录")
 	}
 	return ocr.Check(engineName, dir)

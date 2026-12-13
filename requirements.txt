@@ -19,3 +19,7 @@ numpy>=1.24
 vosk>=0.3.45
 # PDF 文本导入
 pypdf>=4.0
+# DOCX 解析：import_doc.py 优先用 defusedxml 禁用 DTD/实体扩展（防 XXE 与实体膨胀）。
+# 不列进依赖时该 import 会静默回退到标准库 ElementTree，只剩代码里那道
+# `<!DOCTYPE` / `<!ENTITY` 字节检查兜底——必须是硬依赖，不能"装了就有、没装也行"。
+defusedxml>=0.7.1

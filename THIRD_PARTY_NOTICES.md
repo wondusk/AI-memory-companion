@@ -16,7 +16,7 @@
 | go-toast | Windows 通知 | BSD-3-Clause | https://git.sr.ht/~jackmordaunt/go-toast |
 | modernc.org/sqlite | 纯 Go SQLite 驱动 | BSD-3-Clause | https://gitlab.com/cznic/sqlite |
 | gen2brain/malgo | miniaudio 绑定（录音） | Unlicense | https://github.com/gen2brain/malgo |
-| ledongthuc/pdf | PDF 文本抽取 | BSD-3-Clause | https://github.com/ledongthuc/pdf |
+| jh125486/pdf | PDF 文本抽取（`ledongthuc/pdf` 的安全加固分支，合并上游多个 panic/资源上限修复） | BSD-3-Clause | https://github.com/jh125486/pdf |
 | Nunito 字体 | 界面字体 | SIL OFL 1.1（见 `amc/frontend/src/assets/fonts/OFL.txt`） | https://fonts.google.com/specimen/Nunito |
 
 发布二进制时请保留本文件；不要把 `models/`、`third_party/`、`internal/assets/*.zip`、

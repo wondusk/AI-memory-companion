@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -174,13 +175,18 @@ func paragraphSpans(runes []rune) []span {
 }
 
 // isSpaceRune 判断水平空白（不含换行）。段落边界判定专用。
+//
+// 用 unicode.IsSpace 而不是手写 ASCII 集合：全角空格（U+3000）、不换行空格（U+00A0）
+// 在中文文本里很常见，漏掉它们会让 trimRunes 留下看不见的首尾空白——
+// 之后做相似度、去重、占位符匹配时，会把「看起来一模一样」的两段判成不一样。
+// 判定口径与 paraRe（\n\s*\n）一致。
 func isSpaceRune(r rune) bool {
-	return r == ' ' || r == '\t' || r == '\r'
+	return r != '\n' && unicode.IsSpace(r)
 }
 
 // isBlankRune 判断任意空白（含换行）。首尾修剪与边界后跳空专用。
 func isBlankRune(r rune) bool {
-	return isSpaceRune(r) || r == '\n'
+	return unicode.IsSpace(r)
 }
 
 // trimRunes 去掉首尾空白（返回原切片的子切片，不复制）。
